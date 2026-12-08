@@ -715,6 +715,10 @@ hearth.action{ name = "text", run = function()
   local r = hearth.api.session_create{ command = { "sleep", "600" } }
   hearth.call("terminal.wait_text", { block = r.block, text = "never" })
 end }
+hearth.action{ name = "bad", run = function()
+  local r = hearth.api.session_create{ command = { "sleep", "600" } }
+  hearth.call("terminal.wait", { block = r.block, timeout_ms = "soon" })
+end }
 "#,
     ));
     let (c, _rx) = d.client();
@@ -724,6 +728,10 @@ end }
         assert_eq!(e.code, "timeout", "{name}: {}", e.message);
         assert!(t.elapsed() < Duration::from_secs(3), "{name} took {:?}", t.elapsed());
     }
+    // A timeout of the wrong type is refused at once, not waited out.
+    let t = Instant::now();
+    let e = c.call_timeout("action.run", json!({"name": "bad"}), Duration::from_secs(10)).unwrap_err();
+    assert!(e.message.contains("invalid_params") && t.elapsed() < Duration::from_millis(300), "{} after {:?}", e.message, t.elapsed());
 }
 
 #[test]

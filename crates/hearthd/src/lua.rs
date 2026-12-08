@@ -368,17 +368,23 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
             // The action's timeout only fires between Lua instructions, so a
             // blocking method must not wait past it.
             let deadline = lua.app_data_ref::<ActionDeadline>().map(|d| d.0);
+            let mut capped = false;
             if let (Some(d), true) = (deadline, crate::api::is_blocking(&method)) {
-                let left = d.saturating_duration_since(Instant::now()).as_millis() as u64;
-                let asked = params["timeout_ms"].as_u64().unwrap_or(u64::MAX);
-                if params.is_object() {
-                    params["timeout_ms"] = json!(asked.min(left.max(1)));
+                let left = d.saturating_duration_since(Instant::now()).as_millis().max(1) as u64;
+                // A timeout_ms of the wrong type is left for the API to refuse.
+                let asked = match &params["timeout_ms"] {
+                    Value::Null => Some(u64::MAX),
+                    v => v.as_u64(),
+                };
+                if let (Some(asked), true) = (asked, params.is_object()) {
+                    capped = left < asked;
+                    params["timeout_ms"] = json!(asked.min(left));
                 }
             }
             let server = SERVER.get().and_then(|w| w.upgrade()).ok_or_else(|| lerr("server gone"))?;
             match server.call(&Ctx::internal(), &method, &params) {
                 Ok(v) => lua.to_value(&v),
-                Err(_) if deadline.is_some_and(|d| Instant::now() >= d) => Err(lerr("action timed out")),
+                Err(e) if capped && e.code == code::TIMEOUT => Err(lerr("action timed out")),
                 Err(e) => Err(lerr(format!("{}: {}", e.code, e.message))),
             }
         })?,
