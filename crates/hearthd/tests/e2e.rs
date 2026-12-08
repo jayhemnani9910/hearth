@@ -411,6 +411,31 @@ fn stopping_the_server_ends_programs_that_ignore_sighup() {
 }
 
 #[test]
+fn attaching_to_a_huge_colored_history_keeps_the_connection() {
+    let d = Daemon::new(Some("hearth.set{ history = 2000 }"));
+    let (c, _rx) = d.client();
+    // About 8 MB of history: a truecolor change on every one of 200 cells.
+    let script = r#"awk 'BEGIN { for (l = 0; l < 2100; l++) { s = ""; for (i = 0; i < 200; i++) s = s sprintf("\033[38;2;%d;%d;9mx", i, l % 256); print s } print "\033[0mbig-done" }'; sleep 600"#;
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script], "cols": 200, "rows": 20}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "big-done", "timeout_ms": 60000}));
+    let full = call(&c, "terminal.capture", json!({"block": b, "format": "vt"}))["content"].as_str().unwrap().len();
+    assert!(full > 4 << 20, "history too small to test the cap: {full}");
+    let (v, rx) = d.client();
+    let sub = call(&v, "terminal.attach", json!({"block": b}))["sub"].as_u64().unwrap() as u32;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let snap = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Incoming::Snapshot { sub: s, bytes, .. }) if s == sub => break bytes,
+            Ok(Incoming::Closed(r)) => panic!("connection closed on attach: {r}"),
+            _ => assert!(Instant::now() < deadline, "no snapshot"),
+        }
+    };
+    assert!(snap.len() <= 4 << 20, "{} bytes", snap.len());
+    // The link is still up.
+    assert_eq!(call(&v, "block.info", json!({"block": b}))["id"], b.as_str());
+}
+
+#[test]
 fn sigterm_ends_programs_without_closing_sessions_on_clients() {
     let mut d = Daemon::new(None);
     let (c, rx) = d.client();

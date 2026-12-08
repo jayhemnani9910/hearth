@@ -277,8 +277,9 @@ impl Block {
                 info["mode"] = json!("snapshot");
                 info["offset"] = json!(at);
                 conn.send_ordered(event_frame("terminal.attached", &info));
-                // Frame body: kind (1), sub (4) and offset (8), then the snapshot.
-                let bytes = inner.model.snapshot_within(hearth_core::proto::MAX_FRAME - 13);
+                // Under the frame limit, and well under the connection's queue
+                // budget: frames queued behind a bigger snapshot close the link.
+                let bytes = inner.model.snapshot_within(crate::conn::QUEUE_BYTES / 2);
                 conn.send_ordered(Frame::Snapshot { sub, offset: at, bytes });
                 if let Some(tail) = Self::ring_from(&inner, at) {
                     if !tail.is_empty() {
