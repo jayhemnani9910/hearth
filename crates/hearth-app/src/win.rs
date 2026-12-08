@@ -832,7 +832,8 @@ impl Win {
                     self.refresh_tabs(s);
                 }
             }
-            "terminal.notify" => {
+            // Only the window showing this block's session; every window hears the bus.
+            "terminal.notify" if s.session.as_ref().and_then(|id| s.sessions.get(id)).is_some_and(|v| v["blocks"].get(&block).is_some()) => {
                 let title = d["title"].as_str().filter(|t| !t.is_empty()).map(String::from);
                 let body = d["body"].as_str().filter(|b| !b.is_empty()).map(String::from);
                 self.notify(s, &block, "notify", title, body);
