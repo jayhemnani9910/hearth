@@ -524,6 +524,26 @@ hearth.action{ name = "needs-arg", title = "Needs An Argument",
 "#;
 
 #[test]
+fn gui_p08_host_list_comes_only_from_this_computers_server() {
+    let cfg = "hearth.host{ name = \"box\", address = \"ssh:me@box\" }\nhearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n";
+    let mut e = Env::new(Some(cfg));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    // The same server reached as another host: its list must not be offered.
+    let host = format!("cmd:{} proxy", bin("hearth").display());
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "config loaded", |p| (p["config_loaded"] == true).then(|| p.clone()));
+    assert_eq!(p["hosts"], json!([]), "a remote server's hosts were offered");
+    kill(e.app.as_mut().unwrap());
+    // This computer's own server: its bookmarks are offered.
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "hosts loaded", |p| (p["hosts"].as_array().is_some_and(|h| !h.is_empty())).then(|| p.clone()));
+    assert_eq!(p["hosts"], json!([["ssh:me@box", "box"], ["cmd:touch /tmp/x", "evil"]]));
+}
+
+#[test]
 fn gui_p14_bindings_sequences_modes_palette_and_config_actions() {
     let mut e = Env::new(Some(CONFIG));
     e.start_daemon();

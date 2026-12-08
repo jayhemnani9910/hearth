@@ -125,6 +125,9 @@ pub struct State {
     sessions: BTreeMap<String, Value>,
     seq: u64,
     config: Value,
+    /// Host bookmarks from this computer's own server. A remote server's list
+    /// is never offered: an address can name a local command (`cmd:`).
+    hosts: Vec<(String, String)>,
     pub keymap: Keymap,
     panes: HashMap<String, Pane>,
     subs: HashMap<u32, String>,
@@ -195,6 +198,7 @@ impl Win {
                 sessions: BTreeMap::new(),
                 seq: 0,
                 config: Value::Null,
+                hosts: Vec::new(),
                 keymap: Keymap::from_config(&Value::Null),
                 panes: HashMap::new(),
                 subs: HashMap::new(),
@@ -664,6 +668,14 @@ impl Win {
         self.call(s, "config.get", json!({}), |w, s, r| {
             if let Ok(cfg) = r {
                 s.keymap = Keymap::from_config(&cfg);
+                if s.host == "local" {
+                    s.hosts = cfg["hosts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|h| Some((h["address"].as_str()?.to_string(), h["name"].as_str()?.to_string())))
+                        .collect();
+                }
                 if let Some(e) = cfg["error"].as_str() {
                     w.toast(s, &format!("config error: {e}"));
                 }
@@ -1445,13 +1457,8 @@ impl Win {
             row(&format!("session:{id}"), &format!("{}{mark}", v["name"].as_str().unwrap_or(id)), &format!("{id} · {n} tab(s)"));
         }
         row("new-session", "New session", &format!("on {}", s.host));
-        let mut hosts = vec![("local".to_string(), "This computer".to_string())];
-        for h in s.config["hosts"].as_array().into_iter().flatten() {
-            if let (Some(n), Some(a)) = (h["name"].as_str(), h["address"].as_str()) {
-                hosts.push((a.to_string(), n.to_string()));
-            }
-        }
-        for (addr, name) in hosts {
+        let local = ("local".to_string(), "This computer".to_string());
+        for (addr, name) in std::iter::once(local).chain(s.hosts.iter().cloned()) {
             if addr != s.host {
                 row(&format!("host:{addr}"), &format!("Connect to {name}"), &addr);
             }
@@ -1790,7 +1797,7 @@ impl Win {
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
-            "palette": palette::visible_items(), "log": s.log, "notified": s.notified,
+            "palette": palette::visible_items(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
