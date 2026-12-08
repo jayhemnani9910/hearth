@@ -544,8 +544,9 @@ fn parse_osc7(rest: &[u8]) -> Option<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
+        // Slice the bytes, not the str: a multi-byte char after % is not a boundary
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&path[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;

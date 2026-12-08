@@ -133,6 +133,15 @@ fn modes_title_cwd_links() {
 }
 
 #[test]
+fn osc7_percent_before_multibyte_char_does_not_panic() {
+    let mut m = Model::new(80, 24, 100);
+    feed(&mut m, "\x1b]7;file://h/%a\u{e9}\x07".as_bytes());
+    assert_eq!(m.cwd.as_deref(), Some("/%a\u{e9}"));
+    feed(&mut m, b"\x1b]7;file://h/a%20b\x07");
+    assert_eq!(m.cwd.as_deref(), Some("/a b"));
+}
+
+#[test]
 fn split_inside_utf8_and_sequences_is_exact() {
     let p = "\x1b[38;5;196mr\u{e9}d\x1b]0;t\u{e9}tle\x1b\\ \u{1f600}\x1bP$qm\x1b\\ ok".as_bytes();
     check("splits", 20, 3, p, b" done", 1);
