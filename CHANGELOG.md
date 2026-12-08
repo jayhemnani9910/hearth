@@ -4,6 +4,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- OSC 9 and OSC 777;notify from a pane that is out of sight show a desktop notification (`terminal.notify` event).
+
+### Changed
+
+- The kitty keyboard protocol is no longer offered: the app's VTE cannot send its keys.
+- The state file keeps each terminal's directory only, not its command line or title.
+- Stopping the server ends programs that ignore SIGHUP, and keeps sessions on clients until it exits.
+- The host menu lists only this computer's bookmarks; ssh destinations that start with `-` are refused.
+- mlua 0.12 and other compatible dependency updates; every crate inherits the workspace's Rust 1.94 minimum.
+
+### Fixed
+
+- A `%` before a multi-byte character in an OSC 7 path closed the terminal.
+- A terminal whose reader panicked was never sent SIGKILL, and `terminal.wait` on it never answered.
+- `hearth attach` never ended when the program exited; it now exits with the program's status (128 + signal when killed).
+- `hearth send a -- -b` sent `a-b`.
+- New Window opened an existing session instead of a new one.
+- Attaching to a terminal with a very large history closed the connection and retried forever.
+- A paste could end its own bracket with a nested end marker.
+- Swapping panes across windows left focus and zoom pointing at the other window.
+- A Lua action blocked in a waiting `hearth.call` never timed out.
+- `hearth agent setup` crashed on a non-object `hooks`, replaced a symlinked settings file, lost its permissions, and dropped status messages with newlines.
+- Detaching gave a block's size ownership back only on disconnect.
+- Down and Up in the command palette took focus from the search box.
+- HTML capture lost the underline on struck-through cells.
+
 ## [0.1.2] - 2026-11-09
 
 ### Added
