@@ -479,15 +479,7 @@ impl Server {
                 let b = self.block(p)?;
                 let text = s(p, "text")?;
                 let bracketed = p["paste"].as_bool() == Some(true) && b.inner.lk().model.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-                let mut bytes = Vec::new();
-                if bracketed {
-                    bytes.extend(b"\x1b[200~");
-                    // A paste must not be able to end the bracket itself.
-                    bytes.extend(text.replace("\x1b[201~", "").as_bytes());
-                    bytes.extend(b"\x1b[201~");
-                } else {
-                    bytes.extend(text.as_bytes());
-                }
+                let bytes = if bracketed { bracketed_paste(text) } else { text.as_bytes().to_vec() };
                 b.write_input(bytes);
                 ok()
             }
@@ -659,5 +651,30 @@ impl Server {
             }
             _ => Err(ApiError::new(code::UNKNOWN_METHOD, format!("method '{method}' is described but not implemented"))),
         }
+    }
+}
+
+/// Wraps text in bracketed-paste markers. The text must not be able to end the
+/// bracket itself, and removing one marker can join the pieces into another
+/// (`\x1b[20\x1b[201~1~`), so remove until none is left.
+fn bracketed_paste(text: &str) -> Vec<u8> {
+    let mut t = text.to_string();
+    while t.contains("\x1b[201~") {
+        t = t.replace("\x1b[201~", "");
+    }
+    [b"\x1b[200~".as_slice(), t.as_bytes(), b"\x1b[201~"].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bracketed_paste;
+
+    #[test]
+    fn a_paste_cannot_close_its_own_bracket() {
+        assert_eq!(bracketed_paste("ls"), b"\x1b[200~ls\x1b[201~");
+        assert_eq!(bracketed_paste("a\x1b[201~b"), b"\x1b[200~ab\x1b[201~");
+        let nested = bracketed_paste("x\x1b[20\x1b[201~1~; rm -rf ~");
+        assert_eq!(nested.windows(6).filter(|w| *w == b"\x1b[201~").count(), 1);
+        assert!(nested.ends_with(b"\x1b[201~"));
     }
 }
