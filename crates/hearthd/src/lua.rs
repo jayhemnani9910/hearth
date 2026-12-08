@@ -176,6 +176,9 @@ impl Engine {
     }
 }
 
+/// When the running action must end; blocking `hearth.call`s are capped to it.
+struct ActionDeadline(Instant);
+
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::RuntimeError(e.to_string())
 }
@@ -358,13 +361,24 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
             if method == "action.run" || method == "config.reload" {
                 return Err(lerr(format!("{method} cannot be called from Lua")));
             }
-            let params: Value = match params {
+            let mut params: Value = match params {
                 Some(v) if !v.is_nil() => lua.from_value(v)?,
                 _ => json!({}),
             };
+            // The action's timeout only fires between Lua instructions, so a
+            // blocking method must not wait past it.
+            let deadline = lua.app_data_ref::<ActionDeadline>().map(|d| d.0);
+            if let (Some(d), true) = (deadline, crate::api::is_blocking(&method)) {
+                let left = d.saturating_duration_since(Instant::now()).as_millis() as u64;
+                let asked = params["timeout_ms"].as_u64().unwrap_or(u64::MAX);
+                if params.is_object() {
+                    params["timeout_ms"] = json!(asked.min(left.max(1)));
+                }
+            }
             let server = SERVER.get().and_then(|w| w.upgrade()).ok_or_else(|| lerr("server gone"))?;
             match server.call(&Ctx::internal(), &method, &params) {
                 Ok(v) => lua.to_value(&v),
+                Err(_) if deadline.is_some_and(|d| Instant::now() >= d) => Err(lerr("action timed out")),
                 Err(e) => Err(lerr(format!("{}: {}", e.code, e.message))),
             }
         })?,
@@ -499,6 +513,7 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
     let registry: Table = lua.named_registry_value("hearth_actions").map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let f: Function = registry.get(name).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let deadline = Instant::now() + timeout;
+    lua.set_app_data(ActionDeadline(deadline));
     let c = cancel.clone();
     let _ = lua.set_hook(HookTriggers::new().every_nth_instruction(1_000), move |_, _| {
         if c.load(Ordering::Relaxed) {
@@ -514,6 +529,7 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
     let _ = ctx.set("client", client);
     let r = f.call::<LV>((largs, ctx));
     lua.remove_hook();
+    lua.remove_app_data::<ActionDeadline>();
     match r {
         Ok(v) => lua.from_value::<Value>(v).map_err(|e| ApiError::new(code::FAILED, e.to_string())),
         Err(e) => {

@@ -614,6 +614,30 @@ fn p14_lua_config_actions_reload_and_errors() {
 }
 
 #[test]
+fn p14_an_action_blocked_in_a_waiting_call_still_times_out() {
+    let d = Daemon::new(Some(
+        r#"
+hearth.set{ action_timeout_ms = 400 }
+hearth.action{ name = "wait", run = function()
+  local r = hearth.api.session_create{ command = { "sleep", "600" } }
+  hearth.call("terminal.wait", { block = r.block })
+end }
+hearth.action{ name = "text", run = function()
+  local r = hearth.api.session_create{ command = { "sleep", "600" } }
+  hearth.call("terminal.wait_text", { block = r.block, text = "never" })
+end }
+"#,
+    ));
+    let (c, _rx) = d.client();
+    for name in ["wait", "text"] {
+        let t = Instant::now();
+        let e = c.call_timeout("action.run", json!({"name": name}), Duration::from_secs(10)).unwrap_err();
+        assert_eq!(e.code, "timeout", "{name}: {}", e.message);
+        assert!(t.elapsed() < Duration::from_secs(3), "{name} took {:?}", t.elapsed());
+    }
+}
+
+#[test]
 fn p14_lua_scripts_drive_a_live_server_with_events() {
     let d = Daemon::new(None);
     let script = d.dir.join("s.lua");
