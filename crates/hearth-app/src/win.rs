@@ -1746,6 +1746,7 @@ impl Win {
                     d.paned.set_position(pos);
                 }
             }
+            "test-palette-move" if probe_path().is_some() => palette::test_move(args["by"].as_i64().unwrap_or(1) as i32),
             "test-palette" if probe_path().is_some() => palette::run_query(self, s, args["query"].as_str().unwrap_or("")),
             "test-close-dialog" if probe_path().is_some() => {
                 if let Some(d) = self.ui.window.visible_dialog() {
@@ -1801,7 +1802,7 @@ impl Win {
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
-            "palette": palette::visible_items(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
+            "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),

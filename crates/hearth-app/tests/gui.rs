@@ -547,6 +547,23 @@ fn gui_p04_new_window_opens_with_a_new_session() {
 }
 
 #[test]
+fn gui_p14_moving_in_the_palette_keeps_typing_in_the_search_box() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "first session", |p| p["session"].as_str().map(String::from));
+    e.act(&c, "command-palette", json!({}));
+    e.wait(&c, "palette open", |p| (p["palette_state"]["search_focused"] == true).then_some(()));
+    e.act(&c, "test-palette-move", json!({"by": 1}));
+    e.act(&c, "test-palette-move", json!({"by": 1}));
+    let st = e.wait(&c, "moved", |p| (p["palette_state"]["selected"] == 2).then(|| p["palette_state"].clone()));
+    assert_eq!(st["search_focused"], true, "moving the selection took focus from the search box");
+    e.act(&c, "test-close-dialog", json!({}));
+}
+
+#[test]
 fn gui_p08_host_list_comes_only_from_this_computers_server() {
     let cfg = "hearth.host{ name = \"box\", address = \"ssh:me@box\" }\nhearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n";
     let mut e = Env::new(Some(cfg));
