@@ -81,7 +81,8 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
             let (mut exit_seen, mut eof_seen) = (exited, eof);
             while !d.load(Ordering::Relaxed) {
                 let Ok(m) = rx.recv_timeout(Duration::from_millis(100)) else {
-                    // Ended before we subscribed: leave once what was queued is shown.
+                    // Both ends seen, the screen drawn and nothing left queued.
+                    // Only ever sets done, so a detach is never undone.
                     if shown && exit_seen && eof_seen {
                         d.store(true, Ordering::Relaxed);
                     }
@@ -101,11 +102,9 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
                         Some("terminal.exit") if v["data"]["block"] == block_id.as_str() => {
                             code2.store(status(&v["data"]), Ordering::Relaxed);
                             exit_seen = true;
-                            d.store(eof_seen, Ordering::Relaxed);
                         }
                         Some("terminal.eof") if v["data"]["block"] == block_id.as_str() => {
                             eof_seen = true;
-                            d.store(exit_seen, Ordering::Relaxed);
                         }
                         Some("terminal.lost") => {
                             // Re-attach for a fresh snapshot; nothing was replayed twice.
