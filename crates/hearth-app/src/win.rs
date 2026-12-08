@@ -669,10 +669,13 @@ impl Win {
     }
 
     fn load_config(self: &Rc<Win>, s: &mut State) {
-        self.call(s, "config.get", json!({}), |w, s, r| {
+        // Trust is decided by the server asked, not the one current when the
+        // answer arrives: a reply can still come in after a host switch.
+        let local = s.host == "local";
+        self.call(s, "config.get", json!({}), move |w, s, r| {
             if let Ok(cfg) = r {
                 s.keymap = Keymap::from_config(&cfg);
-                if s.host == "local" {
+                if local && s.host == "local" {
                     s.hosts = cfg["hosts"]
                         .as_array()
                         .into_iter()
