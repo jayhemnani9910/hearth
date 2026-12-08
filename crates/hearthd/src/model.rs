@@ -757,11 +757,12 @@ fn css(cell: &Cell) -> String {
     if cell.flags.contains(Flags::ITALIC) {
         s.push_str("font-style:italic;");
     }
-    if cell.flags.intersects(Flags::ALL_UNDERLINES) {
-        s.push_str("text-decoration:underline;");
-    }
-    if cell.flags.contains(Flags::STRIKEOUT) {
-        s.push_str("text-decoration:line-through;");
+    // One declaration: a second text-decoration would replace the first
+    match (cell.flags.intersects(Flags::ALL_UNDERLINES), cell.flags.contains(Flags::STRIKEOUT)) {
+        (true, true) => s.push_str("text-decoration:underline line-through;"),
+        (true, false) => s.push_str("text-decoration:underline;"),
+        (false, true) => s.push_str("text-decoration:line-through;"),
+        (false, false) => {}
     }
     s
 }

@@ -133,6 +133,15 @@ fn modes_title_cwd_links() {
 }
 
 #[test]
+fn html_keeps_underline_and_strike_together() {
+    let mut m = Model::new(20, 2, 10);
+    feed(&mut m, b"\x1b[4;9mx\x1b[0m \x1b[9my\x1b[0m");
+    let h = m.capture_html(false);
+    assert!(h.contains("text-decoration:underline line-through;"), "{h}");
+    assert!(h.contains("text-decoration:line-through;"), "{h}");
+}
+
+#[test]
 fn osc7_percent_before_multibyte_char_does_not_panic() {
     let mut m = Model::new(80, 24, 100);
     feed(&mut m, "\x1b]7;file://h/%a\u{e9}\x07".as_bytes());
