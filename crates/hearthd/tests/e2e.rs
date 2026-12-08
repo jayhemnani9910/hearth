@@ -1092,7 +1092,7 @@ fn a_crashing_terminal_that_ignores_sighup_is_still_killed_and_waitable() {
         assert!(Instant::now() < deadline, "program that ignores SIGHUP was never killed");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(waited.recv_timeout(Duration::from_secs(10)).is_ok(), "terminal.wait never answered");
+    assert_eq!(waited.recv_timeout(Duration::from_secs(10)), Ok(true), "terminal.wait never answered");
 }
 
 #[test]
