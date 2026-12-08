@@ -921,6 +921,37 @@ fn server_stop_ends_programs_but_keeps_the_layout() {
 }
 
 #[test]
+fn a_crashing_terminal_that_ignores_sighup_is_still_killed_and_waitable() {
+    let d = Daemon::new(None);
+    let (c, rx) = d.client();
+    call(&c, "events.subscribe", json!({}));
+    let bad = new_session(&c, sh("trap '' HUP; sleep 0.3; echo HEARTH-TEST-PANIC-$((6+1))f3a; exec sleep 600"));
+    let bad_pid = call(&c, "block.info", json!({"block": bad}))["pid"].as_i64().unwrap() as i32;
+    // A waiter that is already blocked when the reader panics must still get an answer.
+    let (c2, _rx2) = d.client();
+    let (tx, waited) = std::sync::mpsc::channel();
+    let b2 = bad.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(c2.call("terminal.wait", json!({"block": b2, "timeout_ms": 30000})).is_ok());
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut failed = false;
+    while !failed {
+        assert!(Instant::now() < deadline, "no terminal.failed event");
+        if let Ok(Incoming::Event(v)) = rx.recv_timeout(Duration::from_millis(200)) {
+            failed = v["event"] == "terminal.failed" && v["data"]["block"] == bad.as_str();
+        }
+    }
+    // SIGHUP is ignored, so only the SIGKILL that follows 3 s later ends it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(bad_pid, 0) } == 0 {
+        assert!(Instant::now() < deadline, "program that ignores SIGHUP was never killed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(waited.recv_timeout(Duration::from_secs(10)).is_ok(), "terminal.wait never answered");
+}
+
+#[test]
 fn a_crashing_terminal_leaves_the_others_running() {
     let d = Daemon::new(None);
     let (c, rx) = d.client();

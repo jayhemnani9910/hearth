@@ -402,7 +402,8 @@ impl Block {
                     }
                     break;
                 }
-                inner = b.exited.wait_timeout(inner, left).unwrap().0;
+                // A panic in the reader poisons the lock; keep going so SIGKILL still happens
+                inner = b.exited.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
             }
         });
     }
@@ -421,9 +422,9 @@ impl Block {
                     if left.is_zero() {
                         return None;
                     }
-                    inner = self.exited.wait_timeout(inner, left).unwrap().0;
+                    inner = self.exited.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
-                None => inner = self.exited.wait(inner).unwrap(),
+                None => inner = self.exited.wait(inner).unwrap_or_else(|e| e.into_inner()),
             }
         }
     }
