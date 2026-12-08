@@ -259,10 +259,9 @@ impl Client {
                                     let _ = s.send(res);
                                 }
                             }
+                            // A caller that stopped reading events can still make calls.
                             Some("event") => {
-                                if tx.send(Incoming::Event(v)).is_err() {
-                                    break "receiver dropped".to_string();
-                                }
+                                let _ = tx.send(Incoming::Event(v));
                             }
                             Some("close") => break v["reason"].as_str().unwrap_or("closed by server").to_string(),
                             _ => {}

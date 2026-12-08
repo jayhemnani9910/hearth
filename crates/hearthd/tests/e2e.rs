@@ -484,6 +484,48 @@ fn p12_every_described_method_exists_and_validates() {
 }
 
 #[test]
+fn cli_attach_ends_with_the_programs_exit_code() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let attach = |block: &str| {
+        let mut cmd = Command::new(bin("hearth"));
+        cmd.args(["attach", "-t", block]).env_remove("HEARTH_BLOCK").env_remove("HEARTH_SESSION");
+        for (k, v) in Daemon::env_for(&d.dir) {
+            cmd.env(k, v);
+        }
+        // stdin stays open (a held pipe), as a terminal would.
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let mut out = String::new();
+                std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut out).unwrap();
+                panic!("hearth attach did not end after the program exited: {block} {out:?}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut out = String::new();
+        std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut out).unwrap();
+        (status.code(), out)
+    };
+    // Exits while attached.
+    let b = new_session(&c, sh("sleep 1; echo bye-$((1+1)); exit 3"));
+    let (code, out) = attach(&b);
+    assert_eq!(code, Some(3));
+    assert!(out.contains("bye-2"), "{out}");
+    // Exited before the attach.
+    let b = new_session(&c, sh("echo gone-$((2+2)); exit 5"));
+    let _ = c.call_timeout("terminal.wait", json!({"block": b, "timeout_ms": 5000}), Duration::from_secs(10));
+    let (code, out) = attach(&b);
+    assert_eq!(code, Some(5));
+    assert!(out.contains("gone-4"), "{out}");
+}
+
+#[test]
 fn cli_send_keeps_a_space_before_the_words_after_dashes() {
     let d = Daemon::new(None);
     let out = d.cli(&["--json", "run", "-p", "session", "--", "sh"]);

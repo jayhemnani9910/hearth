@@ -46,13 +46,17 @@ impl Drop for Raw {
 pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
     let (cols, rows) = winsize().unwrap_or((80, 24));
     let attach = |c: &Client| c.call("terminal.attach", json!({"block": block, "cols": cols, "rows": rows}));
+    // terminal.exit and terminal.eof are bus events; without this, attach never ends.
+    c.call("events.subscribe", json!({})).unwrap_or_else(|e| die(crate::exit_code(&e), e));
     let info = attach(c).unwrap_or_else(|e| die(crate::exit_code(&e), e));
+    // Already exited (and so no event will come): show the screen, then end.
+    let exited = c.call("terminal.wait", json!({"block": block, "timeout_ms": 0})).ok();
     let sub = Arc::new(std::sync::atomic::AtomicU32::new(info["sub"].as_u64().unwrap_or(0) as u32));
     // Typing into this terminal claims size ownership.
     let _ = c.call("block.own", json!({"block": block, "mode": "take"}));
     let raw = Raw::enter();
     let done = Arc::new(AtomicBool::new(false));
-    let code = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let code = Arc::new(std::sync::atomic::AtomicI32::new(exited.as_ref().map_or(0, |e| e["code"].as_i64().unwrap_or(1) as i32)));
 
     std::thread::scope(|scope| {
         let d = done.clone();
@@ -62,13 +66,21 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
         scope.spawn(move || {
             let mut out = std::io::stdout().lock();
             let mut filter = QueryFilter::new();
+            let mut shown = false;
+            // The end is both: exit gives the code, eof the last output. Either can come first.
+            let (mut exit_seen, mut eof_seen) = (false, false);
             while !d.load(Ordering::Relaxed) {
+                if shown && exited.is_some() {
+                    d.store(true, Ordering::Relaxed);
+                    break;
+                }
                 let Ok(m) = rx.recv_timeout(Duration::from_millis(100)) else { continue };
                 match m {
                     Incoming::Snapshot { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
                         filter = QueryFilter::new();
                         let _ = out.write_all(b"\x1bc");
                         let _ = out.write_all(&filter.push(&bytes));
+                        shown = true;
                     }
                     Incoming::Data { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
                         let _ = out.write_all(&filter.push(&bytes));
@@ -76,9 +88,12 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
                     Incoming::Event(v) => match v["event"].as_str() {
                         Some("terminal.exit") if v["data"]["block"] == block_id.as_str() => {
                             code2.store(v["data"]["code"].as_i64().unwrap_or(1) as i32, Ordering::Relaxed);
+                            exit_seen = true;
+                            d.store(eof_seen, Ordering::Relaxed);
                         }
                         Some("terminal.eof") if v["data"]["block"] == block_id.as_str() => {
-                            d.store(true, Ordering::Relaxed);
+                            eof_seen = true;
+                            d.store(exit_seen, Ordering::Relaxed);
                         }
                         Some("terminal.lost") => {
                             // Re-attach for a fresh snapshot; nothing was replayed twice.
