@@ -382,6 +382,25 @@ fn p06_p07_size_ownership_and_independent_viewers() {
     assert_eq!(info["cols"].as_u64(), Some(101));
 }
 
+#[test]
+fn detaching_the_size_owner_hands_the_size_to_the_other_viewer() {
+    let d = Daemon::new(None);
+    let (a, _rxa) = d.client();
+    let (b, _rxb) = d.client();
+    let blk = new_session(&a, json!(["sh"]));
+    let sa = call(&a, "terminal.attach", json!({"block": blk}))["sub"].as_u64().unwrap();
+    call(&a, "terminal.resize", json!({"sub": sa, "cols": 100, "rows": 30}));
+    let sb = call(&b, "terminal.attach", json!({"block": blk}))["sub"].as_u64().unwrap();
+    call(&b, "terminal.resize", json!({"sub": sb, "cols": 50, "rows": 15}));
+    call(&b, "block.own", json!({"block": blk, "mode": "take"}));
+    let info = call(&a, "block.info", json!({"block": blk}));
+    assert_eq!((info["owner"].clone(), info["cols"].as_u64()), (b.welcome["client_id"].clone(), Some(50)));
+    // B stays connected (another session, say) but no longer views this block.
+    call(&b, "terminal.detach", json!({"sub": sb}));
+    let info = call(&a, "block.info", json!({"block": blk}));
+    assert_eq!((info["owner"].clone(), info["cols"].as_u64()), (a.welcome["client_id"].clone(), Some(100)), "{info}");
+}
+
 // ---- P10-like transport: resume, slow viewer ---------------------------------
 
 #[test]

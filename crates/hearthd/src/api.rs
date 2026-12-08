@@ -564,6 +564,13 @@ impl Server {
                 };
                 if let Some(b) = block {
                     b.detach(ctx.conn_id, Some(sub));
+                    // A client that no longer views the block gives up its size.
+                    if let Some(client) = &ctx.client {
+                        let viewing = b.inner.lk().subs.iter().any(|s| &s.client == client);
+                        if !viewing {
+                            b.release_owner(client);
+                        }
+                    }
                 }
                 ok()
             }
