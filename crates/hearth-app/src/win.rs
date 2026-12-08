@@ -704,13 +704,14 @@ impl Win {
         }
         let want = s.want_session.take();
         let fresh = std::mem::take(&mut s.new_session);
-        let chosen = want
-            .as_deref()
-            .filter(|_| !fresh)
-            .and_then(|w| s.resolve_session(w))
-            .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
-            .or_else(|| s.sessions.keys().next().cloned())
-            .filter(|_| !fresh);
+        let chosen = if fresh {
+            None
+        } else {
+            want.as_deref()
+                .and_then(|w| s.resolve_session(w))
+                .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
+                .or_else(|| s.sessions.keys().next().cloned())
+        };
         match chosen {
             Some(id) => {
                 if s.session.as_ref() != Some(&id) {
