@@ -524,6 +524,29 @@ hearth.action{ name = "needs-arg", title = "Needs An Argument",
 "#;
 
 #[test]
+fn gui_p04_new_window_opens_with_a_new_session() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "first session", |p| p["session"].as_str().map(String::from));
+    assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
+    assert_eq!(e.act(&c, "new-window", json!({})), 1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let sessions = call(&c, "session.list", json!({})).as_array().unwrap().len();
+        let apps = call(&c, "client.list", json!({})).as_array().unwrap().iter().filter(|x| x["kind"] == "app").count();
+        if sessions == 2 && apps == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "new window: {sessions} session(s), {apps} app client(s); log:\n{}", e.app_log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!e.app_log().contains("not connected"), "{}", e.app_log());
+}
+
+#[test]
 fn gui_p08_host_list_comes_only_from_this_computers_server() {
     let cfg = "hearth.host{ name = \"box\", address = \"ssh:me@box\" }\nhearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n";
     let mut e = Env::new(Some(cfg));

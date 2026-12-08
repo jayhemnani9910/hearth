@@ -121,6 +121,7 @@ pub struct State {
     incarnation: String,
     session: Option<String>,
     want_session: Option<String>,
+    new_session: bool,
     first_show: bool,
     sessions: BTreeMap<String, Value>,
     seq: u64,
@@ -152,6 +153,8 @@ pub struct Options {
     pub host: String,
     pub session: Option<String>,
     pub remote_control: bool,
+    /// Start a new session once connected, instead of showing an existing one.
+    pub new_session: bool,
 }
 
 fn probe_path() -> Option<String> {
@@ -194,6 +197,7 @@ impl Win {
                 incarnation: String::new(),
                 session: None,
                 want_session: opts.session,
+                new_session: opts.new_session,
                 first_show: true,
                 sessions: BTreeMap::new(),
                 seq: 0,
@@ -694,11 +698,14 @@ impl Win {
             }
         }
         let want = s.want_session.take();
+        let fresh = std::mem::take(&mut s.new_session);
         let chosen = want
             .as_deref()
+            .filter(|_| !fresh)
             .and_then(|w| s.resolve_session(w))
             .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
-            .or_else(|| s.sessions.keys().next().cloned());
+            .or_else(|| s.sessions.keys().next().cloned())
+            .filter(|_| !fresh);
         match chosen {
             Some(id) => {
                 if s.session.as_ref() != Some(&id) {
@@ -1545,11 +1552,8 @@ impl Win {
                     let host = s.host.clone();
                     let rc = s.remote_control;
                     glib::idle_add_local_once(move || {
-                        let w = Win::new(&app, Options { host, session: None, remote_control: rc });
-                        w.with(|w, s| {
-                            s.created_first = true;
-                            w.run_action(s, "new-session", json!({}));
-                        });
+                        // The window is not connected yet: it creates the session on bootstrap.
+                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true });
                     });
                 }
             }
