@@ -1021,10 +1021,17 @@ fn saved_state_holds_no_command_arguments() {
     let (c, _rx) = d.client();
     let b = new_session(&c, sh("printf '\\033]0;title-SECRET-tok-1\\007'; echo ready; sleep 60 # SECRET-tok-1"));
     wait_text(&c, &b, "ready");
-    std::thread::sleep(Duration::from_millis(800));
+    let saved = |f: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.join(f).exists() {
+            assert!(Instant::now() < deadline, "{f} never written");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    saved("state/state.json");
     // A second save, so state.prev.json is one of ours too.
     call(&c, "session.create", json!({"name": "two"}));
-    std::thread::sleep(Duration::from_millis(800));
+    saved("state/state.prev.json");
     drop(c);
     d.stop(libc::SIGTERM);
     for f in ["state/state.json", "state/state.prev.json"] {
