@@ -14,4 +14,4 @@ hearth-core = { path = "../hearth-core" }
 serde_json = { workspace = true, features = ["preserve_order"] }
 base64.workspace = true
 libc.workspace = true
-mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
+mlua = { version = "0.12", features = ["lua54", "vendored", "serialize"] }
