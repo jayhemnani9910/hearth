@@ -80,7 +80,8 @@ contiguous and increasing.
 
 Bus events: `session.changed`, `session.closed`, `terminal.title`,
 `terminal.cwd`, `terminal.status`, `terminal.prompt`, `terminal.bell`,
-`terminal.clipboard`, `terminal.activity` (at most 1/s per block),
+`terminal.clipboard`, `terminal.notify` (OSC 9 or OSC 777;notify: `title`,
+`body`), `terminal.activity` (at most 1/s per block),
 `terminal.exit`, `terminal.eof`, `terminal.failed` (an internal error closed
 the terminal), `client.connected`, `client.disconnected`,
 `config.reloaded`, `server.stopping`.

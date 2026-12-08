@@ -251,6 +251,7 @@ impl Server {
                         Effect::Prompt => Self::emit(&mut core, "terminal.prompt", json!({"block": id})),
                         Effect::Bell => Self::emit(&mut core, "terminal.bell", json!({"block": id})),
                         Effect::Clipboard(text) => Self::emit(&mut core, "terminal.clipboard", json!({"block": id, "text": text})),
+                        Effect::Notify { title, body } => Self::emit(&mut core, "terminal.notify", json!({"block": id, "title": title, "body": body})),
                         Effect::Reply(_) => {}
                     }
                 }

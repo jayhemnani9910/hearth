@@ -564,6 +564,25 @@ fn gui_p14_moving_in_the_palette_keeps_typing_in_the_search_box() {
 }
 
 #[test]
+fn gui_p16_osc_9_and_777_notify_for_a_hidden_pane() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    e.act(&c, "new-tab", json!({}));
+    e.wait(&c, "second tab selected", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    send(&c, &b, "printf '\\033]9;build finished\\007'; printf '\\033]777;notify;CI;all green\\007'");
+    e.wait(&c, "notifications", |p| {
+        let n: Vec<String> = p["notified"].as_array()?.iter().filter_map(|n| n.as_str().map(String::from)).collect();
+        (n.iter().any(|x| x.ends_with("| build finished")) && n.iter().any(|x| x.contains(": CI | all green"))).then_some(())
+    });
+}
+
+#[test]
 fn gui_p08_host_list_comes_only_from_this_computers_server() {
     let cfg = "hearth.host{ name = \"box\", address = \"ssh:me@box\" }\nhearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n";
     let mut e = Env::new(Some(cfg));

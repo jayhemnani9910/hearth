@@ -29,6 +29,8 @@ pub enum Effect {
     Bell,
     /// OSC 52 clipboard write request from the program.
     Clipboard(String),
+    /// A desktop notification asked for with OSC 9 or OSC 777;notify.
+    Notify { title: Option<String>, body: String },
 }
 
 #[derive(Default)]
@@ -279,6 +281,11 @@ impl Model {
                         };
                         if self.status.apply(body.as_bytes(), body.len()) == osc7501::Outcome::Changed {
                             self.push_effect(Effect::StatusChanged);
+                        }
+                    }
+                    b"9" | b"777" if !*overflow => {
+                        if let Some((title, body)) = parse_notify(num, rest) {
+                            self.push_effect(Effect::Notify { title, body });
                         }
                     }
                     _ => {}
@@ -558,6 +565,27 @@ fn cursor_bytes(grid: &Grid<Cell>, top: u16, out: &mut String) {
 fn line_range(grid: &Grid<Cell>, history: bool) -> std::ops::Range<i32> {
     let top = if history { -(grid.history_size() as i32) } else { 0 };
     top..grid.screen_lines() as i32
+}
+
+/// `OSC 9 ; text` (iTerm2) and `OSC 777 ; notify ; title ; body` (urxvt).
+/// `OSC 9 ; <number> ; ...` is ConEmu's family (9;4 is progress), not text.
+fn parse_notify(num: &[u8], rest: &[u8]) -> Option<(Option<String>, String)> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).chars().filter(|c| !c.is_control()).take(500).collect::<String>();
+    if num == b"9" {
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && rest.get(digits).is_none_or(|b| *b == b';') {
+            return None;
+        }
+        let body = text(rest);
+        return (!body.trim().is_empty()).then_some((None, body));
+    }
+    let mut parts = rest.splitn(3, |b| *b == b';');
+    if parts.next() != Some(b"notify") {
+        return None;
+    }
+    let title = parts.next().map(text).filter(|t| !t.trim().is_empty());
+    let body = parts.next().map(text).unwrap_or_default();
+    (title.is_some() || !body.trim().is_empty()).then_some((title, body))
 }
 
 fn parse_osc7(rest: &[u8]) -> Option<String> {

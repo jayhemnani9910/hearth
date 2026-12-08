@@ -829,6 +829,11 @@ impl Win {
                     self.refresh_tabs(s);
                 }
             }
+            "terminal.notify" => {
+                let title = d["title"].as_str().filter(|t| !t.is_empty()).map(String::from);
+                let body = d["body"].as_str().filter(|b| !b.is_empty()).map(String::from);
+                self.notify(s, &block, "notify", title, body);
+            }
             "terminal.status" => {
                 if let Some(p) = s.panes.get_mut(&block) {
                     p.info["status"] = d["records"].clone();
@@ -914,6 +919,7 @@ impl Win {
         }
         let title = app.unwrap_or_else(|| s.panes.get(block).map(|p| pane_title(&p.info, block)).unwrap_or_else(|| block.to_string()));
         let head = match summary {
+            "notify" => title,
             "blocked" => format!("{title} needs your attention"),
             "error" => format!("{title} reported an error"),
             _ => format!("{title} is done"),

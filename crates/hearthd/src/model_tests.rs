@@ -194,6 +194,23 @@ fn queries_are_answered_once_by_model() {
 }
 
 #[test]
+fn osc_9_and_777_ask_for_a_notification() {
+    let notes = |input: &[u8]| -> Vec<(Option<String>, String)> {
+        let mut m = Model::new(80, 24, 100);
+        m.advance(input);
+        m.take_effects().into_iter().filter_map(|e| if let Effect::Notify { title, body } = e { Some((title, body)) } else { None }).collect()
+    };
+    assert_eq!(notes(b"\x1b]9;build finished\x07"), [(None, "build finished".to_string())]);
+    assert_eq!(notes(b"\x1b]9;3 tests failed\x1b\\"), [(None, "3 tests failed".to_string())]);
+    assert_eq!(notes(b"\x1b]777;notify;CI;all green\x07"), [(Some("CI".to_string()), "all green".to_string())]);
+    // ConEmu's numbered OSC 9 forms (9;4 is progress) and other 777 verbs are not text.
+    assert!(notes(b"\x1b]9;4;1;50\x07\x1b]9;1;100\x07\x1b]9;9;/tmp\x07\x1b]777;preexec\x07\x1b]9;\x07").is_empty());
+    let mut m = Model::new(80, 24, 100);
+    m.advance(b"\x1b]9;4;1;50\x07");
+    assert!(m.take_effects().iter().any(|e| matches!(e, Effect::StatusChanged)), "9;4 progress still works");
+}
+
+#[test]
 fn kitty_keyboard_is_not_offered() {
     let mut m = Model::new(80, 24, 100);
     m.advance(b"\x1b[?u\x1b[>1u");
