@@ -150,15 +150,8 @@ fn move_sel(l: &gtk::ListBox, d: i32) {
     let i = l.selected_row().map_or(0, |r| r.index()) + d;
     if let Some(r) = l.row_at_index(i.max(0)) {
         l.select_row(Some(&r));
-        let scroll = r.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
-        if let (Some(sw), Some(b)) = (scroll, r.compute_bounds(l)) {
-            let adj = sw.vadjustment();
-            let (top, bottom) = (b.y() as f64, (b.y() + b.height()) as f64);
-            if top < adj.value() {
-                adj.set_value(top);
-            } else if bottom > adj.value() + adj.page_size() {
-                adj.set_value(bottom - adj.page_size());
-            }
+        if let Some(vp) = l.parent().and_downcast::<gtk::Viewport>() {
+            vp.scroll_to(&r, None);
         }
     }
 }
