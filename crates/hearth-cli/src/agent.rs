@@ -4,6 +4,8 @@
 
 use crate::{Args, Flags, die};
 use serde_json::{Value, json};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Claude Code hooks this tool owns: (event, command).
@@ -64,11 +66,11 @@ fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(d)?;
     }
     let tmp = path.with_extension("hearth-tmp");
-    std::fs::write(&tmp, data)?;
-    // Keep the file's mode (settings can be private); a new file gets the umask's.
-    if let Ok(m) = std::fs::metadata(path) {
-        std::fs::set_permissions(&tmp, m.permissions())?;
-    }
+    // Created with the file's own mode (settings can be private), so the new
+    // content is never readable more widely; a new file gets the umask's.
+    let mode = std::fs::metadata(path).map_or(0o666, |m| m.permissions().mode());
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?.write_all(data.as_bytes())?;
     std::fs::rename(tmp, path)
 }
 
@@ -347,7 +349,6 @@ mod tests {
         let link = d.join("settings.json");
         std::fs::write(&real, "{}").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
         write_atomic(&link, "{\"a\":1}").unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
