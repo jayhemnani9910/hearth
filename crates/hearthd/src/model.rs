@@ -414,20 +414,6 @@ impl Model {
         if m.contains(TermMode::LINE_FEED_NEW_LINE) {
             out.push_str("\x1b[20h");
         }
-        let kitty = [
-            (TermMode::DISAMBIGUATE_ESC_CODES, 1),
-            (TermMode::REPORT_EVENT_TYPES, 2),
-            (TermMode::REPORT_ALTERNATE_KEYS, 4),
-            (TermMode::REPORT_ALL_KEYS_AS_ESC, 8),
-            (TermMode::REPORT_ASSOCIATED_TEXT, 16),
-        ]
-        .iter()
-        .filter(|(f, _)| m.contains(*f))
-        .map(|(_, v)| v)
-        .sum::<u32>();
-        if kitty != 0 {
-            let _ = write!(out, "\x1b[>{kitty}u");
-        }
         let style = self.term.cursor_style();
         let n = match (style.shape, style.blinking) {
             (CursorShape::Block, false) => 0,
