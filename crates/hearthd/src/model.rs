@@ -115,7 +115,9 @@ fn size(cols: u16, rows: u16) -> TermSize {
 impl Model {
     pub fn new(cols: u16, rows: u16, history: usize) -> Model {
         let shared = Arc::new(Mutex::new(Shared { cols, rows, cell_w: 8, cell_h: 16, ..Default::default() }));
-        let config = Config { scrolling_history: history, kitty_keyboard: true, ..Default::default() };
+        // No kitty keyboard: VTE, which turns keys into bytes in the app, cannot
+        // encode them, so answering CSI ? u would promise keys that never come.
+        let config = Config { scrolling_history: history, kitty_keyboard: false, ..Default::default() };
         let term = Term::new(config, &size(cols, rows), Listener(shared.clone()));
         Model {
             term,

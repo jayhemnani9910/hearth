@@ -11,8 +11,9 @@ and X11 sessions are expected to work but are untested.
 - **Rust** for the server, CLI, and desktop client (toolchain 1.94).
 - **Server terminal model: `alacritty_terminal` 0.26 (Apache-2.0).** It keeps
   both screens, the history and the modes, and it answers terminal queries
-  (DA, DSR/CPR, DECRQM, kitty keyboard, colors), which makes it the single
-  source of replies.
+  (DA, DSR/CPR, DECRQM, colors), which makes it the single source of
+  replies. The kitty keyboard protocol is off: VTE turns keys into bytes and
+  cannot encode kitty keys, so the query goes unanswered.
 - **Desktop terminal widget: VTE (GTK4, LGPL-3.0)** via the `vte4` crate,
   inside a GTK4 + libadwaita application.
 

@@ -42,8 +42,8 @@ probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is set.
   `GHOSTSNP`. History is sent before first paint; there is no two-step
   READY/history load.
 - **Not restored on attach:** tab stops, character sets (G0–G3), the
-  saved-cursor origin-mode flag, the title stack, and the kitty keyboard
-  mode *stack* (only the current flags).
+  saved-cursor origin-mode flag, and the title stack. The kitty keyboard
+  protocol is not offered (VTE cannot send its keys).
 - **Approximation:** after a PTY resize, the emulators of viewers that are
   not the owner reflow independently. Re-attaching gives exact state again.
 - The app attaches a pane the first time it is shown, so panes in tabs that

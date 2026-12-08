@@ -194,6 +194,15 @@ fn queries_are_answered_once_by_model() {
 }
 
 #[test]
+fn kitty_keyboard_is_not_offered() {
+    let mut m = Model::new(80, 24, 100);
+    m.advance(b"\x1b[?u\x1b[>1u");
+    let replies: Vec<Effect> = m.take_effects().into_iter().filter(|e| matches!(e, Effect::Reply(_))).collect();
+    assert!(replies.is_empty(), "the app cannot send kitty keys, so the query must go unanswered");
+    assert!(!String::from_utf8_lossy(&m.snapshot()).contains("\x1b[>"));
+}
+
+#[test]
 fn osc7501_and_prompt_lifecycle() {
     let mut m = Model::new(80, 24, 100);
     m.advance(b"\x1b]7501;state=working:app=x\x1b\\\x1b]7501;state=done:id=a\x07");
