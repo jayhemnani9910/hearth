@@ -411,6 +411,31 @@ fn stopping_the_server_ends_programs_that_ignore_sighup() {
 }
 
 #[test]
+fn sigterm_ends_programs_without_closing_sessions_on_clients() {
+    let mut d = Daemon::new(None);
+    let (c, rx) = d.client();
+    // Plain shells (no command) are closed when they exit. The second ignores
+    // SIGHUP, so the server is still up while the first one's exit arrives.
+    for text in ["echo rea''dy\r", "trap '' HUP; echo rea''dy\r"] {
+        let b = call(&c, "session.create", json!({}))["block"].as_str().unwrap().to_string();
+        call(&c, "terminal.send_text", json!({"block": b, "text": text}));
+        wait_text(&c, &b, "ready");
+    }
+    call(&c, "events.subscribe", json!({}));
+    unsafe { libc::kill(d.child.as_ref().unwrap().id() as i32, libc::SIGTERM) };
+    let mut events = vec![];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Incoming::Event(v)) => events.push(v["event"].as_str().unwrap_or("").to_string()),
+            Ok(Incoming::Closed(_)) => break,
+            _ => assert!(Instant::now() < deadline, "server did not close the connection"),
+        }
+    }
+    assert!(!events.iter().any(|e| e == "session.closed" || e == "session.changed"), "{events:?}");
+}
+
+#[test]
 fn detaching_the_size_owner_hands_the_size_to_the_other_viewer() {
     let d = Daemon::new(None);
     let (a, _rxa) = d.client();

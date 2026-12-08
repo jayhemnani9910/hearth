@@ -195,6 +195,8 @@ fn main() {
         }
     }
     server.persist_now();
+    // Programs ended below must not be saved as closed.
+    server.opts.persist.store(false, Ordering::Relaxed);
     let _ = std::fs::remove_file(&socket);
     // Exiting closes the PTY masters, which hangs up the programs; one that
     // ignores SIGHUP would outlive the server, so end each one here, waiting
