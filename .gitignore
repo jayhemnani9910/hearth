@@ -4,3 +4,7 @@
 
 # overnight notes
 .proj/
+
+# /audit outputs
+graphify-out/
+.audit/
