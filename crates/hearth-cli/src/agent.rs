@@ -58,6 +58,8 @@ fn codex_dir(f: &mut Flags) -> PathBuf {
 }
 
 fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
+    // Write through a symlink (dotfile managers), not over it
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -85,6 +87,9 @@ fn claude_settings(path: &Path, install: bool) -> Result<Option<String>, String>
     let mut v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON ({e}); not touching it", path.display()))?;
     if !v.is_object() {
         return Err(format!("{} is not a JSON object; not touching it", path.display()));
+    }
+    if v.get("hooks").is_some_and(|h| !h.is_object() && !h.is_null()) {
+        return Err(format!("{}: \"hooks\" is not an object; not touching it", path.display()));
     }
     let retired = RETIRED.iter().any(|(e, c)| has_hook(&v, e, c));
     if install {
@@ -202,7 +207,7 @@ fn status(state: &str, app: Option<String>, mut msg: Option<String>) {
         osc.push_str(&format!(":app={a}"));
     }
     if let Some(m) = msg.filter(|m| !m.is_empty()) {
-        osc.push_str(&format!(":msg={}", base64::engine::general_purpose::STANDARD.encode(m.chars().take(500).collect::<String>())));
+        osc.push_str(&format!(":msg={}", base64::engine::general_purpose::STANDARD.encode(clean_message(&m))));
     }
     osc.push_str("\x1b\\");
     // The agent's terminal, even when the hook's own output is captured.
@@ -300,5 +305,53 @@ pub fn main(args: &Args, rest: &[String]) {
     }
     if args.json {
         println!("{}", json!({"dry_run": dry, "changed": changes.iter().map(|(p, c)| json!({"path": p, "action": if c.is_some() {"write"} else {"remove"}})).collect::<Vec<_>>()}));
+    }
+}
+
+/// The status message as the terminal will accept it: a control character
+/// anywhere makes it drop the whole report, so they become spaces.
+fn clean_message(m: &str) -> String {
+    m.chars().take(500).map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hearth-agent-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn settings_with_hooks_that_are_not_an_object_are_refused() {
+        let d = tmp("hooks");
+        let f = d.join("settings.json");
+        std::fs::write(&f, r#"{"hooks": []}"#).unwrap();
+        assert!(claude_settings(&f, true).unwrap_err().contains("not an object"));
+        std::fs::write(&f, r#"{"hooks": null}"#).unwrap();
+        assert!(claude_settings(&f, true).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn writing_through_a_symlink_keeps_the_link() {
+        let d = tmp("link");
+        let real = d.join("real.json");
+        let link = d.join("settings.json");
+        std::fs::write(&real, "{}").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, "{\"a\":1}").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\":1}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn status_messages_lose_control_characters() {
+        assert_eq!(clean_message("build\nfailed\there"), "build failed here");
+        assert_eq!(clean_message(&"x".repeat(600)).len(), 500);
     }
 }
