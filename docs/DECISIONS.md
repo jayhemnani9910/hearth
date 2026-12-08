@@ -112,7 +112,8 @@ attached client can never send a second answer.
 - Layout is saved atomically to `$XDG_STATE_HOME/hearth/state.json`
   (schema 1), and the previous version is kept as `state.prev.json`.
 - After a server restart the layout comes back with **new** shells in the
-  saved directories, labelled `restored_from`. Commands are not re-run.
+  saved directories, labelled `restored_from`. Commands are not re-run, so
+  command lines and titles are not saved (they can hold secrets).
 - A state file with a newer schema is neither loaded nor overwritten.
 - The guarantee for running programs is that they survive client exit and
   disconnects while the server lives. Programs do not survive a server
