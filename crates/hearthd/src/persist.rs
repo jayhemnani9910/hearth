@@ -17,6 +17,8 @@ pub const SCHEMA: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 pub struct SavedBlock {
+    /// Always written empty (see `capture`); kept for older readers.
+    #[serde(default)]
     pub argv: Vec<String>,
     pub cwd: Option<String>,
     pub title: Option<String>,
