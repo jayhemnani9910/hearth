@@ -196,5 +196,18 @@ fn main() {
     }
     server.persist_now();
     let _ = std::fs::remove_file(&socket);
-    // Closing the PTY masters on exit hangs up any remaining programs.
+    // Exiting closes the PTY masters, which hangs up the programs; one that
+    // ignores SIGHUP would outlive the server, so end each one here, waiting
+    // out the SIGKILL that follows a SIGHUP (a stop has already sent it).
+    let blocks: Vec<_> = {
+        let core = server.core.lk();
+        core.blocks.values().chain(core.finished.iter()).cloned().collect()
+    };
+    let deadline = Instant::now() + Duration::from_millis(3500);
+    for b in &blocks {
+        b.kill();
+    }
+    for b in &blocks {
+        b.wait_exit(Some(deadline.saturating_duration_since(Instant::now())));
+    }
 }

@@ -383,6 +383,34 @@ fn p06_p07_size_ownership_and_independent_viewers() {
 }
 
 #[test]
+fn stopping_the_server_ends_programs_that_ignore_sighup() {
+    for how in ["stop", "sigterm"] {
+        let mut d = Daemon::new(None);
+        let (c, _rx) = d.client();
+        let pidfile = d.dir.join("pid");
+        let b = new_session(&c, sh(&format!("trap '' HUP; echo $$ > {}; echo ready; exec sleep 600", pidfile.display())));
+        wait_text(&c, &b, "ready");
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        if how == "stop" {
+            call(&c, "server.stop", json!({"force": true}));
+        } else {
+            unsafe { libc::kill(d.child.as_ref().unwrap().id() as i32, libc::SIGTERM) };
+        }
+        let mut child = d.child.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "{how}: server did not exit");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        if alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!alive, "{how}: a program that ignores SIGHUP outlived the server");
+    }
+}
+
+#[test]
 fn detaching_the_size_owner_hands_the_size_to_the_other_viewer() {
     let d = Daemon::new(None);
     let (a, _rxa) = d.client();
