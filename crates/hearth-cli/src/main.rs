@@ -408,7 +408,9 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
         "send" => {
             let b = block_target(f);
             let paste = f.has(&["--paste"]);
-            let text = f.positional().join(" ") + &f.tail.join(" ");
+            let mut words = f.positional();
+            words.extend(f.tail.iter().cloned());
+            let text = words.join(" ");
             call(c, "terminal.send_text", json!({"block": b, "text": text, "paste": paste}));
         }
         "keys" | "send-keys" => {

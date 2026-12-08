@@ -484,6 +484,18 @@ fn p12_every_described_method_exists_and_validates() {
 }
 
 #[test]
+fn cli_send_keeps_a_space_before_the_words_after_dashes() {
+    let d = Daemon::new(None);
+    let out = d.cli(&["--json", "run", "-p", "session", "--", "sh"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let b = v["block"].as_str().unwrap();
+    assert!(d.cli(&["send", "-t", b, "echo", "got", "--", "-la"]).status.success());
+    assert!(d.cli(&["keys", "-t", b, "Enter"]).status.success());
+    let (c, _rx) = d.client();
+    wait_text(&c, b, "got -la");
+}
+
+#[test]
 fn p11_p13_cli_json_capture_wait_and_exit_codes() {
     let d = Daemon::new(None);
     let out = d.cli(&["--json", "run", "-p", "session", "--", "sh", "-c", "printf '\\033[1;31mbold red\\033[0m <tag>\\n'; exit 7"]);
