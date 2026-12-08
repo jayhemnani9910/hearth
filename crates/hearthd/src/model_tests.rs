@@ -133,6 +133,33 @@ fn modes_title_cwd_links() {
 }
 
 #[test]
+fn an_oversized_snapshot_drops_the_oldest_history() {
+    let mut m = Model::new(30, 5, 1000);
+    for i in 0..600 {
+        feed(&mut m, format!("\x1b[38;2;{};9;9mline {i}\x1b[0m\r\n", i % 256).as_bytes());
+    }
+    let full = m.snapshot();
+    assert_eq!(m.snapshot_within(full.len()), full, "a snapshot that fits is unchanged");
+    let max = full.len() / 3;
+    let small = m.snapshot_within(max);
+    assert!(small.len() <= max, "{} > {max}", small.len());
+    let mut v = Model::new(30, 5, 1000);
+    feed(&mut v, &small);
+    // Same screen, and the newest history is kept.
+    let screen = |m: &Model| m.capture_text(false, false);
+    assert_eq!(screen(&v), screen(&m));
+    let hist = v.capture_text(true, false);
+    assert!(hist.contains("line 590") && !hist.contains("line 10\n"), "{hist}");
+    // In the alternate screen the cached primary screen is what is dropped.
+    feed(&mut m, b"\x1b[?1049hfull screen app");
+    let alt = m.snapshot_within(max);
+    assert!(alt.len() <= max);
+    let mut v = Model::new(30, 5, 1000);
+    feed(&mut v, &alt);
+    assert_eq!(screen(&v), screen(&m));
+}
+
+#[test]
 fn html_keeps_underline_and_strike_together() {
     let mut m = Model::new(20, 2, 10);
     feed(&mut m, b"\x1b[4;9mx\x1b[0m \x1b[9my\x1b[0m");

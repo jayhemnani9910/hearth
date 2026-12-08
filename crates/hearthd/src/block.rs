@@ -277,7 +277,9 @@ impl Block {
                 info["mode"] = json!("snapshot");
                 info["offset"] = json!(at);
                 conn.send_ordered(event_frame("terminal.attached", &info));
-                conn.send_ordered(Frame::Snapshot { sub, offset: at, bytes: inner.model.snapshot() });
+                // Frame body: kind (1), sub (4) and offset (8), then the snapshot.
+                let bytes = inner.model.snapshot_within(hearth_core::proto::MAX_FRAME - 13);
+                conn.send_ordered(Frame::Snapshot { sub, offset: at, bytes });
                 if let Some(tail) = Self::ring_from(&inner, at) {
                     if !tail.is_empty() {
                         conn.send_ordered(Frame::Data { sub, offset: at, bytes: tail });

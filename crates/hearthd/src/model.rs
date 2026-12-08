@@ -230,7 +230,7 @@ impl Model {
             Seq::Csi { .. }
                 if (seq.is_dec_mode(true, 1049) || seq.is_dec_mode(true, 1047) || seq.is_dec_mode(true, 47)) && !self.alt_screen() =>
             {
-                self.primary_cache = Some(self.screen_state(true));
+                self.primary_cache = Some(self.screen_state(usize::MAX));
             }
             Seq::Osc { body, overflow } => {
                 let mut it = body.splitn(2, |b| *b == b';');
@@ -307,25 +307,47 @@ impl Model {
     /// a fresh emulator of the same size reproduces screen contents (both
     /// screens), history, cursor, saved cursor, modes and title.
     pub fn snapshot(&self) -> Vec<u8> {
-        let mut out = String::new();
+        self.snapshot_within(usize::MAX)
+    }
+
+    /// The snapshot, at most `max` bytes where possible: the oldest history
+    /// is dropped (halving) until it fits. A frame over the protocol limit
+    /// would end the viewer's connection on every attach.
+    pub fn snapshot_within(&self, max: usize) -> Vec<u8> {
         if self.alt_screen() {
-            out.push_str(self.primary_cache.as_deref().unwrap_or(""));
-            out.push_str("\x1b[?1049h");
-            out.push_str(&self.screen_state(false));
-        } else {
-            out.push_str(&self.screen_state(true));
+            let alt = self.snapshot_from(self.primary_cache.as_deref());
+            // The cached primary screen holds the history; without it the
+            // viewer's primary screen starts blank.
+            return if alt.len() <= max { alt } else { self.snapshot_from(None) };
         }
+        let mut keep = self.term.grid().history_size();
+        loop {
+            let mut out = self.screen_state(keep);
+            self.modes(&mut out);
+            if out.len() <= max || keep == 0 {
+                return out.into_bytes();
+            }
+            keep /= 2;
+        }
+    }
+
+    fn snapshot_from(&self, primary: Option<&str>) -> Vec<u8> {
+        let mut out = String::new();
+        out.push_str(primary.unwrap_or(""));
+        out.push_str("\x1b[?1049h");
+        out.push_str(&self.screen_state(0));
         self.modes(&mut out);
         out.into_bytes()
     }
 
-    /// Contents, saved cursor and cursor of the active grid.
-    fn screen_state(&self, history: bool) -> String {
+    /// Contents (with up to `keep` history lines), saved cursor and cursor
+    /// of the active grid.
+    fn screen_state(&self, keep: usize) -> String {
         let grid = self.term.grid();
         let mut out = String::new();
         out.push_str("\x1b[0m");
         let mut pen = Pen::default();
-        write_grid(grid, history, &mut out, &mut pen);
+        write_grid(grid, keep, &mut out, &mut pen);
         pen.reset(&mut out);
         // Saved cursor (DECSC slot), with its rendition.
         let sc = &grid.saved_cursor;
@@ -702,9 +724,9 @@ impl Pen {
     }
 }
 
-fn write_grid(grid: &Grid<Cell>, history: bool, out: &mut String, pen: &mut Pen) {
+fn write_grid(grid: &Grid<Cell>, keep: usize, out: &mut String, pen: &mut Pen) {
     let cols = grid.columns();
-    let lines: Vec<i32> = line_range(grid, history).collect();
+    let lines: Vec<i32> = (-(grid.history_size().min(keep) as i32)..grid.screen_lines() as i32).collect();
     for (n, &l) in lines.iter().enumerate() {
         let row = &grid[Line(l)];
         let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
