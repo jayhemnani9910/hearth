@@ -953,6 +953,25 @@ fn p08_two_servers_route_to_the_right_host_via_proxy_transport() {
 // ---- Persistence / recovery ------------------------------------------------------
 
 #[test]
+fn saved_state_holds_no_command_arguments() {
+    let dir = Daemon::dir();
+    let mut d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("printf '\\033]0;title-SECRET-tok-1\\007'; echo ready; sleep 60 # SECRET-tok-1"));
+    wait_text(&c, &b, "ready");
+    std::thread::sleep(Duration::from_millis(800));
+    // A second save, so state.prev.json is one of ours too.
+    call(&c, "session.create", json!({"name": "two"}));
+    std::thread::sleep(Duration::from_millis(800));
+    drop(c);
+    d.stop(libc::SIGTERM);
+    for f in ["state/state.json", "state/state.prev.json"] {
+        let text = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(!text.contains("SECRET-tok-1"), "{f}: {text}");
+    }
+}
+
+#[test]
 fn layout_restores_after_server_stop_with_new_processes() {
     let dir = Daemon::dir();
     let work = dir.join("work");

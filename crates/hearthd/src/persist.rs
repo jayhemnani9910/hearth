@@ -37,7 +37,10 @@ pub fn capture(core: &Core) -> Saved {
         if let Some(b) = core.blocks.get(&id) {
             let inner = b.inner.lk();
             let cwd = inner.model.cwd.clone().or_else(|| crate::pty::proc_cwd(b.foreground_pgrp().unwrap_or(b.pid)));
-            blocks.insert(id, SavedBlock { argv: b.spec.argv.clone(), cwd, title: inner.model.title.clone() });
+            // Restore only needs the cwd. argv and title can hold secrets (a
+            // token passed as an argument), so they are written empty; the keys
+            // stay because older versions require argv when reading.
+            blocks.insert(id, SavedBlock { argv: Vec::new(), cwd, title: None });
         }
     }
     Saved { schema: SCHEMA, saved_ms: crate::block::now_ms(), next_id: core.s.next_id, sessions: core.s.sessions.clone(), blocks }
