@@ -570,6 +570,10 @@ fn cli_attach_ends_with_the_programs_exit_code() {
     let (code, out) = attach(&b);
     assert_eq!(code, Some(5));
     assert!(out.contains("gone-4"), "{out}");
+    // Killed by a signal: 128 + signal, as `hearth wait` reports it.
+    let b = new_session(&c, sh("sleep 1; kill -TERM $$"));
+    let (code, _) = attach(&b);
+    assert_eq!(code, Some(128 + 15));
 }
 
 #[test]

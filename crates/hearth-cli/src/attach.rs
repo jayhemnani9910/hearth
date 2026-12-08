@@ -43,20 +43,30 @@ impl Drop for Raw {
     }
 }
 
+/// Exit status as a shell reports it, like `hearth wait`: 128 + signal.
+fn status(exit: &serde_json::Value) -> i32 {
+    match (exit["code"].as_i64(), exit["signal"].as_i64()) {
+        (Some(code), _) => code as i32,
+        (None, Some(sig)) => 128 + sig as i32,
+        _ => 1,
+    }
+}
+
 pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
     let (cols, rows) = winsize().unwrap_or((80, 24));
     let attach = |c: &Client| c.call("terminal.attach", json!({"block": block, "cols": cols, "rows": rows}));
     // terminal.exit and terminal.eof are bus events; without this, attach never ends.
     c.call("events.subscribe", json!({})).unwrap_or_else(|e| die(crate::exit_code(&e), e));
     let info = attach(c).unwrap_or_else(|e| die(crate::exit_code(&e), e));
-    // Already exited (and so no event will come): show the screen, then end.
-    let exited = c.call("terminal.wait", json!({"block": block, "timeout_ms": 0})).ok();
+    // Exit or eof that came before the subscription: no event will follow.
+    let before = c.call("block.info", json!({"block": block})).unwrap_or_default();
+    let (exited, eof) = (before["exit"].is_object(), before["eof"] == true);
     let sub = Arc::new(std::sync::atomic::AtomicU32::new(info["sub"].as_u64().unwrap_or(0) as u32));
     // Typing into this terminal claims size ownership.
     let _ = c.call("block.own", json!({"block": block, "mode": "take"}));
     let raw = Raw::enter();
     let done = Arc::new(AtomicBool::new(false));
-    let code = Arc::new(std::sync::atomic::AtomicI32::new(exited.as_ref().map_or(0, |e| e["code"].as_i64().unwrap_or(1) as i32)));
+    let code = Arc::new(std::sync::atomic::AtomicI32::new(if exited { status(&before["exit"]) } else { 0 }));
 
     std::thread::scope(|scope| {
         let d = done.clone();
@@ -68,13 +78,15 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
             let mut filter = QueryFilter::new();
             let mut shown = false;
             // The end is both: exit gives the code, eof the last output. Either can come first.
-            let (mut exit_seen, mut eof_seen) = (false, false);
+            let (mut exit_seen, mut eof_seen) = (exited, eof);
             while !d.load(Ordering::Relaxed) {
-                if shown && exited.is_some() {
-                    d.store(true, Ordering::Relaxed);
-                    break;
-                }
-                let Ok(m) = rx.recv_timeout(Duration::from_millis(100)) else { continue };
+                let Ok(m) = rx.recv_timeout(Duration::from_millis(100)) else {
+                    // Ended before we subscribed: leave once what was queued is shown.
+                    if shown && exit_seen && eof_seen {
+                        d.store(true, Ordering::Relaxed);
+                    }
+                    continue;
+                };
                 match m {
                     Incoming::Snapshot { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
                         filter = QueryFilter::new();
@@ -87,7 +99,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
                     }
                     Incoming::Event(v) => match v["event"].as_str() {
                         Some("terminal.exit") if v["data"]["block"] == block_id.as_str() => {
-                            code2.store(v["data"]["code"].as_i64().unwrap_or(1) as i32, Ordering::Relaxed);
+                            code2.store(status(&v["data"]), Ordering::Relaxed);
                             exit_seen = true;
                             d.store(eof_seen, Ordering::Relaxed);
                         }
