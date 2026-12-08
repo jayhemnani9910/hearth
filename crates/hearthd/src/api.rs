@@ -663,13 +663,20 @@ impl Server {
 
 /// Wraps text in bracketed-paste markers. The text must not be able to end the
 /// bracket itself, and removing one marker can join the pieces into another
-/// (`\x1b[20\x1b[201~1~`), so remove until none is left.
+/// (`\x1b[20\x1b[201~1~`), so a marker is dropped whenever the output so far
+/// ends with one (one pass, also for nested markers).
 fn bracketed_paste(text: &str) -> Vec<u8> {
-    let mut t = text.to_string();
-    while t.contains("\x1b[201~") {
-        t = t.replace("\x1b[201~", "");
+    const END: &[u8] = b"\x1b[201~";
+    let mut out = b"\x1b[200~".to_vec();
+    let start = out.len();
+    for &b in text.as_bytes() {
+        out.push(b);
+        if out.len() - start >= END.len() && out.ends_with(END) {
+            out.truncate(out.len() - END.len());
+        }
     }
-    [b"\x1b[200~".as_slice(), t.as_bytes(), b"\x1b[201~"].concat()
+    out.extend(END);
+    out
 }
 
 #[cfg(test)]
@@ -683,5 +690,7 @@ mod tests {
         let nested = bracketed_paste("x\x1b[20\x1b[201~1~; rm -rf ~");
         assert_eq!(nested.windows(6).filter(|w| *w == b"\x1b[201~").count(), 1);
         assert!(nested.ends_with(b"\x1b[201~"));
+        let deep = "\x1b[20".repeat(3) + &"1~".repeat(3);
+        assert_eq!(bracketed_paste(&deep), b"\x1b[200~\x1b[201~");
     }
 }
