@@ -65,6 +65,10 @@ fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
     }
     let tmp = path.with_extension("hearth-tmp");
     std::fs::write(&tmp, data)?;
+    // Keep the file's mode (settings can be private); a new file gets the umask's.
+    if let Ok(m) = std::fs::metadata(path) {
+        std::fs::set_permissions(&tmp, m.permissions())?;
+    }
     std::fs::rename(tmp, path)
 }
 
@@ -343,8 +347,11 @@ mod tests {
         let link = d.join("settings.json");
         std::fs::write(&real, "{}").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
         write_atomic(&link, "{\"a\":1}").unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\":1}");
         let _ = std::fs::remove_dir_all(&d);
     }
