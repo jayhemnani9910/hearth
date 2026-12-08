@@ -155,6 +155,8 @@ pub struct Options {
     pub remote_control: bool,
     /// Start a new session once connected, instead of showing an existing one.
     pub new_session: bool,
+    /// Host bookmarks already known (a new window opened from a remote one).
+    pub hosts: Vec<(String, String)>,
 }
 
 fn probe_path() -> Option<String> {
@@ -202,7 +204,7 @@ impl Win {
                 sessions: BTreeMap::new(),
                 seq: 0,
                 config: Value::Null,
-                hosts: Vec::new(),
+                hosts: opts.hosts,
                 keymap: Keymap::from_config(&Value::Null),
                 panes: HashMap::new(),
                 subs: HashMap::new(),
@@ -1561,9 +1563,10 @@ impl Win {
                 if let Some(app) = self.ui.window.application().and_downcast::<adw::Application>() {
                     let host = s.host.clone();
                     let rc = s.remote_control;
+                    let hosts = s.hosts.clone();
                     glib::idle_add_local_once(move || {
                         // The window is not connected yet: it creates the session on bootstrap.
-                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true });
+                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts });
                     });
                 }
             }
