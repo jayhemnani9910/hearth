@@ -519,7 +519,6 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
     let registry: Table = lua.named_registry_value("hearth_actions").map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let f: Function = registry.get(name).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let deadline = Instant::now() + timeout;
-    lua.set_app_data(ActionDeadline(deadline));
     let c = cancel.clone();
     let _ = lua.set_hook(HookTriggers::new().every_nth_instruction(1_000), move |_, _| {
         if c.load(Ordering::Relaxed) {
@@ -533,6 +532,7 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
     let largs = lua.to_value(&args).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let ctx = lua.create_table().map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let _ = ctx.set("client", client);
+    lua.set_app_data(ActionDeadline(deadline));
     let r = f.call::<LV>((largs, ctx));
     lua.remove_hook();
     lua.remove_app_data::<ActionDeadline>();
