@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-09
+
 ### Added
 
 - OSC 9 and OSC 777;notify from a pane that is out of sight show a desktop notification (`terminal.notify` event).
@@ -66,5 +68,6 @@ First version.
 - Closed terminals release their threads, files and memory.
 - The app only wakes when there is work.
 
-[Unreleased]: https://github.com/jayhemnani9910/hearth/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/jayhemnani9910/hearth/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/jayhemnani9910/hearth/releases/tag/v0.1.3
 [0.1.2]: https://github.com/jayhemnani9910/hearth/releases/tag/v0.1.2

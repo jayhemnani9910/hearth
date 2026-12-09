@@ -521,7 +521,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hearth-app"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "gtk4",
  "hearth-core",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64",
  "hearth-core",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "hearth-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64",
  "libc",
@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "hearthd"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "alacritty_terminal",
  "base64",
