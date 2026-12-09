@@ -8,3 +8,7 @@
 # /audit outputs
 graphify-out/
 .audit/
+
+# Local agent notes
+CLAUDE.md
+.claude/
