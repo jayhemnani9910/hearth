@@ -524,6 +524,85 @@ hearth.action{ name = "needs-arg", title = "Needs An Argument",
 "#;
 
 #[test]
+fn gui_p04_new_window_opens_with_a_new_session() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "first session", |p| p["session"].as_str().map(String::from));
+    assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
+    assert_eq!(e.act(&c, "new-window", json!({})), 1);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let sessions = call(&c, "session.list", json!({})).as_array().unwrap().len();
+        let apps = call(&c, "client.list", json!({})).as_array().unwrap().iter().filter(|x| x["kind"] == "app").count();
+        if sessions == 2 && apps == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "new window: {sessions} session(s), {apps} app client(s); log:\n{}", e.app_log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!e.app_log().contains("not connected"), "{}", e.app_log());
+}
+
+#[test]
+fn gui_p14_moving_in_the_palette_keeps_typing_in_the_search_box() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "first session", |p| p["session"].as_str().map(String::from));
+    e.act(&c, "command-palette", json!({}));
+    e.wait(&c, "palette open", |p| (p["palette_state"]["search_focused"] == true).then_some(()));
+    e.act(&c, "test-palette-move", json!({"by": 1}));
+    e.act(&c, "test-palette-move", json!({"by": 1}));
+    let st = e.wait(&c, "moved", |p| (p["palette_state"]["selected"] == 2).then(|| p["palette_state"].clone()));
+    assert_eq!(st["search_focused"], true, "moving the selection took focus from the search box");
+    e.act(&c, "test-close-dialog", json!({}));
+}
+
+#[test]
+fn gui_p16_osc_9_and_777_notify_for_a_hidden_pane() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    e.act(&c, "new-tab", json!({}));
+    e.wait(&c, "second tab selected", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    send(&c, &b, "printf '\\033]9;build finished\\007'; printf '\\033]777;notify;CI;all green\\007'");
+    e.wait(&c, "notifications", |p| {
+        let n: Vec<String> = p["notified"].as_array()?.iter().filter_map(|n| n.as_str().map(String::from)).collect();
+        (n.iter().any(|x| x.ends_with("| build finished")) && n.iter().any(|x| x.contains(": CI | all green"))).then_some(())
+    });
+}
+
+#[test]
+fn gui_p08_host_list_comes_only_from_this_computers_server() {
+    let cfg = "hearth.host{ name = \"box\", address = \"ssh:me@box\" }\nhearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n";
+    let mut e = Env::new(Some(cfg));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    // The same server reached as another host: its list must not be offered.
+    let host = format!("cmd:{} proxy", bin("hearth").display());
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "config loaded", |p| (p["config_loaded"] == true).then(|| p.clone()));
+    assert_eq!(p["hosts"], json!([]), "a remote server's hosts were offered");
+    kill(e.app.as_mut().unwrap());
+    // This computer's own server: its bookmarks are offered.
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "hosts loaded", |p| (p["hosts"].as_array().is_some_and(|h| !h.is_empty())).then(|| p.clone()));
+    assert_eq!(p["hosts"], json!([["ssh:me@box", "box"], ["cmd:touch /tmp/x", "evil"]]));
+}
+
+#[test]
 fn gui_p14_bindings_sequences_modes_palette_and_config_actions() {
     let mut e = Env::new(Some(CONFIG));
     e.start_daemon();

@@ -36,6 +36,10 @@ impl Target {
             return Ok(Target::Tcp(a.to_string()));
         }
         if let Some(d) = s.strip_prefix("ssh:") {
+            // ssh would read "-oProxyCommand=..." as an option, not a host.
+            if d.is_empty() || d.starts_with('-') {
+                return Err(format!("bad ssh destination '{d}'"));
+            }
             return Ok(Target::Ssh(d.to_string()));
         }
         if let Some(c) = s.strip_prefix("cmd:") {
@@ -179,6 +183,7 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
             "-T".into(),
             "-o".into(),
             "ServerAliveInterval=15".into(),
+            "--".into(),
             dest.clone(),
             "hearth".into(),
             "proxy".into(),
@@ -259,10 +264,9 @@ impl Client {
                                     let _ = s.send(res);
                                 }
                             }
+                            // A caller that stopped reading events can still make calls.
                             Some("event") => {
-                                if tx.send(Incoming::Event(v)).is_err() {
-                                    break "receiver dropped".to_string();
-                                }
+                                let _ = tx.send(Incoming::Event(v));
                             }
                             Some("close") => break v["reason"].as_str().unwrap_or("closed by server").to_string(),
                             _ => {}
@@ -397,4 +401,16 @@ pub fn ensure_local_server() -> Result<bool, ConnectError> {
         std::thread::sleep(Duration::from_millis(20));
     }
     Err(ConnectError::NoServer(format!("server did not start at {}", sock.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+
+    #[test]
+    fn an_ssh_destination_cannot_be_an_option() {
+        assert!(Target::parse("ssh:-oProxyCommand=touch /tmp/x").is_err());
+        assert!(Target::parse("ssh:").is_err());
+        assert!(matches!(Target::parse("ssh:me@box"), Ok(Target::Ssh(d)) if d == "me@box"));
+    }
 }

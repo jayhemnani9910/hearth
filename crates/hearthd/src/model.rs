@@ -29,6 +29,8 @@ pub enum Effect {
     Bell,
     /// OSC 52 clipboard write request from the program.
     Clipboard(String),
+    /// A desktop notification asked for with OSC 9 or OSC 777;notify.
+    Notify { title: Option<String>, body: String },
 }
 
 #[derive(Default)]
@@ -115,7 +117,9 @@ fn size(cols: u16, rows: u16) -> TermSize {
 impl Model {
     pub fn new(cols: u16, rows: u16, history: usize) -> Model {
         let shared = Arc::new(Mutex::new(Shared { cols, rows, cell_w: 8, cell_h: 16, ..Default::default() }));
-        let config = Config { scrolling_history: history, kitty_keyboard: true, ..Default::default() };
+        // No kitty keyboard: VTE, which turns keys into bytes in the app, cannot
+        // encode them, so answering CSI ? u would promise keys that never come.
+        let config = Config { scrolling_history: history, kitty_keyboard: false, ..Default::default() };
         let term = Term::new(config, &size(cols, rows), Listener(shared.clone()));
         Model {
             term,
@@ -230,7 +234,7 @@ impl Model {
             Seq::Csi { .. }
                 if (seq.is_dec_mode(true, 1049) || seq.is_dec_mode(true, 1047) || seq.is_dec_mode(true, 47)) && !self.alt_screen() =>
             {
-                self.primary_cache = Some(self.screen_state(true));
+                self.primary_cache = Some(self.screen_state(usize::MAX));
             }
             Seq::Osc { body, overflow } => {
                 let mut it = body.splitn(2, |b| *b == b';');
@@ -279,6 +283,11 @@ impl Model {
                             self.push_effect(Effect::StatusChanged);
                         }
                     }
+                    b"9" | b"777" if !*overflow => {
+                        if let Some((title, body)) = parse_notify(num, rest) {
+                            self.push_effect(Effect::Notify { title, body });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -307,25 +316,47 @@ impl Model {
     /// a fresh emulator of the same size reproduces screen contents (both
     /// screens), history, cursor, saved cursor, modes and title.
     pub fn snapshot(&self) -> Vec<u8> {
-        let mut out = String::new();
+        self.snapshot_within(usize::MAX)
+    }
+
+    /// The snapshot, at most `max` bytes where possible: the oldest history
+    /// is dropped (halving) until it fits. A frame over the protocol limit
+    /// would end the viewer's connection on every attach.
+    pub fn snapshot_within(&self, max: usize) -> Vec<u8> {
         if self.alt_screen() {
-            out.push_str(self.primary_cache.as_deref().unwrap_or(""));
-            out.push_str("\x1b[?1049h");
-            out.push_str(&self.screen_state(false));
-        } else {
-            out.push_str(&self.screen_state(true));
+            let alt = self.snapshot_from(self.primary_cache.as_deref());
+            // The cached primary screen holds the history; without it the
+            // viewer's primary screen starts blank.
+            return if alt.len() <= max { alt } else { self.snapshot_from(None) };
         }
+        let mut keep = self.term.grid().history_size();
+        loop {
+            let mut out = self.screen_state(keep);
+            self.modes(&mut out);
+            if out.len() <= max || keep == 0 {
+                return out.into_bytes();
+            }
+            keep /= 2;
+        }
+    }
+
+    fn snapshot_from(&self, primary: Option<&str>) -> Vec<u8> {
+        let mut out = String::new();
+        out.push_str(primary.unwrap_or(""));
+        out.push_str("\x1b[?1049h");
+        out.push_str(&self.screen_state(0));
         self.modes(&mut out);
         out.into_bytes()
     }
 
-    /// Contents, saved cursor and cursor of the active grid.
-    fn screen_state(&self, history: bool) -> String {
+    /// Contents (with up to `keep` history lines), saved cursor and cursor
+    /// of the active grid.
+    fn screen_state(&self, keep: usize) -> String {
         let grid = self.term.grid();
         let mut out = String::new();
         out.push_str("\x1b[0m");
         let mut pen = Pen::default();
-        write_grid(grid, history, &mut out, &mut pen);
+        write_grid(grid, keep, &mut out, &mut pen);
         pen.reset(&mut out);
         // Saved cursor (DECSC slot), with its rendition.
         let sc = &grid.saved_cursor;
@@ -382,20 +413,6 @@ impl Model {
         }
         if m.contains(TermMode::LINE_FEED_NEW_LINE) {
             out.push_str("\x1b[20h");
-        }
-        let kitty = [
-            (TermMode::DISAMBIGUATE_ESC_CODES, 1),
-            (TermMode::REPORT_EVENT_TYPES, 2),
-            (TermMode::REPORT_ALTERNATE_KEYS, 4),
-            (TermMode::REPORT_ALL_KEYS_AS_ESC, 8),
-            (TermMode::REPORT_ASSOCIATED_TEXT, 16),
-        ]
-        .iter()
-        .filter(|(f, _)| m.contains(*f))
-        .map(|(_, v)| v)
-        .sum::<u32>();
-        if kitty != 0 {
-            let _ = write!(out, "\x1b[>{kitty}u");
         }
         let style = self.term.cursor_style();
         let n = match (style.shape, style.blinking) {
@@ -536,6 +553,27 @@ fn line_range(grid: &Grid<Cell>, history: bool) -> std::ops::Range<i32> {
     top..grid.screen_lines() as i32
 }
 
+/// `OSC 9 ; text` (iTerm2) and `OSC 777 ; notify ; title ; body` (urxvt).
+/// `OSC 9 ; <number> ; ...` is ConEmu's family (9;4 is progress), not text.
+fn parse_notify(num: &[u8], rest: &[u8]) -> Option<(Option<String>, String)> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).chars().filter(|c| !c.is_control()).take(500).collect::<String>();
+    if num == b"9" {
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && rest.get(digits).is_none_or(|b| *b == b';') {
+            return None;
+        }
+        let body = text(rest);
+        return (!body.trim().is_empty()).then_some((None, body));
+    }
+    let mut parts = rest.splitn(3, |b| *b == b';');
+    if parts.next() != Some(b"notify") {
+        return None;
+    }
+    let title = parts.next().map(text).filter(|t| !t.trim().is_empty());
+    let body = parts.next().map(text).unwrap_or_default();
+    (title.is_some() || !body.trim().is_empty()).then_some((title, body))
+}
+
 fn parse_osc7(rest: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(rest).ok()?;
     let path = s.strip_prefix("file://")?;
@@ -544,8 +582,9 @@ fn parse_osc7(rest: &[u8]) -> Option<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
+        // Slice the bytes, not the str: a multi-byte char after % is not a boundary
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&path[i + 1..i + 3], 16) {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -701,9 +740,9 @@ impl Pen {
     }
 }
 
-fn write_grid(grid: &Grid<Cell>, history: bool, out: &mut String, pen: &mut Pen) {
+fn write_grid(grid: &Grid<Cell>, keep: usize, out: &mut String, pen: &mut Pen) {
     let cols = grid.columns();
-    let lines: Vec<i32> = line_range(grid, history).collect();
+    let lines: Vec<i32> = (-(grid.history_size().min(keep) as i32)..grid.screen_lines() as i32).collect();
     for (n, &l) in lines.iter().enumerate() {
         let row = &grid[Line(l)];
         let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
@@ -756,11 +795,12 @@ fn css(cell: &Cell) -> String {
     if cell.flags.contains(Flags::ITALIC) {
         s.push_str("font-style:italic;");
     }
-    if cell.flags.intersects(Flags::ALL_UNDERLINES) {
-        s.push_str("text-decoration:underline;");
-    }
-    if cell.flags.contains(Flags::STRIKEOUT) {
-        s.push_str("text-decoration:line-through;");
+    // One declaration: a second text-decoration would replace the first
+    match (cell.flags.intersects(Flags::ALL_UNDERLINES), cell.flags.contains(Flags::STRIKEOUT)) {
+        (true, true) => s.push_str("text-decoration:underline line-through;"),
+        (true, false) => s.push_str("text-decoration:underline;"),
+        (false, true) => s.push_str("text-decoration:line-through;"),
+        (false, false) => {}
     }
     s
 }

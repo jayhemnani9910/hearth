@@ -1,3 +1,14 @@
 /target
 *.deb
 /dist
+
+# overnight notes
+.proj/
+
+# /audit outputs
+graphify-out/
+.audit/
+
+# Local agent notes
+CLAUDE.md
+.claude/

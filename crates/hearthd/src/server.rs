@@ -251,6 +251,7 @@ impl Server {
                         Effect::Prompt => Self::emit(&mut core, "terminal.prompt", json!({"block": id})),
                         Effect::Bell => Self::emit(&mut core, "terminal.bell", json!({"block": id})),
                         Effect::Clipboard(text) => Self::emit(&mut core, "terminal.clipboard", json!({"block": id, "text": text})),
+                        Effect::Notify { title, body } => Self::emit(&mut core, "terminal.notify", json!({"block": id, "title": title, "body": body})),
                         Effect::Reply(_) => {}
                     }
                 }
@@ -259,7 +260,9 @@ impl Server {
                 let mut core = self.core.lk();
                 let info: &ExitInfo = &info;
                 Self::emit(&mut core, "terminal.exit", json!({"block": id, "code": info.code, "signal": info.signal}));
-                if core.close_on_exit.contains(&id) {
+                // While stopping, programs end because the server does: keep the
+                // layout, so clients do not drop the session before reconnecting.
+                if core.close_on_exit.contains(&id) && !self.stop.load(Ordering::Relaxed) {
                     Self::retire_block(&mut core, &id);
                 }
             }

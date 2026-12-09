@@ -417,6 +417,15 @@ impl Structure {
         self.window_mut(&sx, &wx)?.layout.rename_leaf(x, tmp);
         self.window_mut(&sy, &wy)?.layout.rename_leaf(y, x);
         self.window_mut(&sx, &wx)?.layout.rename_leaf(tmp, y);
+        // Across windows, focus and zoom must keep naming a pane of their own window
+        for wid in [&wx, &wy] {
+            let w = self.window_mut(&sx, wid)?;
+            for id in std::iter::once(&mut w.focus).chain(w.zoom.as_mut()) {
+                if !w.layout.contains(id) {
+                    *id = if *id == x { y.to_string() } else { x.to_string() };
+                }
+            }
+        }
         self.bump(&sx);
         Ok(vec![sx])
     }
@@ -498,6 +507,20 @@ mod tests {
         let r = st.remove_block("b3").unwrap();
         assert!(r.2 && r.3);
         assert!(st.sessions.is_empty());
+    }
+
+    #[test]
+    fn swap_across_windows_keeps_focus_and_zoom_inside_each_window() {
+        let mut st = Structure::default();
+        let sid = st.alloc('s');
+        let (sid, w1) = st.new_session(sid, Some("p".into()), "b1", 0);
+        let w2 = st.new_window(&sid, None, "b2", None).unwrap();
+        st.window_mut(&sid, &w2).unwrap().zoom = Some("b2".into());
+        st.swap("b1", "b2").unwrap();
+        let w1 = st.window_mut(&sid, &w1).unwrap();
+        assert_eq!((w1.focus.as_str(), w1.zoom.as_deref()), ("b2", None));
+        let w2 = st.window_mut(&sid, &w2).unwrap();
+        assert_eq!((w2.focus.as_str(), w2.zoom.as_deref()), ("b1", Some("b1")));
     }
 
     #[test]

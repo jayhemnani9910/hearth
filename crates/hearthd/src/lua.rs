@@ -176,6 +176,9 @@ impl Engine {
     }
 }
 
+/// When the running action must end; blocking `hearth.call`s are capped to it.
+struct ActionDeadline(Instant);
+
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::RuntimeError(e.to_string())
 }
@@ -358,13 +361,30 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
             if method == "action.run" || method == "config.reload" {
                 return Err(lerr(format!("{method} cannot be called from Lua")));
             }
-            let params: Value = match params {
+            let mut params: Value = match params {
                 Some(v) if !v.is_nil() => lua.from_value(v)?,
                 _ => json!({}),
             };
+            // The action's timeout only fires between Lua instructions, so a
+            // blocking method must not wait past it.
+            let deadline = lua.app_data_ref::<ActionDeadline>().map(|d| d.0);
+            let mut capped = false;
+            if let (Some(d), true) = (deadline, crate::api::is_blocking(&method)) {
+                let left = d.saturating_duration_since(Instant::now()).as_millis().max(1) as u64;
+                // A timeout_ms of the wrong type is left for the API to refuse.
+                let asked = match &params["timeout_ms"] {
+                    Value::Null => Some(u64::MAX),
+                    v => v.as_u64(),
+                };
+                if let (Some(asked), true) = (asked, params.is_object()) {
+                    capped = left < asked;
+                    params["timeout_ms"] = json!(asked.min(left));
+                }
+            }
             let server = SERVER.get().and_then(|w| w.upgrade()).ok_or_else(|| lerr("server gone"))?;
             match server.call(&Ctx::internal(), &method, &params) {
                 Ok(v) => lua.to_value(&v),
+                Err(e) if capped && e.code == code::TIMEOUT => Err(lerr("action timed out")),
                 Err(e) => Err(lerr(format!("{}: {}", e.code, e.message))),
             }
         })?,
@@ -512,8 +532,10 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
     let largs = lua.to_value(&args).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let ctx = lua.create_table().map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let _ = ctx.set("client", client);
+    lua.set_app_data(ActionDeadline(deadline));
     let r = f.call::<LV>((largs, ctx));
     lua.remove_hook();
+    lua.remove_app_data::<ActionDeadline>();
     match r {
         Ok(v) => lua.from_value::<Value>(v).map_err(|e| ApiError::new(code::FAILED, e.to_string())),
         Err(e) => {

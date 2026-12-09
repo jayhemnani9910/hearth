@@ -23,7 +23,7 @@ against a real Rex installation.
 | P13 | Capture and events | verified | text/html/vt capture; `p13_events_are_ordered_and_bootstrap_is_atomic` |
 | P14 | Lua actions/config | verified | Server: `p14_lua_config_actions_reload_and_errors`, `p14_lua_scripts_drive_a_live_server_with_events`. App: `gui_p14_…`: chord sequences (pending prefix shown), exclusive mode, config action on a key, palette filter and run, action with typed args, failed reload keeps bindings; keymap unit tests. Keys are injected at the keymap (`test-key`), **not as GDK key events**; the argument form dialog is **untested** |
 | P15 | Agent integration | verified | `p15_agent_setup_is_idempotent_and_reversible` (also upgrading an older setup), `p15_cli_inside_a_terminal_targets_its_own_block`, `agent_status_hook_reports_on_its_own_tab_and_is_silent_elsewhere`. A live Claude Code session was watched reporting idle → working → done on its own (OSC 7501, app `claude-code`), so no status hooks are installed for it; `hearth agent status` is there for agents without native support |
-| P16 | Program status | verified | `osc7501.rs` unit tests, `p16_osc7501_records_and_prompt_lifetime`; GUI: `gui_p16_…`: tab spinner/indicator, pane status, bell marks a hidden tab, notification for a hidden blocked pane naming the agent and its message, OSC 52 reaches the clipboard. **Seen by the user on GNOME Wayland** (2026-11-07): tab spinner and warning/done/error icons, and GNOME showed the notifications. Clicking a notification: **untested** |
+| P16 | Program status | verified | `osc7501.rs` unit tests, `p16_osc7501_records_and_prompt_lifetime`; GUI: `gui_p16_…`: tab spinner/indicator, pane status, bell marks a hidden tab, notification for a hidden blocked pane naming the agent and its message, OSC 52 reaches the clipboard; OSC 9 and OSC 777;notify from a hidden pane become notifications (`gui_p16_osc_9_and_777_notify_for_a_hidden_pane`). **Seen by the user on GNOME Wayland** (2026-11-07): tab spinner and warning/done/error icons, and GNOME showed the notifications. Clicking a notification: **untested** |
 | P17 | Native UI polish | implemented | libadwaita header bar, tab bar, command palette, toasts, reconnect banner, context menu, light/dark terminal colors, desktop entry and icon. Tested only on GTK Broadway (headless). **Not reviewed on a GNOME Wayland or X11 session, no accessibility review** |
 | P18 | Advanced terminal features | implemented | VTE renders truecolor, OSC 8 links (Ctrl+click), mouse modes; snapshots carry them. Inline graphics are not supported. No dedicated test |
 | P19 | Service upgrades | verified (simulated) | `packaging/test-package.sh`: binaries replaced the way dpkg does while a packaged server runs; programs keep running, the new CLI talks to the old server, a restart brings the layout back with new processes; `server_stop_ends_programs_but_keeps_the_layout`. A real `apt` install/upgrade (needs root) has **not been run** |
@@ -42,8 +42,8 @@ probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is set.
   `GHOSTSNP`. History is sent before first paint; there is no two-step
   READY/history load.
 - **Not restored on attach:** tab stops, character sets (G0–G3), the
-  saved-cursor origin-mode flag, the title stack, and the kitty keyboard
-  mode *stack* (only the current flags).
+  saved-cursor origin-mode flag, and the title stack. The kitty keyboard
+  protocol is not offered (VTE cannot send its keys).
 - **Approximation:** after a PTY resize, the emulators of viewers that are
   not the owner reflow independently. Re-attaching gives exact state again.
 - The app attaches a pane the first time it is shown, so panes in tabs that

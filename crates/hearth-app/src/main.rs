@@ -25,7 +25,7 @@ const CSS: &str = "
 ";
 
 fn main() {
-    let mut opts = win::Options { host: std::env::var("HEARTH_HOST").unwrap_or_else(|_| "local".into()), session: None, remote_control: false };
+    let mut opts = win::Options { host: std::env::var("HEARTH_HOST").unwrap_or_else(|_| "local".into()), session: None, remote_control: false, new_session: false, hosts: Vec::new() };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {

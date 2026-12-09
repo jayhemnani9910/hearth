@@ -382,6 +382,103 @@ fn p06_p07_size_ownership_and_independent_viewers() {
     assert_eq!(info["cols"].as_u64(), Some(101));
 }
 
+#[test]
+fn stopping_the_server_ends_programs_that_ignore_sighup() {
+    for how in ["stop", "sigterm"] {
+        let mut d = Daemon::new(None);
+        let (c, _rx) = d.client();
+        let pidfile = d.dir.join("pid");
+        let b = new_session(&c, sh(&format!("trap '' HUP; echo $$ > {}; echo ready; exec sleep 600", pidfile.display())));
+        wait_text(&c, &b, "ready");
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        if how == "stop" {
+            call(&c, "server.stop", json!({"force": true}));
+        } else {
+            unsafe { libc::kill(d.child.as_ref().unwrap().id() as i32, libc::SIGTERM) };
+        }
+        let mut child = d.child.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "{how}: server did not exit");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        if alive {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!alive, "{how}: a program that ignores SIGHUP outlived the server");
+    }
+}
+
+#[test]
+fn attaching_to_a_huge_colored_history_keeps_the_connection() {
+    let d = Daemon::new(Some("hearth.set{ history = 2000 }"));
+    let (c, _rx) = d.client();
+    // About 8 MB of history: a truecolor change on every one of 200 cells.
+    let script = r#"awk 'BEGIN { for (l = 0; l < 2100; l++) { s = ""; for (i = 0; i < 200; i++) s = s sprintf("\033[38;2;%d;%d;9mx", i, l % 256); print s } print "\033[0mbig-done" }'; sleep 600"#;
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script], "cols": 200, "rows": 20}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "big-done", "timeout_ms": 60000}));
+    let full = call(&c, "terminal.capture", json!({"block": b, "format": "vt"}))["content"].as_str().unwrap().len();
+    assert!(full > 4 << 20, "history too small to test the cap: {full}");
+    let (v, rx) = d.client();
+    let sub = call(&v, "terminal.attach", json!({"block": b}))["sub"].as_u64().unwrap() as u32;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let snap = loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Incoming::Snapshot { sub: s, bytes, .. }) if s == sub => break bytes,
+            Ok(Incoming::Closed(r)) => panic!("connection closed on attach: {r}"),
+            _ => assert!(Instant::now() < deadline, "no snapshot"),
+        }
+    };
+    assert!(snap.len() <= 4 << 20, "{} bytes", snap.len());
+    // The link is still up.
+    assert_eq!(call(&v, "block.info", json!({"block": b}))["id"], b.as_str());
+}
+
+#[test]
+fn sigterm_ends_programs_without_closing_sessions_on_clients() {
+    let mut d = Daemon::new(None);
+    let (c, rx) = d.client();
+    // Plain shells (no command) are closed when they exit. The second ignores
+    // SIGHUP, so the server is still up while the first one's exit arrives.
+    for text in ["echo rea''dy\r", "trap '' HUP; echo rea''dy\r"] {
+        let b = call(&c, "session.create", json!({}))["block"].as_str().unwrap().to_string();
+        call(&c, "terminal.send_text", json!({"block": b, "text": text}));
+        wait_text(&c, &b, "ready");
+    }
+    call(&c, "events.subscribe", json!({}));
+    unsafe { libc::kill(d.child.as_ref().unwrap().id() as i32, libc::SIGTERM) };
+    let mut events = vec![];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Incoming::Event(v)) => events.push(v["event"].as_str().unwrap_or("").to_string()),
+            Ok(Incoming::Closed(_)) => break,
+            _ => assert!(Instant::now() < deadline, "server did not close the connection"),
+        }
+    }
+    assert!(!events.iter().any(|e| e == "session.closed" || e == "session.changed"), "{events:?}");
+}
+
+#[test]
+fn detaching_the_size_owner_hands_the_size_to_the_other_viewer() {
+    let d = Daemon::new(None);
+    let (a, _rxa) = d.client();
+    let (b, _rxb) = d.client();
+    let blk = new_session(&a, json!(["sh"]));
+    let sa = call(&a, "terminal.attach", json!({"block": blk}))["sub"].as_u64().unwrap();
+    call(&a, "terminal.resize", json!({"sub": sa, "cols": 100, "rows": 30}));
+    let sb = call(&b, "terminal.attach", json!({"block": blk}))["sub"].as_u64().unwrap();
+    call(&b, "terminal.resize", json!({"sub": sb, "cols": 50, "rows": 15}));
+    call(&b, "block.own", json!({"block": blk, "mode": "take"}));
+    let info = call(&a, "block.info", json!({"block": blk}));
+    assert_eq!((info["owner"].clone(), info["cols"].as_u64()), (b.welcome["client_id"].clone(), Some(50)));
+    // B stays connected (another session, say) but no longer views this block.
+    call(&b, "terminal.detach", json!({"sub": sb}));
+    let info = call(&a, "block.info", json!({"block": blk}));
+    assert_eq!((info["owner"].clone(), info["cols"].as_u64()), (a.welcome["client_id"].clone(), Some(100)), "{info}");
+}
+
 // ---- P10-like transport: resume, slow viewer ---------------------------------
 
 #[test]
@@ -481,6 +578,64 @@ fn p12_every_described_method_exists_and_validates() {
         }
     }
     assert_eq!(c.call("no.such", json!({})).unwrap_err().code, "unknown_method");
+}
+
+#[test]
+fn cli_attach_ends_with_the_programs_exit_code() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let attach = |block: &str| {
+        let mut cmd = Command::new(bin("hearth"));
+        cmd.args(["attach", "-t", block]).env_remove("HEARTH_BLOCK").env_remove("HEARTH_SESSION");
+        for (k, v) in Daemon::env_for(&d.dir) {
+            cmd.env(k, v);
+        }
+        // stdin stays open (a held pipe), as a terminal would.
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let mut out = String::new();
+                std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut out).unwrap();
+                panic!("hearth attach did not end after the program exited: {block} {out:?}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut out = String::new();
+        std::io::Read::read_to_string(child.stdout.as_mut().unwrap(), &mut out).unwrap();
+        (status.code(), out)
+    };
+    // Exits while attached.
+    let b = new_session(&c, sh("sleep 1; echo bye-$((1+1)); exit 3"));
+    let (code, out) = attach(&b);
+    assert_eq!(code, Some(3));
+    assert!(out.contains("bye-2"), "{out}");
+    // Exited before the attach.
+    let b = new_session(&c, sh("echo gone-$((2+2)); exit 5"));
+    let _ = c.call_timeout("terminal.wait", json!({"block": b, "timeout_ms": 5000}), Duration::from_secs(10));
+    let (code, out) = attach(&b);
+    assert_eq!(code, Some(5));
+    assert!(out.contains("gone-4"), "{out}");
+    // Killed by a signal: 128 + signal, as `hearth wait` reports it.
+    let b = new_session(&c, sh("sleep 1; kill -TERM $$"));
+    let (code, _) = attach(&b);
+    assert_eq!(code, Some(128 + 15));
+}
+
+#[test]
+fn cli_send_keeps_a_space_before_the_words_after_dashes() {
+    let d = Daemon::new(None);
+    let out = d.cli(&["--json", "run", "-p", "session", "--", "sh"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let b = v["block"].as_str().unwrap();
+    assert!(d.cli(&["send", "-t", b, "echo", "got", "--", "-la"]).status.success());
+    assert!(d.cli(&["keys", "-t", b, "Enter"]).status.success());
+    let (c, _rx) = d.client();
+    wait_text(&c, b, "got -la");
 }
 
 #[test]
@@ -599,6 +754,38 @@ fn p14_lua_config_actions_reload_and_errors() {
     std::fs::write(d.dir.join("cfg/config.lua"), "hearth.action{ name = 'only', run = function() return 1 end }").unwrap();
     assert_eq!(call(&c, "config.reload", json!({}))["ok"], true);
     assert_eq!(call(&c, "action.run", json!({"name": "only"}))["result"], 1);
+}
+
+#[test]
+fn p14_an_action_blocked_in_a_waiting_call_still_times_out() {
+    let d = Daemon::new(Some(
+        r#"
+hearth.set{ action_timeout_ms = 400 }
+hearth.action{ name = "wait", run = function()
+  local r = hearth.api.session_create{ command = { "sleep", "600" } }
+  hearth.call("terminal.wait", { block = r.block })
+end }
+hearth.action{ name = "text", run = function()
+  local r = hearth.api.session_create{ command = { "sleep", "600" } }
+  hearth.call("terminal.wait_text", { block = r.block, text = "never" })
+end }
+hearth.action{ name = "bad", run = function()
+  local r = hearth.api.session_create{ command = { "sleep", "600" } }
+  hearth.call("terminal.wait", { block = r.block, timeout_ms = "soon" })
+end }
+"#,
+    ));
+    let (c, _rx) = d.client();
+    for name in ["wait", "text"] {
+        let t = Instant::now();
+        let e = c.call_timeout("action.run", json!({"name": name}), Duration::from_secs(10)).unwrap_err();
+        assert_eq!(e.code, "timeout", "{name}: {}", e.message);
+        assert!(t.elapsed() < Duration::from_secs(3), "{name} took {:?}", t.elapsed());
+    }
+    // A timeout of the wrong type is refused at once, not waited out.
+    let t = Instant::now();
+    let e = c.call_timeout("action.run", json!({"name": "bad"}), Duration::from_secs(10)).unwrap_err();
+    assert!(e.message.contains("invalid_params") && t.elapsed() < Duration::from_millis(300), "{} after {:?}", e.message, t.elapsed());
 }
 
 #[test]
@@ -828,6 +1015,32 @@ fn p08_two_servers_route_to_the_right_host_via_proxy_transport() {
 // ---- Persistence / recovery ------------------------------------------------------
 
 #[test]
+fn saved_state_holds_no_command_arguments() {
+    let dir = Daemon::dir();
+    let mut d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("printf '\\033]0;title-SECRET-tok-1\\007'; echo ready; sleep 60 # SECRET-tok-1"));
+    wait_text(&c, &b, "ready");
+    let saved = |f: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.join(f).exists() {
+            assert!(Instant::now() < deadline, "{f} never written");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    saved("state/state.json");
+    // A second save, so state.prev.json is one of ours too.
+    call(&c, "session.create", json!({"name": "two"}));
+    saved("state/state.prev.json");
+    drop(c);
+    d.stop(libc::SIGTERM);
+    for f in ["state/state.json", "state/state.prev.json"] {
+        let text = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(!text.contains("SECRET-tok-1"), "{f}: {text}");
+    }
+}
+
+#[test]
 fn layout_restores_after_server_stop_with_new_processes() {
     let dir = Daemon::dir();
     let work = dir.join("work");
@@ -918,6 +1131,37 @@ fn server_stop_ends_programs_but_keeps_the_layout() {
     assert_eq!(view["blocks"].as_object().unwrap().len(), 1);
     drop(d2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crashing_terminal_that_ignores_sighup_is_still_killed_and_waitable() {
+    let d = Daemon::new(None);
+    let (c, rx) = d.client();
+    call(&c, "events.subscribe", json!({}));
+    let bad = new_session(&c, sh("trap '' HUP; sleep 0.3; echo HEARTH-TEST-PANIC-$((6+1))f3a; exec sleep 600"));
+    let bad_pid = call(&c, "block.info", json!({"block": bad}))["pid"].as_i64().unwrap() as i32;
+    // A waiter that is already blocked when the reader panics must still get an answer.
+    let (c2, _rx2) = d.client();
+    let (tx, waited) = std::sync::mpsc::channel();
+    let b2 = bad.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(c2.call("terminal.wait", json!({"block": b2, "timeout_ms": 30000})).is_ok());
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut failed = false;
+    while !failed {
+        assert!(Instant::now() < deadline, "no terminal.failed event");
+        if let Ok(Incoming::Event(v)) = rx.recv_timeout(Duration::from_millis(200)) {
+            failed = v["event"] == "terminal.failed" && v["data"]["block"] == bad.as_str();
+        }
+    }
+    // SIGHUP is ignored, so only the SIGKILL that follows 3 s later ends it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(bad_pid, 0) } == 0 {
+        assert!(Instant::now() < deadline, "program that ignores SIGHUP was never killed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(waited.recv_timeout(Duration::from_secs(10)), Ok(true), "terminal.wait never answered");
 }
 
 #[test]

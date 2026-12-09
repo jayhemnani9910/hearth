@@ -11,8 +11,9 @@ and X11 sessions are expected to work but are untested.
 - **Rust** for the server, CLI, and desktop client (toolchain 1.94).
 - **Server terminal model: `alacritty_terminal` 0.26 (Apache-2.0).** It keeps
   both screens, the history and the modes, and it answers terminal queries
-  (DA, DSR/CPR, DECRQM, kitty keyboard, colors), which makes it the single
-  source of replies.
+  (DA, DSR/CPR, DECRQM, colors), which makes it the single source of
+  replies. The kitty keyboard protocol is off: VTE turns keys into bytes and
+  cannot encode kitty keys, so the query goes unanswered.
 - **Desktop terminal widget: VTE (GTK4, LGPL-3.0)** via the `vte4` crate,
   inside a GTK4 + libadwaita application.
 
@@ -111,7 +112,8 @@ attached client can never send a second answer.
 - Layout is saved atomically to `$XDG_STATE_HOME/hearth/state.json`
   (schema 1), and the previous version is kept as `state.prev.json`.
 - After a server restart the layout comes back with **new** shells in the
-  saved directories, labelled `restored_from`. Commands are not re-run.
+  saved directories, labelled `restored_from`. Commands are not re-run, so
+  command lines and titles are not saved (they can hold secrets).
 - A state file with a newer schema is neither loaded nor overwritten.
 - The guarantee for running programs is that they survive client exit and
   disconnects while the server lives. Programs do not survive a server

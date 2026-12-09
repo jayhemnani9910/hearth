@@ -133,6 +133,51 @@ fn modes_title_cwd_links() {
 }
 
 #[test]
+fn an_oversized_snapshot_drops_the_oldest_history() {
+    let mut m = Model::new(30, 5, 1000);
+    for i in 0..600 {
+        feed(&mut m, format!("\x1b[38;2;{};9;9mline {i}\x1b[0m\r\n", i % 256).as_bytes());
+    }
+    let full = m.snapshot();
+    assert_eq!(m.snapshot_within(full.len()), full, "a snapshot that fits is unchanged");
+    let max = full.len() / 3;
+    let small = m.snapshot_within(max);
+    assert!(small.len() <= max, "{} > {max}", small.len());
+    let mut v = Model::new(30, 5, 1000);
+    feed(&mut v, &small);
+    // Same screen, and the newest history is kept.
+    let screen = |m: &Model| m.capture_text(false, false);
+    assert_eq!(screen(&v), screen(&m));
+    let hist = v.capture_text(true, false);
+    assert!(hist.contains("line 590") && !hist.contains("line 10\n"), "{hist}");
+    // In the alternate screen the cached primary screen is what is dropped.
+    feed(&mut m, b"\x1b[?1049hfull screen app");
+    let alt = m.snapshot_within(max);
+    assert!(alt.len() <= max);
+    let mut v = Model::new(30, 5, 1000);
+    feed(&mut v, &alt);
+    assert_eq!(screen(&v), screen(&m));
+}
+
+#[test]
+fn html_keeps_underline_and_strike_together() {
+    let mut m = Model::new(20, 2, 10);
+    feed(&mut m, b"\x1b[4;9mx\x1b[0m \x1b[9my\x1b[0m");
+    let h = m.capture_html(false);
+    assert!(h.contains("text-decoration:underline line-through;"), "{h}");
+    assert!(h.contains("text-decoration:line-through;"), "{h}");
+}
+
+#[test]
+fn osc7_percent_before_multibyte_char_does_not_panic() {
+    let mut m = Model::new(80, 24, 100);
+    feed(&mut m, "\x1b]7;file://h/%a\u{e9}\x07".as_bytes());
+    assert_eq!(m.cwd.as_deref(), Some("/%a\u{e9}"));
+    feed(&mut m, b"\x1b]7;file://h/a%20b\x07");
+    assert_eq!(m.cwd.as_deref(), Some("/a b"));
+}
+
+#[test]
 fn split_inside_utf8_and_sequences_is_exact() {
     let p = "\x1b[38;5;196mr\u{e9}d\x1b]0;t\u{e9}tle\x1b\\ \u{1f600}\x1bP$qm\x1b\\ ok".as_bytes();
     check("splits", 20, 3, p, b" done", 1);
@@ -146,6 +191,32 @@ fn queries_are_answered_once_by_model() {
     assert_eq!(replies[0], b"\x1b[5;7R");
     assert!(replies[1].starts_with(b"\x1b[?"));
     assert_eq!(replies[2], hearth_core::osc7501::REPLY);
+}
+
+#[test]
+fn osc_9_and_777_ask_for_a_notification() {
+    let notes = |input: &[u8]| -> Vec<(Option<String>, String)> {
+        let mut m = Model::new(80, 24, 100);
+        m.advance(input);
+        m.take_effects().into_iter().filter_map(|e| if let Effect::Notify { title, body } = e { Some((title, body)) } else { None }).collect()
+    };
+    assert_eq!(notes(b"\x1b]9;build finished\x07"), [(None, "build finished".to_string())]);
+    assert_eq!(notes(b"\x1b]9;3 tests failed\x1b\\"), [(None, "3 tests failed".to_string())]);
+    assert_eq!(notes(b"\x1b]777;notify;CI;all green\x07"), [(Some("CI".to_string()), "all green".to_string())]);
+    // ConEmu's numbered OSC 9 forms (9;4 is progress) and other 777 verbs are not text.
+    assert!(notes(b"\x1b]9;4;1;50\x07\x1b]9;1;100\x07\x1b]9;9;/tmp\x07\x1b]777;preexec\x07\x1b]9;\x07").is_empty());
+    let mut m = Model::new(80, 24, 100);
+    m.advance(b"\x1b]9;4;1;50\x07");
+    assert!(m.take_effects().iter().any(|e| matches!(e, Effect::StatusChanged)), "9;4 progress still works");
+}
+
+#[test]
+fn kitty_keyboard_is_not_offered() {
+    let mut m = Model::new(80, 24, 100);
+    m.advance(b"\x1b[?u\x1b[>1u");
+    let replies: Vec<Effect> = m.take_effects().into_iter().filter(|e| matches!(e, Effect::Reply(_))).collect();
+    assert!(replies.is_empty(), "the app cannot send kitty keys, so the query must go unanswered");
+    assert!(!String::from_utf8_lossy(&m.snapshot()).contains("\x1b[>"));
 }
 
 #[test]

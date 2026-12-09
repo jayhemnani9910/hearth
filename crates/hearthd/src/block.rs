@@ -277,7 +277,10 @@ impl Block {
                 info["mode"] = json!("snapshot");
                 info["offset"] = json!(at);
                 conn.send_ordered(event_frame("terminal.attached", &info));
-                conn.send_ordered(Frame::Snapshot { sub, offset: at, bytes: inner.model.snapshot() });
+                // Under the frame limit, and well under the connection's queue
+                // budget: frames queued behind a bigger snapshot close the link.
+                let bytes = inner.model.snapshot_within(crate::conn::QUEUE_BYTES / 2);
+                conn.send_ordered(Frame::Snapshot { sub, offset: at, bytes });
                 if let Some(tail) = Self::ring_from(&inner, at) {
                     if !tail.is_empty() {
                         conn.send_ordered(Frame::Data { sub, offset: at, bytes: tail });
@@ -402,7 +405,8 @@ impl Block {
                     }
                     break;
                 }
-                inner = b.exited.wait_timeout(inner, left).unwrap().0;
+                // A panic in the reader poisons the lock; keep going so SIGKILL still happens
+                inner = b.exited.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
             }
         });
     }
@@ -421,9 +425,9 @@ impl Block {
                     if left.is_zero() {
                         return None;
                     }
-                    inner = self.exited.wait_timeout(inner, left).unwrap().0;
+                    inner = self.exited.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
-                None => inner = self.exited.wait(inner).unwrap(),
+                None => inner = self.exited.wait(inner).unwrap_or_else(|e| e.into_inner()),
             }
         }
     }

@@ -121,10 +121,14 @@ pub struct State {
     incarnation: String,
     session: Option<String>,
     want_session: Option<String>,
+    new_session: bool,
     first_show: bool,
     sessions: BTreeMap<String, Value>,
     seq: u64,
     config: Value,
+    /// Host bookmarks from this computer's own server. A remote server's list
+    /// is never offered: an address can name a local command (`cmd:`).
+    hosts: Vec<(String, String)>,
     pub keymap: Keymap,
     panes: HashMap<String, Pane>,
     subs: HashMap<u32, String>,
@@ -149,6 +153,10 @@ pub struct Options {
     pub host: String,
     pub session: Option<String>,
     pub remote_control: bool,
+    /// Start a new session once connected, instead of showing an existing one.
+    pub new_session: bool,
+    /// Host bookmarks already known (a new window opened from a remote one).
+    pub hosts: Vec<(String, String)>,
 }
 
 fn probe_path() -> Option<String> {
@@ -191,10 +199,12 @@ impl Win {
                 incarnation: String::new(),
                 session: None,
                 want_session: opts.session,
+                new_session: opts.new_session,
                 first_show: true,
                 sessions: BTreeMap::new(),
                 seq: 0,
                 config: Value::Null,
+                hosts: opts.hosts,
                 keymap: Keymap::from_config(&Value::Null),
                 panes: HashMap::new(),
                 subs: HashMap::new(),
@@ -661,9 +671,20 @@ impl Win {
     }
 
     fn load_config(self: &Rc<Win>, s: &mut State) {
-        self.call(s, "config.get", json!({}), |w, s, r| {
+        // Trust is decided by the server asked, not the one current when the
+        // answer arrives: a reply can still come in after a host switch.
+        let local = s.host == "local";
+        self.call(s, "config.get", json!({}), move |w, s, r| {
             if let Ok(cfg) = r {
                 s.keymap = Keymap::from_config(&cfg);
+                if local && s.host == "local" {
+                    s.hosts = cfg["hosts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|h| Some((h["address"].as_str()?.to_string(), h["name"].as_str()?.to_string())))
+                        .collect();
+                }
                 if let Some(e) = cfg["error"].as_str() {
                     w.toast(s, &format!("config error: {e}"));
                 }
@@ -682,11 +703,15 @@ impl Win {
             }
         }
         let want = s.want_session.take();
-        let chosen = want
-            .as_deref()
-            .and_then(|w| s.resolve_session(w))
-            .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
-            .or_else(|| s.sessions.keys().next().cloned());
+        let fresh = std::mem::take(&mut s.new_session);
+        let chosen = if fresh {
+            None
+        } else {
+            want.as_deref()
+                .and_then(|w| s.resolve_session(w))
+                .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
+                .or_else(|| s.sessions.keys().next().cloned())
+        };
         match chosen {
             Some(id) => {
                 if s.session.as_ref() != Some(&id) {
@@ -810,6 +835,12 @@ impl Win {
                     self.refresh_tabs(s);
                 }
             }
+            // Only the window showing this block's session; every window hears the bus.
+            "terminal.notify" if s.session.as_ref().and_then(|id| s.sessions.get(id)).is_some_and(|v| v["blocks"].get(&block).is_some()) => {
+                let title = d["title"].as_str().filter(|t| !t.is_empty()).map(String::from);
+                let body = d["body"].as_str().filter(|b| !b.is_empty()).map(String::from);
+                self.notify(s, &block, "notify", title, body);
+            }
             "terminal.status" => {
                 if let Some(p) = s.panes.get_mut(&block) {
                     p.info["status"] = d["records"].clone();
@@ -895,6 +926,7 @@ impl Win {
         }
         let title = app.unwrap_or_else(|| s.panes.get(block).map(|p| pane_title(&p.info, block)).unwrap_or_else(|| block.to_string()));
         let head = match summary {
+            "notify" => title,
             "blocked" => format!("{title} needs your attention"),
             "error" => format!("{title} reported an error"),
             _ => format!("{title} is done"),
@@ -1445,13 +1477,8 @@ impl Win {
             row(&format!("session:{id}"), &format!("{}{mark}", v["name"].as_str().unwrap_or(id)), &format!("{id} · {n} tab(s)"));
         }
         row("new-session", "New session", &format!("on {}", s.host));
-        let mut hosts = vec![("local".to_string(), "This computer".to_string())];
-        for h in s.config["hosts"].as_array().into_iter().flatten() {
-            if let (Some(n), Some(a)) = (h["name"].as_str(), h["address"].as_str()) {
-                hosts.push((a.to_string(), n.to_string()));
-            }
-        }
-        for (addr, name) in hosts {
+        let local = ("local".to_string(), "This computer".to_string());
+        for (addr, name) in std::iter::once(local).chain(s.hosts.iter().cloned()) {
             if addr != s.host {
                 row(&format!("host:{addr}"), &format!("Connect to {name}"), &addr);
             }
@@ -1537,12 +1564,10 @@ impl Win {
                 if let Some(app) = self.ui.window.application().and_downcast::<adw::Application>() {
                     let host = s.host.clone();
                     let rc = s.remote_control;
+                    let hosts = s.hosts.clone();
                     glib::idle_add_local_once(move || {
-                        let w = Win::new(&app, Options { host, session: None, remote_control: rc });
-                        w.with(|w, s| {
-                            s.created_first = true;
-                            w.run_action(s, "new-session", json!({}));
-                        });
+                        // The window is not connected yet: it creates the session on bootstrap.
+                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts });
                     });
                 }
             }
@@ -1735,6 +1760,7 @@ impl Win {
                     d.paned.set_position(pos);
                 }
             }
+            "test-palette-move" if probe_path().is_some() => palette::test_move(args["by"].as_i64().unwrap_or(1) as i32),
             "test-palette" if probe_path().is_some() => palette::run_query(self, s, args["query"].as_str().unwrap_or("")),
             "test-close-dialog" if probe_path().is_some() => {
                 if let Some(d) = self.ui.window.visible_dialog() {
@@ -1790,7 +1816,7 @@ impl Win {
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
-            "palette": palette::visible_items(), "log": s.log, "notified": s.notified,
+            "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
