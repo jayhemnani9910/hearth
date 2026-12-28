@@ -120,6 +120,33 @@ fn alternate_screen_and_back() {
     check("alt", 16, 5, &p, b"\x1b[5;1Hbottom\x1b[?1049l\x1b[?1l\x1b>back$ ", 3);
 }
 
+/// The window is resized while vim is open; what is under it must fit too.
+#[test]
+fn a_resize_in_the_alternate_screen_reaches_the_primary_one() {
+    let mut before = Vec::new();
+    for i in 0..60 {
+        before.extend(format!("\x1b[3{}mline {i} {}\x1b[0m\r\n", i % 8, "wrap ".repeat(i % 25)).into_bytes());
+    }
+    before.extend(b"$ vim\x1b7");
+    let many: Vec<(u16, u16)> = (0..100).map(|i| (60 + i % 50, 20 + i % 13)).collect();
+    for sizes in [&[(120, 40)][..], &[(37, 9)], &[(37, 9), (120, 40), (80, 24)], &many] {
+        let mut a = Model::new(80, 24, 1000);
+        feed(&mut a, &before);
+        feed(&mut a, b"\x1b[?1049h\x1b[2J\x1b[Hin the editor");
+        for (c, r) in sizes {
+            a.resize(*c, *r);
+        }
+        let (cols, rows) = sizes[sizes.len() - 1];
+        let mut b = Model::new(cols, rows, 1000);
+        feed(&mut b, &a.snapshot());
+        assert_eq!(dump(&a), dump(&b), "in the alternate screen, {sizes:?}");
+        for m in [&mut a, &mut b] {
+            feed(m, b"\x1b[?1049l\r\nback");
+        }
+        assert_eq!(dump(&a), dump(&b), "after leaving it, {sizes:?}");
+    }
+}
+
 #[test]
 fn scroll_region_origin_saved_cursor() {
     let p = b"head\r\n\x1b[2;4r\x1b[2;1Hin region 1\r\nr2\r\nr3\r\nr4 scrolls\x1b[1m\x1b7\x1b[0m\x1b[?6h\x1b[2;3H";

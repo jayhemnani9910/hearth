@@ -12,6 +12,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
 use hearth_core::osc7501::{self, Store};
 use hearth_core::scan::{Piece, Segmenter, Seq};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -125,6 +126,30 @@ impl EventListener for Listener {
     }
 }
 
+/// The primary screen while the alternate one is shown, when the emulator keeps
+/// it to itself. Only a resize changes it.
+struct Primary {
+    /// Serialized when the alternate screen was entered, at that size.
+    bytes: String,
+    size: (u16, u16),
+    resizes: Vec<(u16, u16)>,
+}
+
+impl Primary {
+    /// The bytes after the resizes, made by an emulator that goes through them.
+    fn current(&self, history: usize) -> Cow<'_, str> {
+        if self.resizes.is_empty() {
+            return Cow::Borrowed(&self.bytes);
+        }
+        let mut m = Model::new(self.size.0, self.size.1, history);
+        m.advance(self.bytes.as_bytes());
+        for (cols, rows) in &self.resizes {
+            m.resize(*cols, *rows);
+        }
+        Cow::Owned(m.screen_state(usize::MAX))
+    }
+}
+
 pub struct Model {
     term: Term<Listener>,
     parser: Processor,
@@ -137,9 +162,8 @@ pub struct Model {
     /// Tab stops by column once a program changed them (the emulator keeps
     /// its own copy private); None while they are the usual every 8.
     tabs: Option<Vec<bool>>,
-    /// Primary screen serialized at the moment the alternate screen was
-    /// entered (the primary cannot change while the alternate is active).
-    primary_cache: Option<String>,
+    primary: Option<Primary>,
+    history: usize,
     pub cwd: Option<String>,
     /// This computer's name. A directory reported from another host (a shell
     /// inside ssh) means nothing here and is ignored.
@@ -169,7 +193,8 @@ impl Model {
             consumed: 0,
             scroll_region: None,
             tabs: None,
-            primary_cache: None,
+            primary: None,
+            history,
             cwd: None,
             hostname: None,
             title: None,
@@ -213,6 +238,15 @@ impl Model {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(size(cols, rows));
+        if let Some(p) = &mut self.primary {
+            p.resizes.push((cols, rows));
+            // Dragging a window edge makes many: catch up now and then.
+            if p.resizes.len() >= 32 {
+                p.bytes = p.current(self.history).into_owned();
+                p.size = (cols, rows);
+                p.resizes.clear();
+            }
+        }
         self.scroll_region = None;
         if let Some(t) = &mut self.tabs {
             t.truncate(self.term.columns());
@@ -285,7 +319,7 @@ impl Model {
             Seq::Csi { .. }
                 if (seq.is_dec_mode(true, 1049) || seq.is_dec_mode(true, 1047) || seq.is_dec_mode(true, 47)) && !self.alt_screen() =>
             {
-                self.primary_cache = Some(self.screen_state(usize::MAX));
+                self.primary = Some(Primary { bytes: self.screen_state(usize::MAX), size: (self.cols(), self.rows()), resizes: vec![] });
             }
             Seq::Osc { body, overflow } => {
                 let mut it = body.splitn(2, |b| *b == b';');
@@ -349,7 +383,7 @@ impl Model {
             Seq::Esc { inter, fin: b'c' } if inter.is_empty() => {
                 self.scroll_region = None;
                 self.tabs = None;
-                self.primary_cache = None;
+                self.primary = None;
                 self.stop_9_4 = false;
                 if self.status.reset() {
                     self.push_effect(Effect::StatusChanged);
@@ -360,7 +394,7 @@ impl Model {
         let was_alt = self.alt_screen();
         self.parser.advance(&mut self.term, raw);
         if was_alt && !self.alt_screen() {
-            self.primary_cache = None;
+            self.primary = None;
         }
     }
 
@@ -407,7 +441,8 @@ impl Model {
     /// would end the viewer's connection on every attach.
     pub fn snapshot_within(&self, max: usize) -> Vec<u8> {
         if self.alt_screen() {
-            let alt = self.snapshot_from(self.primary_cache.as_deref());
+            let primary = self.primary.as_ref().map(|p| p.current(self.history));
+            let alt = self.snapshot_from(primary.as_deref());
             // The cached primary screen holds the history; without it the
             // viewer's primary screen starts blank.
             return if alt.len() <= max { alt } else { self.snapshot_from(None) };
@@ -426,7 +461,8 @@ impl Model {
     fn snapshot_from(&self, primary: Option<&str>) -> Vec<u8> {
         let mut out = self.tab_bytes();
         out.push_str(primary.unwrap_or(""));
-        out.push_str("\x1b[?1049h");
+        // The cursor stays where it was in the primary screen.
+        out.push_str("\x1b[?1049h\x1b[H");
         out.push_str(&self.screen_state(0));
         self.modes(&mut out);
         out.into_bytes()

@@ -66,7 +66,8 @@ bytes, and require identical state. The tests split at every byte offset.
 - Nothing can interleave with those steps, so every byte after `S` is
   delivered exactly once.
 - The primary screen is cached when the alternate screen is entered, because
-  the primary cannot change while the alternate is active.
+  the emulator does not show it while the alternate is active. Only a resize
+  can change it then; those are replayed on a scratch emulator.
 
 ## D5. Reply authority
 

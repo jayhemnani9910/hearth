@@ -52,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth run --wait --json` prints the ids too.
 - `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.
 - Lines with tabs in them (`git status`, `make`) were shifted to the right after reattaching, and in `hearth capture`.
+- After resizing the window with vim or less open and reattaching, the shell's screen underneath was wrapped for the old size.
+- Reattaching to a full-screen program could draw its first line shifted to the right.
 - Tab stops set by a program are restored on attach.
 - The app could answer some terminal queries that only the server should answer.
 - A directory reported by a shell on another host (inside ssh) is no longer taken for one on this computer.
