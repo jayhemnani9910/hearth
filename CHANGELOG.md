@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.
 - `listen` in config.lua follows a reload, and an address that is not there yet when the server starts (a tailnet at login) is tried again.
 - Programs that ask for one of the 16 base colors get the one the app shows.
+- Moving a divider (`grow-left`, `hearth resize -d left`) also works from the pane at that edge, which gets smaller.
 - New terminals get the display, D-Bus and ssh agent of the current login, not those from when the server started.
 - A tailnet connection whose other end vanished (sleep, another network) is noticed after about 30 seconds.
 - An unreachable host was tried again about twice a second for as long as the window was open.

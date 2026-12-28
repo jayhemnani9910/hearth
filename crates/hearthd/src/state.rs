@@ -42,6 +42,14 @@ impl Dir {
     fn after(self) -> bool {
         matches!(self, Dir::Right | Dir::Down)
     }
+    fn opposite(self) -> Dir {
+        match self {
+            Dir::Left => Dir::Right,
+            Dir::Right => Dir::Left,
+            Dir::Up => Dir::Down,
+            Dir::Down => Dir::Up,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -384,7 +392,9 @@ impl Structure {
     pub fn grow(&mut self, block: &str, dir: Dir, delta: f32) -> Result<String, ApiError> {
         let (sid, wid) = self.locate(block).ok_or_else(|| nf("block", block))?;
         let w = self.window_mut(&sid, &wid)?;
-        if !w.layout.grow(block, dir, delta) {
+        // At the edge the block's other divider moves that way instead, or an
+        // edge block could never be made smaller.
+        if !w.layout.grow(block, dir, delta) && !w.layout.grow(block, dir.opposite(), -delta) {
             return Err(ApiError::new(code::INVALID, "no divider in that direction"));
         }
         self.bump(&sid);
@@ -483,6 +493,20 @@ mod tests {
 
     fn leaves(s: &Structure) -> Vec<String> {
         s.all_blocks()
+    }
+
+    #[test]
+    fn a_divider_moves_from_both_sides() {
+        let mut st = Structure::default();
+        let sid = st.alloc('s');
+        let (sid, _) = st.new_session(sid, None, "b1", 0);
+        st.split("b1", "b2", Dir::Right, 0.5).unwrap();
+        for (block, dir, want) in [("b1", Dir::Right, 0.6), ("b1", Dir::Left, 0.5), ("b2", Dir::Left, 0.4), ("b2", Dir::Right, 0.5)] {
+            st.grow(block, dir, 0.1).unwrap();
+            let Node::Split { ratio, .. } = &st.session(&sid).unwrap().windows[0].layout else { panic!() };
+            assert!((ratio - want).abs() < 0.001, "{block}: {ratio}, not {want}");
+        }
+        assert!(st.grow("b1", Dir::Up, 0.1).is_err());
     }
 
     #[test]

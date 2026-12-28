@@ -721,6 +721,124 @@ fn gui_programs_are_told_the_colors_of_the_app() {
     assert!(text.contains("bg-ffff/ffff/ffff") || text.contains("bg-1e1e/1e1e/1e1e"), "{text}");
 }
 
+/// The built-in actions that no other test uses, each by its effect.
+#[test]
+fn gui_every_other_action_does_what_it_says() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let first = e.wait(&c, "first pane", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    let layout = || first_session(&c)["windows"][0]["layout"].clone();
+    let until = |what: &str, ok: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ok(&first_session(&c)) {
+            assert!(Instant::now() < deadline, "{what}: {}", first_session(&c));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    // New panes go where they should: up on top of left, right of `first`.
+    e.act(&c, "split-left", json!({}));
+    let left = e.wait(&c, "left pane", |p| p["focused"].as_str().filter(|b| *b != first).map(String::from));
+    e.act(&c, "split-up", json!({}));
+    let top = e.wait(&c, "top pane", |p| p["focused"].as_str().filter(|b| *b != first && *b != left).map(String::from));
+    let l = layout();
+    assert_eq!([&l["axis"], &l["b"]["block"], &l["a"]["axis"], &l["a"]["a"]["block"], &l["a"]["b"]["block"]], ["horizontal", first.as_str(), "vertical", top.as_str(), left.as_str()]);
+    e.wait(&c, "all laid out", |p| p["panes"].as_object()?.values().all(|x| x["mapped"] == true && x["sub"].is_u64()).then_some(()));
+    // `right` from either left pane is `first`; `left` from there goes back.
+    e.act(&c, "focus-down", json!({}));
+    e.wait(&c, "down", |p| (p["focused"] == left.as_str()).then_some(()));
+    e.act(&c, "focus-up", json!({}));
+    e.wait(&c, "up", |p| (p["focused"] == top.as_str()).then_some(()));
+    e.act(&c, "focus-right", json!({}));
+    e.wait(&c, "right", |p| (p["focused"] == first.as_str()).then_some(()));
+    e.act(&c, "focus-left", json!({}));
+    e.wait(&c, "left", |p| (p["focused"] != first.as_str()).then_some(()));
+    let ratio = |s: &Value, path: &str| s["windows"][0]["layout"].pointer(path).and_then(Value::as_f64).unwrap();
+    e.act(&c, "grow-right", json!({}));
+    until("grow right", &|s| ratio(s, "/ratio") > 0.52);
+    e.act(&c, "grow-down", json!({}));
+    until("grow down", &|s| ratio(s, "/a/ratio") > 0.52);
+    e.act(&c, "grow-up", json!({}));
+    until("grow up", &|s| ratio(s, "/a/ratio") < 0.52);
+    e.act(&c, "balance", json!({}));
+    // The same area for each of the three.
+    until("balance", &|s| (ratio(s, "/ratio") - 2.0 / 3.0).abs() < 0.01);
+
+    // Another viewer has the size of `first`; the app takes it back.
+    e.act(&c, "focus-right", json!({}));
+    e.wait(&c, "on the first pane", |p| (p["focused"] == first.as_str()).then_some(()));
+    let sub = call(&c, "terminal.attach", json!({"block": first, "cols": 33, "rows": 11}))["sub"].clone();
+    call(&c, "block.own", json!({"block": first, "mode": "take"}));
+    e.wait(&c, "other size", |p| (p["panes"][&first]["pty"] == json!([33, 11])).then_some(()));
+    e.act(&c, "take-size", json!({}));
+    e.wait(&c, "own size again", |p| (p["panes"][&first]["pty"] == json!([p["panes"][&first]["cols"], p["panes"][&first]["rows"]]) && p["panes"][&first]["pty"][0] != 33).then_some(()));
+    call(&c, "terminal.detach", json!({"sub": sub}));
+
+    // Copy what is selected, paste it back.
+    send(&c, &first, "clear; echo copied-$((40+2))");
+    wait_server_text(&c, &first, "copied-42");
+    e.act(&c, "find", json!({"text": "copied-42"}));
+    e.wait(&c, "selected", |p| (p["panes"][&first]["selection"] == "copied-42").then_some(()));
+    e.act(&c, "copy", json!({}));
+    e.act(&c, "test-clipboard", json!({}));
+    e.wait(&c, "in the clipboard", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=copied-42").then_some(()));
+    call(&c, "terminal.send_text", json!({"block": first, "text": "echo again-"}));
+    e.act(&c, "paste", json!({}));
+    wait_server_text(&c, &first, "echo again-copied-42");
+
+    for (action, ok) in [("font-bigger", 1.1), ("font-reset", 1.0), ("font-smaller", 1.0 / 1.1)] {
+        e.act(&c, action, json!({}));
+        e.wait(&c, action, |p| ((p["panes"][&first]["font_scale"].as_f64()? - ok).abs() < 0.001).then_some(()));
+    }
+
+    // Names, given and through the dialog.
+    e.act(&c, "rename-tab", json!({"name": "logs"}));
+    e.act(&c, "rename-session", json!({"name": "ops"}));
+    until("names", &|s| s["name"] == "ops" && s["windows"][0]["name"] == "logs");
+    e.act(&c, "rename-tab", json!({}));
+    e.wait(&c, "dialog", |p| (p["dialog"] == true).then_some(()));
+    e.act(&c, "test-close-dialog", json!({}));
+    e.wait(&c, "no dialog", |p| (p["dialog"] == false).then_some(()));
+
+    e.act(&c, "new-tab", json!({}));
+    e.wait(&c, "second tab", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    e.act(&c, "prev-tab", json!({}));
+    e.wait(&c, "previous tab", |p| (p["tabs"][0]["selected"] == true).then_some(()));
+    e.act(&c, "next-tab", json!({}));
+    e.wait(&c, "next tab", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    e.wait(&c, "its pane", |p| (p["focused"].is_string() && p["focused"] != first.as_str()).then_some(()));
+    e.act(&c, "close-tab", json!({}));
+    e.wait(&c, "a question", |p| (p["dialog"] == true).then_some(()));
+    e.act(&c, "test-form", json!({"values": {}, "button": "Close Tab"}));
+    e.wait(&c, "one tab", |p| (p["tabs"].as_array()?.len() == 1).then_some(()));
+
+    e.act(&c, "new-session", json!({}));
+    let second = e.wait(&c, "another session", |p| p["session"].as_str().filter(|s| *s != "s1").map(String::from));
+    e.act(&c, "switch-session", json!({}));
+    let items = e.wait(&c, "session list", |p| p["palette"].as_array().filter(|a| !a.is_empty()).cloned());
+    assert!(items.iter().any(|i| i.as_str().unwrap().contains("ops")), "{items:?}");
+    e.act(&c, "test-close-dialog", json!({}));
+    e.act(&c, "switch-session-to", json!({"session": "ops"}));
+    e.wait(&c, "back in the first session", |p| (p["session"] == "s1").then_some(()));
+    assert_ne!(second, "s1");
+
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.bind('ctrl+shift+y', 'new-tab')").unwrap();
+    e.act(&c, "reload-config", json!({}));
+    e.wait(&c, "new key", |p| {
+        call(&c, "config.get", json!({}))["bindings"].as_array().filter(|b| b.len() == 1)?;
+        p["config_loaded"].as_bool().filter(|b| *b).map(|_| ())
+    });
+    // Off: the window no longer takes orders.
+    e.act(&c, "toggle-remote-control", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while c.call("client.action", json!({"action": "new-tab", "args": {}})).is_ok_and(|r| r["delivered"] != 0) {
+        assert!(Instant::now() < deadline, "still controlled");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn gui_font_and_colors_come_from_the_config() {
     let mut e = Env::new(None);
