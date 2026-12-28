@@ -236,9 +236,16 @@ impl Model {
         s.cell_h = h;
     }
 
-    /// Drops the scrollback, keeping the screen (for retired terminals).
+    /// Drops the scrollback, keeping the screen (for retired terminals). The
+    /// emulator is replaced: it holds on to the memory of its rows, and to
+    /// the primary screen under a full-screen program.
     pub fn drop_history(&mut self) {
         self.term.grid_mut().clear_history();
+        self.primary = None;
+        self.history = 0;
+        let mut m = Model::new(self.cols(), self.rows(), 0);
+        m.advance(&self.snapshot());
+        self.term = m.term;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {

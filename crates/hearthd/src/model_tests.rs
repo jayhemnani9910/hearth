@@ -355,3 +355,19 @@ fn capture_can_join_soft_wrapped_rows() {
     assert_eq!(m.capture_text(false, false), "0123456789\nabcdef\nshort\n");
     assert_eq!(m.capture_text(false, true), "0123456789abcdef\nshort\n");
 }
+
+#[test]
+fn dropping_the_history_keeps_the_screen() {
+    let lines: String = (0..100).map(|i| format!("\x1b[3{}mline {i}\x1b[0m\r\n", i % 8)).collect();
+    for tail in ["prompt$ ", "\x1b[?1049h\x1b[5;3H\x1b[1mfull screen\x1b[0m"] {
+        let mut m = Model::new(40, 10, 1000);
+        feed(&mut m, lines.as_bytes());
+        feed(&mut m, tail.as_bytes());
+        let screen = |m: &Model| (m.capture_text(false, false), m.capture_html(false), m.cursor(), m.alt_screen());
+        let before = screen(&m);
+        m.drop_history();
+        assert_eq!(screen(&m), before);
+        assert_eq!(m.term().grid().history_size(), 0);
+        assert!(m.snapshot().len() < 2000);
+    }
+}

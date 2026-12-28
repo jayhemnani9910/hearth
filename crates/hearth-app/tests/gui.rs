@@ -786,8 +786,12 @@ fn gui_every_other_action_does_what_it_says() {
     e.wait(&c, "in the clipboard", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=copied-42").then_some(()));
     call(&c, "terminal.send_text", json!({"block": first, "text": "echo again-"}));
     e.act(&c, "paste", json!({}));
-    call(&c, "terminal.send_text", json!({"block": first, "text": "\r"}));
-    wait_server_text(&c, &first, "\nagain-copied-42");
+    // A long prompt wraps it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !server_text(&c, &first).replace('\n', "").contains("again-copied-42") {
+        assert!(Instant::now() < deadline, "not pasted: {}", server_text(&c, &first));
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     for (action, ok) in [("font-bigger", 1.1), ("font-reset", 1.0), ("font-smaller", 1.0 / 1.1)] {
         e.act(&c, action, json!({}));

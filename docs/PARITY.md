@@ -51,11 +51,11 @@ probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is set.
   still arrive).
 - No shared/login server modes, no PAM gateway, no embedded Tailscale, no
   floating layers, no block plugin API.
-- Memory (`packaging/soak.sh`, 10 terminals x 5 MB x 10 cycles, release
+- Memory (`packaging/soak.sh`, 15 terminals x 5 MB x 20 cycles, release
   build): threads and open files return to baseline after every cycle;
-  resident memory with everything closed grew from 5 MB to about 50 MB,
-  mostly from the bounded list of closed terminals. No soak longer than
-  minutes has been run.
+  resident memory with everything closed levels off at about 80 MB, the
+  list of the last 256 closed terminals. No soak longer than half an hour
+  has been run.
 - Other distros: built from source and tested in containers, headless. Debian 13
   and Fedora 45 pass everything. On Ubuntu 24.04 the three tests that close a dialog
   (`gui_p14_bindings_...`, `gui_p14_the_argument_form_...`, `gui_every_other_action_...`) fail: with its GTK
