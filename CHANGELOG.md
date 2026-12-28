@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Builds with VTE 0.76, so also on Ubuntu 24.04, Debian 13 and Fedora 45.
 - `font`, `foreground`, `background` and `palette` settings in config.lua.
 - `restore_text = true` in config.lua brings back what terminals showed after the server is restarted.
+- The package completes `hearth` commands, options and terminal ids in bash.
 - `hearth attach --detach KEY` sets the key that detaches, for programs that need Ctrl-].
 
 ### Changed

@@ -1863,3 +1863,32 @@ fn closes_are_logged_with_what_and_who() {
     let term = log.lines().find(|l| l.contains("closed terminal")).unwrap_or_else(|| panic!("no terminal close in log:\n{log}"));
     assert!(term.contains(&b) && term.contains("sleep") && term.contains(&me), "{term}");
 }
+
+#[test]
+fn bash_completes_commands_options_and_ids() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("sleep 60"));
+    let complete = |words: &[&str]| -> Vec<String> {
+        let script = format!(". '{}/../../packaging/hearth.bash'; COMP_WORDS=(\"$@\"); COMP_CWORD=$(($#-1)); _hearth; printf '%s\\n' \"${{COMPREPLY[@]}}\"", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{}:{}", bin("hearth").parent().unwrap().display(), std::env::var("PATH").unwrap());
+        let out = Command::new("bash").args(["-c", &script, "bash"]).args(words).env("PATH", path).env("HEARTH_SOCKET", d.dir.join("s.sock")).env("HEARTH_RUNTIME_DIR", &d.dir).output().unwrap();
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().lines().map(String::from).filter(|l| !l.is_empty()).collect()
+    };
+    assert_eq!(complete(&["hearth", "clo"]), ["close-window", "close-session"]);
+    assert_eq!(complete(&["hearth", "split", "-t", ""]), [b.as_str()]);
+    assert_eq!(complete(&["hearth", "--json", "capture", "--f"]), ["--format"]);
+    assert_eq!(complete(&["hearth", "server", "st"]), ["status", "stop", "start"]);
+    // Every command in the help, and none that is not a command.
+    let help = Command::new(bin("hearth")).arg("--help").output().unwrap();
+    let help = String::from_utf8([help.stdout, help.stderr].concat()).unwrap();
+    let all = complete(&["hearth", ""]);
+    for l in help.lines().filter(|l| l.starts_with("  ") && !l.starts_with("   ")) {
+        let name = l.split_whitespace().next().unwrap();
+        assert!(all.iter().any(|a| a == name), "{name} is not completed");
+    }
+    for a in all.iter().filter(|a| !a.starts_with('-')) {
+        assert!(help.split(|ch: char| !(ch.is_alphanumeric() || ch == '-')).any(|w| w == a), "{a} is not in the help");
+    }
+}

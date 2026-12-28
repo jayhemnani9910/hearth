@@ -30,6 +30,7 @@ check "Depends covers GTK, libadwaita and VTE" sh -c "grep '^Depends:' '$work/ct
 check "desktop entry is valid" desktop-file-validate "$work/root/usr/share/applications/dev.hearth.Hearth.desktop"
 check "desktop entry icon is shipped" test -s "$work/root/usr/share/icons/hicolor/scalable/apps/dev.hearth.Hearth.svg"
 sed "s|/usr/bin/hearthd|$bin/hearthd|" "$work/root/usr/lib/systemd/user/hearth.service" >"$work/hearth.service"
+check "shell completion loads" bash -c ". '$work/root/usr/share/bash-completion/completions/hearth' && complete -p hearth"
 check "systemd user unit is valid" systemd-analyze --user verify "$work/hearth.service"
 check "license notices are shipped" sh -c "test -s '$work/root/usr/share/doc/hearth/copyright' && zgrep -q '^alacritty_terminal' '$work/root/usr/share/doc/hearth/THIRD-PARTY-LICENSES.gz' && zgrep -q '^Lua 5.4' '$work/root/usr/share/doc/hearth/THIRD-PARTY-LICENSES.gz'"
 check "no file is group- or world-writable" sh -c "! find '$work/root' -perm /022 -type f | grep ."
