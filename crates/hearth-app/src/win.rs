@@ -238,6 +238,14 @@ fn connect_blocking(host: String) -> Connected {
     }
 }
 
+/// Where a widget is on its window, for tests that click on it.
+fn on_surface(w: &impl IsA<gtk::Widget>) -> Option<[i32; 2]> {
+    let native = w.native()?;
+    let p = w.compute_point(&native, &gtk::graphene::Point::zero())?;
+    let (dx, dy) = native.surface_transform();
+    Some([p.x() as i32 + dx as i32, p.y() as i32 + dy as i32])
+}
+
 /// A web address in plain text, without the punctuation or bracket after it.
 const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?:\([^\s()<>"'`]*\)|[^\s()<>"'`])*(?:\([^\s()<>"'`]*\)|[^\s()<>"'`\[\]{}.,;:!?])"#;
 
@@ -1464,6 +1472,8 @@ impl Win {
         term.set_vexpand(true);
         term.set_scrollback_lines(s.history());
         term.set_allow_hyperlink(true);
+        // VTE would ask its own PTY which byte this is, and has none.
+        term.set_backspace_binding(vte::EraseBinding::AsciiDelete);
         if let Ok(re) = vte::Regex::for_match(PLAIN_LINK, 0x400 | 0x80000) {
             let tag = term.match_add_regex(&re, 0);
             term.match_set_cursor_name(tag, "pointer");
@@ -1496,11 +1506,16 @@ impl Win {
 
         let id = block.to_string();
         let weak = Rc::downgrade(self);
-        term.connect_commit(move |_, text, _| {
+        term.connect_commit(move |_, text, size| {
             let Some(w) = weak.upgrade() else { return };
+            let mut bytes = text.as_bytes().to_vec();
+            // The text ends at a zero byte, which is what Ctrl+Space sends.
+            if bytes.len() < size as usize {
+                bytes.push(0);
+            }
             // Queue first, so keystrokes keep their order even when sending
             // has to wait for the state.
-            w.outbox.borrow_mut().push_back((id.clone(), text.as_bytes().to_vec()));
+            w.outbox.borrow_mut().push_back((id.clone(), bytes));
             w.with(|w, s| w.flush_input(s));
         });
         for sig in ["map", "char-size-changed"] {
@@ -1542,12 +1557,21 @@ impl Win {
         term.add_controller(drop);
         // Ctrl+click opens links.
         let click = gtk::GestureClick::new();
+        // Before the terminal, which keeps clicks for itself: nobody else is
+        // told of the button's release.
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let t = term.clone();
-        click.connect_released(move |g, _, x, y| {
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |g, _, x, y| {
             if !g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
                 return;
             }
             if let Some(uri) = link_at(&t, x, y) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                if let (Some(_), Some(w)) = (probe_path(), weak.upgrade()) {
+                    // Tests must not open a browser.
+                    return w.with(move |_, s| s.log.push(format!("open {uri}")));
+                }
                 gtk::UriLauncher::new(&uri).launch(t.root().and_downcast_ref::<gtk::Window>(), gio::Cancellable::NONE, |_| {});
             }
         });
@@ -2151,7 +2175,7 @@ impl Win {
                 json!({
                     "sub": p.sub, "cols": p.term.column_count(), "rows": p.term.row_count(),
                     "pty": [p.pty.0, p.pty.1], "owner": p.owner, "offset": p.offset,
-                    "cursor": [cr, cc], "text": text, "mapped": p.term.is_mapped(),
+                    "cursor": [cr, cc], "text": text, "mapped": p.term.is_mapped(), "at": on_surface(&p.term), "cell": [p.term.char_width(), p.term.char_height()],
                     "focused": p.term.has_focus(), "input_enabled": p.term.is_input_enabled(),
                     "title": p.title.text().to_string(), "status": p.status.text().to_string(), "note": p.note.text().to_string(),
                     "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(), "selection": p.term.text_selected(vte::Format::Text).map(|t| t.to_string()),

@@ -5,7 +5,10 @@
 //!
 //! Needs `gtk4-broadwayd` (package libgtk-4-bin) and `cargo build` first.
 
+mod screen;
+
 use hearth_core::conn::{Client, Incoming, Target};
+use screen::{ALT, CTRL, SHIFT, Screen};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1648,4 +1651,94 @@ fn gui_p08_the_session_menu_switches_between_servers() {
     e.wait(&far_c, "a second tab", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
     let windows = call(&far_c, "session.bootstrap", json!({}))["sessions"].as_array().unwrap().iter().find(|s| s["id"] == far_s.as_str()).unwrap()["windows"].as_array().unwrap().len();
     assert_eq!(windows, 2);
+}
+
+#[test]
+fn gui_real_key_presses_reach_the_terminal() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    // Echoes each byte it gets, in hex.
+    let raw = "stty raw -echo; echo ready; while true; do dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d '\\n'; done";
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", raw]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "ready", |p| (pane_text(p, &b).contains("ready") && p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    // Letters, Enter, Ctrl+C, Up, Shift+Tab, Backspace.
+    for (sym, mods) in [('a' as u32, 0), ('A' as u32, SHIFT), (0xff0d, 0), ('c' as u32, CTRL), (0xff52, 0), (0xfe20, SHIFT), (0xff08, 0)] {
+        screen.key(sym, mods);
+    }
+    wait_server_text(&c, &b, "61 41 0d 03 1b 5b 41 1b 5b 5a 7f");
+    // Delete, Home, F5, Ctrl+Left, Alt+x, Ctrl+Space, Shift+Enter.
+    for (sym, mods) in [(0xffff, 0), (0xff50, 0), (0xffc2, 0), (0xff51, CTRL), ('x' as u32, ALT), (' ' as u32, CTRL), (0xff0d, SHIFT)] {
+        screen.key(sym, mods);
+    }
+    wait_server_text(&c, &b, "7f 1b 5b 33 7e 1b 5b 48 1b 5b 31 35 7e 1b 5b 31 3b 35 44 1b 78 00 0d");
+    // A dead accent and a letter are one character.
+    screen.key(0xfe51, 0);
+    screen.key('e' as u32, 0);
+    wait_server_text(&c, &b, "c3 a9");
+}
+
+#[test]
+fn gui_real_shortcuts_and_mouse_clicks() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "echo pick-this-word; echo go https://example.com/x now; exec cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let right = call(&c, "block.split", json!({"block": b, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let ready = |p: &Value| [&b, &right].iter().all(|b| p["panes"][b.as_str()]["input_enabled"] == true && p["panes"][b.as_str()]["cols"].as_u64() > Some(10));
+    e.wait(&c, "both panes", |p| (ready(p) && pane_text(p, &b).contains("now")).then_some(()));
+    let window = screen.shown()[0].0;
+    // The middle of a cell.
+    let cell = |p: &Value, b: &str, col: i64, row: i64| {
+        let n = |k: &str, i: usize| p["panes"][b][k][i].as_i64().unwrap();
+        ((n("at", 0) + col * n("cell", 0) + n("cell", 0) / 2) as i32, (n("at", 1) + row * n("cell", 1) + n("cell", 1) / 2) as i32)
+    };
+    // A click moves the focus, and typing follows it.
+    for (i, pane) in [&b, &right, &b].into_iter().enumerate() {
+        let p = e.probe(&c);
+        screen.click(window, cell(&p, pane, 3, 6), 1, 0);
+        e.wait(&c, "focus by click", |p| (p["panes"][pane]["focused"] == true).then_some(()));
+        screen.text(&format!("to{i}\n"));
+        wait_server_text(&c, pane, &format!("to{i}"));
+    }
+    // Dragging selects, the shortcut copies.
+    let p = e.probe(&c);
+    screen.drag(window, cell(&p, &b, 5, 0), cell(&p, &b, 9, 0), 1, 0);
+    e.wait(&c, "selection", |p| p["panes"][&b]["selection"].as_str().is_some_and(|s| s.starts_with("this")).then_some(()));
+    screen.key('C' as u32, CTRL | SHIFT);
+    e.act(&c, "test-clipboard", json!({}));
+    e.wait(&c, "copied", |p| p["log"].as_array()?.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("clipboard=this"))).then_some(()));
+    // A link opens with Ctrl only.
+    let at = cell(&p, &b, 8, 1);
+    screen.click(window, at, 1, 0);
+    screen.click(window, at, 1, CTRL);
+    let p = e.wait(&c, "link", |p| p["log"].as_array()?.iter().any(|l| l == "open https://example.com/x").then(|| p.clone()));
+    assert_eq!(p["log"].as_array().unwrap().iter().filter(|l| l.as_str().unwrap().starts_with("open ")).count(), 1);
+    // The right button opens the menu, Escape closes it.
+    let before = screen.shown().len();
+    screen.click(window, at, 3, 0);
+    let until = |what: &str, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while screen.shown().len() != n {
+            assert!(Instant::now() < deadline, "{what}: {:?}", screen.shown());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    until("menu open", before + 1);
+    screen.key(0xff1b, 0);
+    until("menu closed", before);
+    // A new tab, and typing goes there.
+    screen.key('T' as u32, CTRL | SHIFT);
+    e.wait(&c, "a new tab", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    let new = e.wait(&c, "its terminal", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && **id != right && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    screen.text("echo in-the-new-tab\n");
+    wait_server_text(&c, &new, "in-the-new-tab");
 }

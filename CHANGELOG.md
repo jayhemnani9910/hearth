@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `font`, `foreground`, `background` and `palette` settings in config.lua.
 - `restore_text = true` in config.lua brings back what terminals showed after the server is restarted.
 - The package completes `hearth` commands, options and terminal ids in bash.
-- Ctrl+click opens web addresses in plain text too, not only links a program marked.
+- Ctrl+click opens web addresses in plain text too, not only links a program marked (OSC 8).
 - Files dropped on a terminal are typed as their paths.
 - Actions in config.lua are told which terminal, tab and session they were run in (`ctx.block`, `ctx.window`, `ctx.session`).
 - `hearth attach --detach KEY` sets the key that detaches, for programs that need Ctrl-].
@@ -76,6 +76,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
+- Backspace sent Ctrl-H: programs without line editing (`cat`, password prompts) and emacs did not take it as Backspace.
+- Ctrl+Space sent nothing.
+- Ctrl+click on a link did nothing.
 - After choosing another host in the session menu, terminals stayed blank until something new was printed.
 - When the server on a host reached over ssh crashed, the app and `hearth attach` went on as if connected.
 - `hearth capture --history` of a very long scrollback cut the connection. It now leaves out the oldest lines and says so.
