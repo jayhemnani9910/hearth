@@ -38,6 +38,7 @@ pub struct Ui {
     pub title: adw::WindowTitle,
     pub stack: gtk::Stack,
     pub session_button: gtk::MenuButton,
+    session_name: gtk::Label,
     search: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
     pub session_list: gtk::ListBox,
@@ -127,6 +128,17 @@ fn running(info: &Value) -> Option<String> {
     Some(info["process"]["name"].as_str().unwrap_or("A program").to_string())
 }
 
+/// GTK panics on text with a zero byte, which ends the process and so every
+/// window. A name, a status message or copied text can have one.
+fn drop_zero_bytes(v: &mut Value) {
+    match v {
+        Value::String(s) if s.contains('\0') => s.retain(|c| c != '\0'),
+        Value::Array(a) => a.iter_mut().for_each(drop_zero_bytes),
+        Value::Object(o) => o.values_mut().for_each(drop_zero_bytes),
+        _ => {}
+    }
+}
+
 /// The size a server reports, no larger than a server of ours makes it: VTE
 /// sets aside memory for every cell.
 fn grid_size(v: &Value) -> (u64, u64) {
@@ -175,7 +187,9 @@ pub struct State {
     /// How long to wait after the next failure to connect.
     retry: Duration,
     pages: HashMap<String, Page>,
-    pending: Vec<(Receiver<Result<Value, ApiError>>, Callback)>,
+    /// Numbered in the order they were sent.
+    pending: Vec<(u64, Receiver<Result<Value, ApiError>>, Callback)>,
+    sent: u64,
     input_seq: u64,
     unacked: BTreeMap<u64, String>,
     remote_control: bool,
@@ -255,6 +269,7 @@ impl Win {
                 last_sub: 0,
                 pages: HashMap::new(),
                 pending: vec![],
+                sent: 0,
                 input_seq: 0,
                 unacked: BTreeMap::new(),
                 remote_control: opts.remote_control,
@@ -562,7 +577,8 @@ impl Win {
         match &s.conn {
             Conn::Up(c, _) => {
                 let rx = c.call_async(method, params);
-                s.pending.push((rx, Box::new(cb)));
+                s.sent += 1;
+                s.pending.push((s.sent, rx, Box::new(cb)));
             }
             _ => {
                 let e = ApiError::new("not_ready", format!("not connected to {}", s.host));
@@ -712,20 +728,38 @@ impl Win {
         for id in changed {
             self.schedule_resize(s, &id);
         }
-        // Responses: run callbacks whose answers have arrived.
-        let mut i = 0;
-        while i < s.pending.len() {
-            match s.pending[i].0.try_recv() {
-                Ok(r) => {
-                    let (_, cb) = s.pending.swap_remove(i);
-                    cb(self, s, r);
-                }
-                Err(TryRecvError::Disconnected) => {
-                    let (_, cb) = s.pending.swap_remove(i);
-                    cb(self, s, Err(ApiError::new("failed", "connection closed")));
-                }
-                Err(TryRecvError::Empty) => i += 1,
+        // Responses: run callbacks whose answers have arrived, in the order
+        // the server sent them. One can arrive behind the search, before
+        // another ahead of it: search until there are no more.
+        let mut ready = vec![];
+        loop {
+            let found = ready.len();
+            let mut i = 0;
+            while i < s.pending.len() {
+                let r = match s.pending[i].1.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        i += 1;
+                        continue;
+                    }
+                    Err(TryRecvError::Disconnected) => Err(ApiError::new("failed", "connection closed")),
+                    Ok(mut r) => {
+                        match &mut r {
+                            Ok(v) => drop_zero_bytes(v),
+                            Err(e) => e.message.retain(|c| c != '\0'),
+                        }
+                        r
+                    }
+                };
+                let (n, _, cb) = s.pending.remove(i);
+                ready.push((n, r, cb));
             }
+            if ready.len() == found {
+                break;
+            }
+        }
+        ready.sort_by_key(|(n, ..)| *n);
+        for (_, r, cb) in ready {
+            cb(self, s, r);
         }
     }
 
@@ -760,7 +794,7 @@ impl Win {
             }
             refresh_pane_header(p, &s.client_id);
         }
-        let mut text = format!("Disconnected from {}: {reason}. Reconnecting…", s.host);
+        let mut text = format!("Disconnected from {}: {}. Reconnecting…", s.host, reason.replace('\0', ""));
         if !unsure.is_empty() {
             let mut v: Vec<_> = unsure.into_iter().collect();
             v.sort();
@@ -819,7 +853,8 @@ impl Win {
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let ask = || connect_blocking("local".into()).ok()?.0.call("config.get", json!({})).ok();
-            if let (Ok(Some(cfg)), Some(w)) = (gio::spawn_blocking(ask).await, w.upgrade()) {
+            if let (Ok(Some(mut cfg)), Some(w)) = (gio::spawn_blocking(ask).await, w.upgrade()) {
+                drop_zero_bytes(&mut cfg);
                 w.with(move |w, s| w.apply_local(s, cfg));
             }
         });
@@ -943,7 +978,10 @@ impl Win {
                 p.offset += bytes.len() as u64;
                 p.fed.1 += bytes.len() as u64;
             }
-            Incoming::Event(v) => self.on_event(s, v),
+            Incoming::Event(mut v) => {
+                drop_zero_bytes(&mut v);
+                self.on_event(s, v)
+            }
         }
     }
 
@@ -1202,8 +1240,10 @@ impl Win {
         };
         self.ui.stack.set_visible_child_name("tabs");
         self.syncing.set(true);
-        let windows = view["windows"].as_array().cloned().unwrap_or_default();
-        let wanted: HashSet<String> = windows.iter().filter_map(|w| w["id"].as_str().map(String::from)).collect();
+        let mut windows = view["windows"].as_array().cloned().unwrap_or_default();
+        let mut wanted: HashSet<String> = HashSet::new();
+        // One tab per id: the positions below count on it.
+        windows.retain(|w| w["id"].as_str().is_some_and(|id| wanted.insert(id.into())));
         let gone: Vec<String> = s.pages.keys().filter(|k| !wanted.contains(*k)).cloned().collect();
         for k in gone {
             if let Some(p) = s.pages.remove(&k) {
@@ -1233,7 +1273,8 @@ impl Win {
                 // laid out, resuming from what we already hold.
                 p.want_attach = true;
             }
-            p.info = info.clone();
+            // Events write into it, which panics on anything but an object.
+            p.info = if info.is_object() { info.clone() } else { json!({}) };
             if info["exit"].is_object() {
                 p.exited = Some(how_it_ended(&info["exit"]));
             }
@@ -1328,7 +1369,7 @@ impl Win {
                 let b = self.build_node(s, wid, &node["b"], format!("{path}b"), out);
                 paned.set_start_child(a.as_ref());
                 paned.set_end_child(b.as_ref());
-                let ratio = Rc::new(Cell::new(node["ratio"].as_f64().unwrap_or(0.5)));
+                let ratio = Rc::new(Cell::new(ratio_at(node, "").unwrap_or(0.5)));
                 let programmatic = Rc::new(Cell::new(false));
                 // Size changes: keep the ratio, not the pixel position.
                 let (r, prog) = (ratio.clone(), programmatic.clone());
@@ -1647,7 +1688,7 @@ impl Win {
     pub fn refresh_title(&self, s: &mut State) {
         let name = s.session.as_ref().and_then(|id| s.sessions.get(id)).and_then(|v| v["name"].as_str()).unwrap_or("Hearth");
         self.ui.title.set_title(name);
-        self.ui.session_button.set_label(name);
+        self.ui.session_name.set_text(name);
         let mut sub = vec![s.host.clone()];
         match &s.conn {
             Conn::Up(..) => {}
@@ -2203,7 +2244,7 @@ fn ratio_at(node: &Value, path: &str) -> Option<f64> {
     for c in path.chars() {
         n = &n[if c == 'a' { "a" } else { "b" }];
     }
-    n["ratio"].as_f64()
+    n["ratio"].as_f64().map(|r| r.clamp(0.0, 1.0))
 }
 
 fn apply_ratio(p: &gtk::Paned, ratio: f64) {
@@ -2388,7 +2429,9 @@ fn build_ui(app: &adw::Application) -> Ui {
     let pop = gtk::Popover::new();
     let sc = gtk::ScrolledWindow::builder().propagate_natural_height(true).max_content_height(500).min_content_width(320).child(&session_list).build();
     pop.set_child(Some(&sc));
-    let session_button = gtk::MenuButton::builder().label("Hearth").popover(&pop).tooltip_text("Sessions and hosts").build();
+    // Shortened: the window cannot be narrower than what is in its header.
+    let session_name = gtk::Label::builder().label("Hearth").ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(30).build();
+    let session_button = gtk::MenuButton::builder().child(&session_name).always_show_arrow(true).popover(&pop).tooltip_text("Sessions and hosts").build();
     header.pack_start(&session_button);
     let new_tab = gtk::Button::from_icon_name("tab-new-symbolic");
     new_tab.set_action_name(Some("win.new-tab"));
@@ -2449,7 +2492,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.add_top_bar(&header);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
-    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_list, search, search_entry }
+    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_name, session_list, search, search_entry }
 }
 
 #[cfg(test)]

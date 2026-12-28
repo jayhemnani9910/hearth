@@ -74,6 +74,12 @@ fn main() {
         }
         gtk::glib::ExitCode::SUCCESS
     });
+    // Asked for over D-Bus, without arguments.
+    app.connect_activate(|app| {
+        if let Some(o) = parse(&[]) {
+            win::Win::new(app, o);
+        }
+    });
     // The environment is this process's, not that of the one with the windows.
     let mut argv = vec!["hearth-app".to_string(), "--host".into(), opts.host];
     argv.extend(args);

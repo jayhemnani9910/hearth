@@ -55,12 +55,16 @@ probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is set.
   build): threads and open files return to baseline after every cycle;
   resident memory with everything closed grew from 5 MB to about 50 MB,
   mostly from the bounded list of closed terminals. No soak longer than
-  minutes, and nothing above 20 terminals, has been run.
+  minutes has been run.
 - Other distros: built from source and tested in containers, headless. Debian 13
   passes everything. On Ubuntu 24.04 the two tests that close a dialog
   (`gui_p14_bindings_...`, `gui_p14_the_argument_form_...`) fail: with its GTK
   4.14 dialogs do not close on the headless display. The same steps work there
   on X11 (Xvfb). No desktop session was tried on any of them.
+- 80 terminals at once were tried by hand (22 MB idle, 66 ms to open one, 4.5 s
+  to restore all), hours of use were not.
+- The app against a broken server: `gui_p08_the_app_survives_a_server_that_talks_nonsense`
+  sends real traffic with odd values in it. `HEARTH_TEST_SEED` picks others.
 - No survival guarantee across logout: it depends on systemd lingering and
   is untested.
 - Another OS user being denied by `SO_PEERCRED` is implemented but untested,

@@ -27,6 +27,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A window opened with `hearth-app --host` had neither this computer's key bindings nor its colors and host list.
 - A window obeyed actions sent by a remote server also when remote control was off, so a hostile one could have it paste the clipboard.
 - A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.
+- A program's output could end the app and all its windows: text to copy, or a status message, with a zero byte in it.
+- A very long session name made the terminals thousands of columns wide, or ended the app.
+- A broken or hostile server can no longer end the app with values it does not expect.
 - `listen` in config.lua follows a reload, and an address that is not there yet when the server starts (a tailnet at login) is tried again.
 - Programs that ask for one of the 16 base colors get the one the app shows.
 - Moving a divider (`grow-left`, `hearth resize -d left`) also works from the pane at that edge, which gets smaller.

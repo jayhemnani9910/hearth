@@ -786,7 +786,8 @@ fn gui_every_other_action_does_what_it_says() {
     e.wait(&c, "in the clipboard", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=copied-42").then_some(()));
     call(&c, "terminal.send_text", json!({"block": first, "text": "echo again-"}));
     e.act(&c, "paste", json!({}));
-    wait_server_text(&c, &first, "echo again-copied-42");
+    call(&c, "terminal.send_text", json!({"block": first, "text": "\r"}));
+    wait_server_text(&c, &first, "\nagain-copied-42");
 
     for (action, ok) in [("font-bigger", 1.1), ("font-reset", 1.0), ("font-smaller", 1.0 / 1.1)] {
         e.act(&c, action, json!({}));
@@ -1137,6 +1138,141 @@ fn gui_p03_keys_typed_while_a_pane_attaches_again_arrive() {
 }
 
 #[test]
+fn gui_p05_more_splits_than_fit_do_not_end_the_app() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    for n in 2..=40 {
+        // Always the same one, so that it gets half of what it had.
+        call(&c, "block.split", json!({"block": b, "direction": if n % 2 == 0 { "down" } else { "right" }}));
+        e.wait(&c, "the new pane", |p| (p["panes"].as_object()?.len() == n).then_some(()));
+    }
+}
+
+/// The name is in the header bar, and a pane is never narrower than that.
+#[test]
+fn gui_p04_a_very_long_session_name_does_not_stretch_the_window() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    let cols = e.probe(&c)["panes"][&b]["cols"].clone();
+    for name in ["n".repeat(300), "Wide Name ".repeat(7000)] {
+        call(&c, "session.rename", json!({"session": "s1", "name": name}));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(e.probe(&c)["panes"][&b]["cols"], cols);
+    }
+}
+
+/// GTK takes no text with a zero byte in it, and all windows are one process.
+#[test]
+fn gui_p16_a_zero_byte_from_a_program_does_not_end_the_app() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    // "a\0b" for the clipboard, in a status message, and as a name.
+    send(&c, &b, r"printf '\033]52;c;YQBi\007\033]7501;state=blocked:app=x:msg=YQBi\033\\'; echo sent-$((1+1))");
+    wait_server_text(&c, &b, "sent-2");
+    call(&c, "session.rename", json!({"session": "s1", "name": "a\u{0}b"}));
+    e.wait(&c, "still there", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    e.act(&c, "test-clipboard", json!({}));
+    e.wait(&c, "the clipboard", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=ab").then_some(()));
+}
+
+/// A broken or hostile server: real traffic with values swapped for odd ones.
+/// The window may show nonsense, but it shares its process with all others.
+#[test]
+fn gui_p08_the_app_survives_a_server_that_talks_nonsense() {
+    use hearth_core::proto::{self, Frame};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    /// Seeded xorshift: the same "random" on every run.
+    fn next(r: &mut u64) -> usize {
+        *r ^= *r << 13;
+        *r ^= *r >> 7;
+        *r ^= *r << 17;
+        (*r >> 33) as usize
+    }
+    fn spoil(v: &mut Value, r: &mut u64) {
+        if next(r) % 12 == 0 {
+            let odd = [json!(null), json!(-1), json!(u64::MAX), json!(1e300), json!(""), json!("\u{0}\u{202e}<b>&"), json!([]), json!({}), json!([[[]]]), json!(true), json!("x".repeat(70_000)), json!({"type": "split"})];
+            *v = odd[next(r) % odd.len()].clone();
+            return;
+        }
+        match v {
+            Value::Array(a) => a.iter_mut().for_each(|x| spoil(x, r)),
+            Value::Object(o) => o.iter_mut().for_each(|(k, x)| match k.as_str() {
+                "ratio" if next(r) % 3 == 0 => *x = json!([1e300, -1e300, 2.0][next(r) % 3]),
+                _ => spoil(x, r),
+            }),
+            _ => {}
+        }
+    }
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({}));
+    call(&c, "block.split", json!({"block": ids["block"], "direction": "right"}));
+    let link = e.dir.join("link.sock");
+    let listener = UnixListener::bind(&link).unwrap();
+    let sock = e.sock();
+    std::thread::spawn(move || {
+        let mut r = std::env::var("HEARTH_TEST_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x2545_f491_4f6c_dd1d);
+        for app in listener.incoming() {
+            let (mut app, mut server) = (app.unwrap(), UnixStream::connect(&sock).unwrap());
+            let (mut from_app, mut to_server) = (app.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_app, &mut to_server);
+                let _ = to_server.shutdown(std::net::Shutdown::Both);
+            });
+            let mut n = 0;
+            while let Ok(Some(mut f)) = proto::read_frame(&mut server) {
+                n += 1;
+                match &mut f {
+                    Frame::Json(v) if n > 1 => {
+                        for part in ["result", "data"] {
+                            spoil(&mut v[part], &mut r);
+                        }
+                    }
+                    Frame::Data { offset, .. } if next(&mut r) % 20 == 0 => *offset = u64::MAX - 5,
+                    Frame::Snapshot { bytes, .. } if next(&mut r) % 4 == 0 => bytes.truncate(bytes.len() / 2),
+                    _ => {}
+                }
+                if proto::write_frame(&mut app, &f).is_err() || n == 60 {
+                    break;
+                }
+            }
+            // A new connection now and then, to see many beginnings.
+            let _ = app.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    e.start_app(&["--remote-control", "--host", &format!("unix:{}", link.display())]);
+    let end = Instant::now() + Duration::from_secs(12);
+    let mut i = 0;
+    while Instant::now() < end {
+        i += 1;
+        let _ = c.call("session.rename", json!({"session": ids["session"], "name": format!("n{i}")}));
+        let _ = c.call("terminal.send_text", json!({"block": ids["block"], "text": "ls\r"}));
+        if i % 9 == 0 {
+            let _ = c.call("block.split", json!({"block": ids["block"], "direction": "down"}));
+        }
+        if i % 9 == 5 {
+            let _ = c.call("window.create", json!({"session": ids["session"]}));
+        }
+        let ended = e.app.as_mut().unwrap().try_wait().unwrap();
+        assert!(ended.is_none(), "the app ended ({ended:?}) after {i} rounds:\n{}", e.app_log());
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[test]
 fn gui_p10_an_unreachable_host_is_tried_less_and_less_often() {
     let mut e = Env::new(None);
     let tries = e.dir.join("tries");
@@ -1290,6 +1426,14 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     }
     while e.act(&c, "test-key", json!({"keys": "x"})) != 2 {
         assert!(Instant::now() < deadline, "no second window");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // And over D-Bus, as `gapplication launch` does.
+    let none = std::collections::HashMap::<String, gtk::glib::Variant>::new();
+    conn.call_sync(Some("dev.hearth.Hearth"), "/dev/hearth/Hearth", "org.freedesktop.Application", "Activate", Some(&(none,).to_variant()), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while call(&c, "server.status", json!({}))["clients"].as_array().map_or(0, |v| v.iter().filter(|x| x["kind"] == "app").count()) < 3 {
+        assert!(Instant::now() < deadline, "no third window: {}", call(&c, "server.status", json!({})));
         std::thread::sleep(Duration::from_millis(50));
     }
 }
