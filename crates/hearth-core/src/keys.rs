@@ -6,36 +6,44 @@ pub fn encode(name: &str, app_cursor: bool) -> Result<Vec<u8>, String> {
     let (mods, base) = split_mods(name);
     let ctrl = mods.contains(&'C');
     let alt = mods.contains(&'M');
+    let shift = mods.contains(&'S');
+    // xterm's number for the modifiers, in the sequences that can say them.
+    let m = 1 + shift as u8 + 2 * alt as u8 + 4 * ctrl as u8;
+    let letter = |c: char| if m > 1 { format!("\x1b[1;{m}{c}") } else if app_cursor { format!("\x1bO{c}") } else { format!("\x1b[{c}") };
+    let tilde = |n: u8| if m > 1 { format!("\x1b[{n};{m}~") } else { format!("\x1b[{n}~") };
+    let special = match base {
+        "Up" => letter('A'),
+        "Down" => letter('B'),
+        "Right" => letter('C'),
+        "Left" => letter('D'),
+        "Home" => letter('H'),
+        "End" => letter('F'),
+        "Insert" => tilde(2),
+        "Delete" | "DC" => tilde(3),
+        "PageUp" | "PPage" => tilde(5),
+        "PageDown" | "NPage" => tilde(6),
+        "Tab" if shift => "\x1b[Z".into(),
+        f if f.len() >= 2 && f.starts_with('F') && f[1..].parse::<u8>().is_ok() => match f[1..].parse::<u8>().unwrap() {
+            n @ 1..=4 => {
+                let c = (b'P' + n - 1) as char;
+                if m > 1 { format!("\x1b[1;{m}{c}") } else { format!("\x1bO{c}") }
+            }
+            5 => tilde(15),
+            n @ 6..=10 => tilde(n + 11),
+            n @ 11..=12 => tilde(n + 12),
+            _ => return Err(format!("unknown key {name}")),
+        },
+        _ => String::new(),
+    };
+    if !special.is_empty() {
+        return Ok(special.into_bytes());
+    }
     let mut out = match base {
         "Enter" | "Return" => b"\r".to_vec(),
         "Tab" => b"\t".to_vec(),
-        "Space" => b" ".to_vec(),
+        "Space" => vec![if ctrl { 0 } else { b' ' }],
         "Escape" | "Esc" => b"\x1b".to_vec(),
-        "BSpace" | "Backspace" => b"\x7f".to_vec(),
-        "Up" | "Down" | "Right" | "Left" => {
-            let c = match base { "Up" => 'A', "Down" => 'B', "Right" => 'C', _ => 'D' };
-            if ctrl || alt {
-                let m = 1 + if alt { 2 } else { 0 } + if ctrl { 4 } else { 0 };
-                return Ok(format!("\x1b[1;{m}{c}").into_bytes());
-            }
-            if app_cursor { format!("\x1bO{c}") } else { format!("\x1b[{c}") }.into_bytes()
-        }
-        "Home" => b"\x1b[H".to_vec(),
-        "End" => b"\x1b[F".to_vec(),
-        "PageUp" | "PPage" => b"\x1b[5~".to_vec(),
-        "PageDown" | "NPage" => b"\x1b[6~".to_vec(),
-        "Insert" => b"\x1b[2~".to_vec(),
-        "Delete" | "DC" => b"\x1b[3~".to_vec(),
-        f if f.len() >= 2 && f.starts_with('F') && f[1..].parse::<u8>().is_ok() => {
-            let n: u8 = f[1..].parse().unwrap();
-            let s = match n {
-                1 => "\x1bOP", 2 => "\x1bOQ", 3 => "\x1bOR", 4 => "\x1bOS",
-                5 => "\x1b[15~", 6 => "\x1b[17~", 7 => "\x1b[18~", 8 => "\x1b[19~",
-                9 => "\x1b[20~", 10 => "\x1b[21~", 11 => "\x1b[23~", 12 => "\x1b[24~",
-                _ => return Err(format!("unknown key {name}")),
-            };
-            s.as_bytes().to_vec()
-        }
+        "BSpace" | "Backspace" => vec![if ctrl { 8 } else { 0x7f }],
         s if s.chars().count() == 1 => {
             let c = s.chars().next().unwrap();
             if ctrl {
@@ -52,6 +60,8 @@ pub fn encode(name: &str, app_cursor: bool) -> Result<Vec<u8>, String> {
                     _ => return Err(format!("no control code for {name}")),
                 };
                 vec![b]
+            } else if shift {
+                s.to_uppercase().into_bytes()
             } else {
                 s.as_bytes().to_vec()
             }
@@ -142,6 +152,14 @@ mod tests {
         assert_eq!(encode("M-x", false).unwrap(), b"\x1bx");
         assert_eq!(encode("Up", true).unwrap(), b"\x1bOA");
         assert_eq!(encode("C-Left", false).unwrap(), b"\x1b[1;5D");
-        assert!(encode("Nope", false).is_err());
+        for (key, want) in [
+            ("S-Tab", "\x1b[Z"), ("S-Up", "\x1b[1;2A"), ("C-S-Left", "\x1b[1;6D"), ("C-Space", "\0"), ("C-Delete", "\x1b[3;5~"),
+            ("F1", "\x1bOP"), ("F4", "\x1bOS"), ("F5", "\x1b[15~"), ("F6", "\x1b[17~"), ("F10", "\x1b[21~"), ("F11", "\x1b[23~"), ("F12", "\x1b[24~"),
+            ("S-F3", "\x1b[1;2R"), ("PageUp", "\x1b[5~"), ("Home", "\x1b[H"), ("M-Enter", "\x1b\r"), ("S-a", "A"),
+        ] {
+            assert_eq!(String::from_utf8(encode(key, false).unwrap()).unwrap(), want, "{key}");
+        }
+        assert_eq!(encode("Home", true).unwrap(), b"\x1bOH");
+        assert!(encode("Nope", false).is_err() && encode("F13", false).is_err());
     }
 }
