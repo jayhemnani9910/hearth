@@ -136,17 +136,22 @@ struct Primary {
 }
 
 impl Primary {
-    /// The bytes after the resizes, made by an emulator that goes through them.
+    /// The bytes after the resizes.
     fn current(&self, history: usize) -> Cow<'_, str> {
         if self.resizes.is_empty() {
             return Cow::Borrowed(&self.bytes);
         }
+        Cow::Owned(self.model(history).screen_state(usize::MAX))
+    }
+
+    /// An emulator that shows it, after going through the resizes.
+    fn model(&self, history: usize) -> Model {
         let mut m = Model::new(self.size.0, self.size.1, history);
         m.advance(self.bytes.as_bytes());
         for (cols, rows) in &self.resizes {
             m.resize(*cols, *rows);
         }
-        Cow::Owned(m.screen_state(usize::MAX))
+        m
     }
 }
 
@@ -453,6 +458,25 @@ impl Model {
             self.modes(&mut out);
             if out.len() <= max || keep == 0 {
                 return out.into_bytes();
+            }
+            keep /= 2;
+        }
+    }
+
+    /// Colored text of the primary screen and its history, without cursor or
+    /// modes; the oldest lines are dropped (halving) until it fits in `max`.
+    pub fn text(&self, max: usize) -> String {
+        if let Some(p) = self.primary.as_ref().filter(|_| self.alt_screen()) {
+            return p.model(self.history).text(max);
+        }
+        let mut keep = self.term.grid().history_size();
+        loop {
+            let (mut out, mut pen) = (String::new(), Pen::default());
+            write_grid(self.term.grid(), keep, &mut out, &mut pen);
+            pen.reset(&mut out);
+            if out.len() <= max || keep == 0 {
+                out.truncate(out.trim_end_matches("\r\n").len());
+                return out;
             }
             keep /= 2;
         }

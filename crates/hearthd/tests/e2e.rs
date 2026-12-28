@@ -1372,6 +1372,51 @@ fn p09_tcp_listeners_follow_the_config_and_wait_for_their_address() {
 
 // ---- Persistence / recovery ------------------------------------------------------
 
+/// `restore_text`: what was on the screen is there again after a restart.
+#[test]
+fn text_comes_back_after_a_restart_when_asked_for() {
+    for (on, signal) in [(true, true), (true, false), (false, true)] {
+        let dir = Daemon::dir();
+        let config = format!("hearth.set{{ restore_text = {on} }}");
+        let mut d = Daemon::start(dir.clone(), Some(&config), &[]);
+        let (c, _rx) = d.client();
+        let b = new_session(&c, sh("seq 1 300; printf '\\033[31mred-MARK\\033[0m\\n'; exec sleep 60"));
+        let v = new_session(&c, sh("echo under-MARK; printf '\\033[?1049hin-vim-MARK\\033[?1000h'; exec sleep 60"));
+        wait_text(&c, &b, "red-MARK");
+        wait_text(&c, &v, "in-vim-MARK");
+        if signal {
+            d.stop(libc::SIGTERM);
+        } else {
+            call(&c, "server.stop", json!({"force": true}));
+            d.stop(0);
+        }
+        let files = dir.join("state/text");
+        assert_eq!(files.exists(), on);
+        if on {
+            use std::os::unix::fs::PermissionsExt;
+            let f = std::fs::read_dir(&files).unwrap().next().unwrap().unwrap();
+            assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let d = Daemon::start(dir.clone(), None, &[]);
+        let (c, _rx) = d.client();
+        assert!(!files.exists(), "read once, then gone");
+        let mut texts: Vec<String> = vec![];
+        for s in call(&c, "session.bootstrap", json!({}))["sessions"].as_array().unwrap() {
+            for b in s["blocks"].as_object().unwrap().keys() {
+                let r = call(&c, "terminal.capture", json!({"block": b, "format": "vt", "history": true}));
+                texts.push(r["content"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(texts.len(), 2);
+        let all = texts.concat();
+        for want in ["\r\n17\r\n", "31mred-MARK", "under-MARK", "[restored]"] {
+            assert_eq!(all.contains(want), on, "{want}: {all:?}");
+        }
+        // The program is gone, its screen and mouse mode too.
+        assert!(!all.contains("in-vim-MARK") && !all.contains("?1000h"), "{all:?}");
+    }
+}
+
 #[test]
 fn saved_state_holds_no_command_arguments() {
     let dir = Daemon::dir();

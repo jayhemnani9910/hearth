@@ -141,6 +141,10 @@ fn main() {
             }
         }
     }
+    if persist_ok {
+        // Read by now, or not wanted any more.
+        persist::remove_text();
+    }
     server.opts.persist.store(persist_ok, Ordering::Relaxed);
     server.core.lk().dirty = true;
 
@@ -229,9 +233,7 @@ fn main() {
         }
     }
     server.check_saved();
-    server.persist_now();
-    // Programs ended below must not be saved as closed.
-    server.opts.persist.store(false, Ordering::Relaxed);
+    server.save_and_stop_saving();
     let _ = std::fs::remove_file(&socket);
     // The next server may start while this one ends its programs.
     drop(lock);

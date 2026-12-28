@@ -32,6 +32,7 @@ pub struct Settings {
     pub allow: Vec<String>,
     pub whois: String,
     pub restore: bool,
+    pub restore_text: bool,
     pub action_timeout_ms: u64,
     /// `font`, `foreground`, `background` and `palette`, for the app.
     pub look: serde_json::Map<String, Value>,
@@ -46,6 +47,7 @@ impl Default for Settings {
             allow: vec![],
             whois: "tailscale".into(),
             restore: true,
+            restore_text: false,
             action_timeout_ms: 10_000,
             look: Default::default(),
         }
@@ -82,6 +84,7 @@ impl Loaded {
                 "listen": self.settings.listen,
                 "allow": self.settings.allow,
                 "restore": self.settings.restore,
+                "restore_text": self.settings.restore_text,
                 "look": self.settings.look,
             },
         })
@@ -324,6 +327,10 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                     }
                     ("restore", LV::Boolean(b)) => {
                         s.restore = *b;
+                        Ok(())
+                    }
+                    ("restore_text", LV::Boolean(b)) => {
+                        s.restore_text = *b;
                         Ok(())
                     }
                     ("whois", LV::String(x)) => {

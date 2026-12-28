@@ -102,6 +102,31 @@ pub fn load() -> Result<Option<Saved>, String> {
     serde_json::from_value(v).map(Some).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// What the terminals show, for `restore_text`: one file each, only between a
+/// stop and the next start.
+fn text_dir() -> std::path::PathBuf {
+    paths::state_dir().join("text")
+}
+
+const MAX_TEXT: usize = 4 << 20;
+
+pub fn write_text(core: &Core) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = text_dir();
+    remove_text();
+    paths::ensure_private_dir(&paths::state_dir())?;
+    paths::ensure_private_dir(&dir)?;
+    for (id, b) in core.s.all_blocks().into_iter().filter_map(|id| Some((id.clone(), core.blocks.get(&id)?))) {
+        let text = b.inner.lk().model.text(MAX_TEXT);
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dir.join(id))?.write_all(text.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn remove_text() {
+    let _ = std::fs::remove_dir_all(text_dir());
+}
+
 fn rename_leaves(n: &mut Node, map: &HashMap<String, String>) {
     match n {
         Node::Leaf { block } => {
@@ -121,6 +146,7 @@ fn rename_leaves(n: &mut Node, map: &HashMap<String, String>) {
 /// shell cannot start is left out. Err: none could, so nothing was restored
 /// and the caller must not overwrite the saved layout.
 pub fn restore(server: &Arc<Server>, saved: Saved) -> Result<usize, String> {
+    let with_text = server.lua.settings().restore_text;
     let mut core = server.core.lk();
     core.s.next_id = core.s.next_id.max(saved.next_id);
     let mut count = 0;
@@ -134,8 +160,14 @@ pub fn restore(server: &Arc<Server>, saved: Saved) -> Result<usize, String> {
         for old in ids {
             let sb = saved.blocks.get(&old);
             let p = json!({"cwd": sb.and_then(|b| b.cwd.clone())});
+            let mut before = if with_text { std::fs::read(text_dir().join(&old)).unwrap_or_default() } else { vec![] };
+            if !before.is_empty() {
+                before.extend(b"\r\n\x1b[2m[restored]\x1b[0m\r\n");
+            }
             // The home directory when the saved one can no longer be entered.
-            let made = server.create_block(&mut core, &sess.id, &p).or_else(|_| server.create_block(&mut core, &sess.id, &json!({})));
+            let made = server
+                .create_block_after(&mut core, &sess.id, &p, before.clone())
+                .or_else(|_| server.create_block_after(&mut core, &sess.id, &json!({}), before));
             match made {
                 Ok(b) => {
                     core.restored_from.insert(b.id.clone(), old.clone());

@@ -252,8 +252,7 @@ impl Server {
                 }
                 // Keep the layout for the next start, as a stop by signal does,
                 // then stop saving so ending the programs does not erase it.
-                self.persist_now();
-                self.opts.persist.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.save_and_stop_saving();
                 let mut core = self.core.lk();
                 let ids: Vec<String> = core.blocks.keys().cloned().collect();
                 eprintln!("hearthd: server stop ({}) requested by {}", Self::describe_blocks(&core, &ids), Self::who(&core, ctx));

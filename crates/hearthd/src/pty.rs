@@ -26,6 +26,8 @@ pub struct SpawnSpec {
     pub shell: ShellMode,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// Shown before the program's own output.
+    pub before: Vec<u8>,
     pub cols: u16,
     pub rows: u16,
 }

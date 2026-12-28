@@ -128,6 +128,9 @@ impl Block {
             exited: Condvar::new(),
             spec,
         });
+        if !block.spec.before.is_empty() {
+            block.ingest(&block.spec.before);
+        }
         // Writer: the only place that writes to the PTY, so client input and
         // model replies keep one order and never block the reader.
         std::thread::Builder::new().name(format!("pty-w-{id}")).spawn(move || {

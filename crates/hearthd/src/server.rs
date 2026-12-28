@@ -156,6 +156,11 @@ impl Server {
 
     /// Creates a block (and its process). The caller places it in a layout.
     pub fn create_block(&self, core: &mut Core, sid: &str, p: &Value) -> Result<Arc<Block>, ApiError> {
+        self.create_block_after(core, sid, p, vec![])
+    }
+
+    /// The same, with `before` on the screen when the program starts.
+    pub fn create_block_after(&self, core: &mut Core, sid: &str, p: &Value, before: Vec<u8>) -> Result<Arc<Block>, ApiError> {
         let id = core.s.alloc('b');
         let argv: Vec<String> = match &p["command"] {
             Value::Array(a) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
@@ -194,6 +199,7 @@ impl Server {
             shell,
             cwd,
             env,
+            before,
             cols: p["cols"].as_u64().unwrap_or(80).clamp(2, 1000) as u16,
             rows: p["rows"].as_u64().unwrap_or(24).clamp(1, 500) as u16,
         };
@@ -454,6 +460,17 @@ impl Server {
         let failed_before = std::mem::replace(&mut self.core.lk().unsaved, r.is_err());
         if let (Err(e), false) = (r, failed_before) {
             eprintln!("hearthd: cannot save state: {e} (will keep trying)");
+        }
+    }
+
+    /// The last save, for the next start. After it nothing is saved any more:
+    /// the programs that end now are not closed terminals.
+    pub fn save_and_stop_saving(&self) {
+        self.persist_now();
+        if self.opts.persist.swap(false, Ordering::Relaxed) && self.lua.settings().restore_text {
+            if let Err(e) = persist::write_text(&self.core.lk()) {
+                eprintln!("hearthd: cannot save the terminals' text: {e}");
+            }
         }
     }
 
