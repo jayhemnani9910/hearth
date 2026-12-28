@@ -93,6 +93,9 @@ struct Pane {
     status: gtk::Label,
     note: gtk::Label,
     sub: Option<u32>,
+    /// The subscription before this one, while a new attach is not answered
+    /// yet. The server still takes input on it.
+    old_sub: Option<u32>,
     attaching: bool,
     /// Attach once the widget has its real size.
     want_attach: bool,
@@ -109,6 +112,12 @@ struct Pane {
     resize_timer: Option<glib::SourceId>,
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
+}
+
+/// The size a server reports, no larger than a server of ours makes it: VTE
+/// sets aside memory for every cell.
+fn grid_size(v: &Value) -> (u64, u64) {
+    (v["cols"].as_u64().unwrap_or(0).min(1000), v["rows"].as_u64().unwrap_or(0).min(500))
 }
 
 struct Divider {
@@ -147,6 +156,9 @@ pub struct State {
     panes: HashMap<String, Pane>,
     subs: HashMap<u32, String>,
     orphans: HashMap<u32, Vec<Incoming>>,
+    /// The newest subscription answered. They count up, so what comes for an
+    /// older one nobody shows is not early but late.
+    last_sub: u32,
     /// How long to wait after the next failure to connect.
     retry: Duration,
     pages: HashMap<String, Page>,
@@ -227,6 +239,7 @@ impl Win {
                 panes: HashMap::new(),
                 subs: HashMap::new(),
                 orphans: HashMap::new(),
+                last_sub: 0,
                 pages: HashMap::new(),
                 pending: vec![],
                 input_seq: 0,
@@ -710,10 +723,12 @@ impl Win {
         s.pending.clear();
         s.subs.clear();
         s.orphans.clear();
+        s.last_sub = 0;
         let unsure: HashSet<String> = s.unacked.values().cloned().collect();
         s.unacked.clear();
         for (id, p) in s.panes.iter_mut() {
             p.sub = None;
+            p.old_sub = None;
             p.attaching = false;
             p.term.set_input_enabled(false);
             if unsure.contains(id) {
@@ -845,7 +860,9 @@ impl Win {
             Incoming::Closed(r) => self.connection_lost(s, r),
             Incoming::Snapshot { sub, offset, bytes } => {
                 let Some(b) = s.subs.get(&sub).cloned() else {
-                    s.orphans.entry(sub).or_default().push(Incoming::Snapshot { sub, offset, bytes });
+                    if sub > s.last_sub {
+                        s.orphans.entry(sub).or_default().push(Incoming::Snapshot { sub, offset, bytes });
+                    }
                     return;
                 };
                 if let Some(p) = s.panes.get_mut(&b) {
@@ -868,7 +885,9 @@ impl Win {
             }
             Incoming::Data { sub, offset, bytes } => {
                 let Some(b) = s.subs.get(&sub).cloned() else {
-                    s.orphans.entry(sub).or_default().push(Incoming::Data { sub, offset, bytes });
+                    if sub > s.last_sub {
+                        s.orphans.entry(sub).or_default().push(Incoming::Data { sub, offset, bytes });
+                    }
                     return;
                 };
                 let Some(p) = s.panes.get_mut(&b) else { return };
@@ -889,7 +908,7 @@ impl Win {
     /// Keeps an event about a subscription whose attach is not answered yet,
     /// for when it is.
     fn too_early(&self, s: &mut State, sub: u32, v: &Value) -> bool {
-        let early = !s.subs.contains_key(&sub) && s.panes.values().any(|p| p.attaching);
+        let early = sub > s.last_sub && s.panes.values().any(|p| p.attaching);
         if early {
             s.orphans.entry(sub).or_default().push(Incoming::Event(v.clone()));
         }
@@ -992,7 +1011,7 @@ impl Win {
                     return;
                 }
                 if let Some(p) = s.subs.get(&sub).and_then(|b| s.panes.get_mut(b)) {
-                    p.pty = (d["cols"].as_u64().unwrap_or(0), d["rows"].as_u64().unwrap_or(0));
+                    p.pty = grid_size(d);
                     p.owner = d["owner"].as_str().map(String::from);
                     refresh_pane_header(p, &s.client_id);
                 }
@@ -1118,7 +1137,7 @@ impl Win {
 
     /// Detaches every terminal and removes all tabs.
     fn clear_view(self: &Rc<Win>, s: &mut State) {
-        let subs: Vec<u32> = s.panes.values().filter_map(|p| p.sub).collect();
+        let subs: Vec<u32> = s.panes.values().filter_map(|p| p.sub.or(p.old_sub)).collect();
         for sub in subs {
             self.call(s, "terminal.detach", json!({"sub": sub}), |_, _, _| {});
         }
@@ -1155,7 +1174,7 @@ impl Win {
         for b in old {
             if let Some(p) = s.panes.remove(&b) {
                 detach_widget(p.root.upcast_ref());
-                if let Some(sub) = p.sub {
+                if let Some(sub) = p.sub.or(p.old_sub) {
                     s.subs.remove(&sub);
                     self.call(s, "terminal.detach", json!({"sub": sub}), |_, _, _| {});
                 }
@@ -1410,6 +1429,7 @@ impl Win {
             status,
             note,
             sub: None,
+            old_sub: None,
             attaching: false,
             want_attach: false,
             fed: (0, 0),
@@ -1431,6 +1451,7 @@ impl Win {
         let Some(p) = s.panes.get_mut(block) else { return };
         if let Some(old) = p.sub.take() {
             s.subs.remove(&old);
+            p.old_sub = Some(old);
         }
         let mut params = json!({"block": block});
         p.attaching = true;
@@ -1460,16 +1481,19 @@ impl Win {
                 }
             };
             let sub = v["sub"].as_u64().unwrap_or(0) as u32;
+            s.last_sub = s.last_sub.max(sub);
             let Some(p) = s.panes.get_mut(&id) else {
+                s.orphans.remove(&sub);
                 w.call(s, "terminal.detach", json!({"sub": sub}), |_, _, _| {});
                 return;
             };
             p.sub = Some(sub);
+            let old = p.old_sub.take();
             p.generation = v["generation"].as_str().unwrap_or("").into();
             if v["mode"] == "resume" {
                 p.offset = v["offset"].as_u64().unwrap_or(p.offset);
             }
-            p.pty = (v["cols"].as_u64().unwrap_or(0), v["rows"].as_u64().unwrap_or(0));
+            p.pty = grid_size(&v);
             p.owner = v["owner"].as_str().map(String::from);
             p.term.set_input_enabled(true);
             s.subs.insert(sub, id.clone());
@@ -1478,6 +1502,9 @@ impl Win {
             }
             if let Some(p) = s.panes.get_mut(&id) {
                 refresh_pane_header(p, &s.client_id);
+            }
+            if let Some(old) = old {
+                w.call(s, "terminal.detach", json!({"sub": old}), |_, _, _| {});
             }
         });
     }
@@ -1491,7 +1518,7 @@ impl Win {
     fn send_input(self: &Rc<Win>, s: &mut State, block: &str, bytes: &[u8]) {
         let Conn::Up(c, _) = &s.conn else { return };
         let Some(p) = s.panes.get_mut(block) else { return };
-        let Some(sub) = p.sub else { return };
+        let Some(sub) = p.sub.or(p.old_sub) else { return };
         s.input_seq += 1;
         if c.send_input(sub, s.input_seq, bytes).is_ok() {
             s.unacked.insert(s.input_seq, block.to_string());

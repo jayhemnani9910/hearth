@@ -658,7 +658,7 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
     // A plain shell does not report the change.
     send(&c, &b, "cd ~/deep; echo in-$PWD");
-    wait_server_text(&c, &b, "/deep");
+    wait_server_text(&c, &b, "in-/");
     for (action, n) in [("split-right", 2), ("new-tab", 3)] {
         e.act(&c, action, json!({}));
         let panes = e.wait(&c, action, |p| p["panes"].as_object().filter(|o| o.len() == n).cloned());
@@ -1011,6 +1011,88 @@ fn gui_p08_a_server_cannot_drive_a_window_that_did_not_allow_it() {
         assert!(asked.iter().any(|m| m == "config.get"), "{asked:?}");
         assert_eq!(asked.iter().any(|m| m == "config.reload"), allowed, "{asked:?}");
     }
+}
+
+/// A slow link: the viewer is cut off for falling behind and the answer to
+/// its new attach takes a while. Ctrl-C typed meanwhile must arrive.
+#[test]
+fn gui_p03_keys_typed_while_a_pane_attaches_again_arrive() {
+    use hearth_core::proto::{self, Frame};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::{Arc, Mutex};
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    // Between app and server: passes everything on, but can keep the answers
+    // to attach requests back.
+    #[derive(Default)]
+    struct Relay {
+        hold: bool,
+        attaches: Vec<Value>,
+        detached: Vec<Value>,
+        kept: Vec<Frame>,
+    }
+    let link = e.dir.join("link.sock");
+    let listener = UnixListener::bind(&link).unwrap();
+    let relay = Arc::new(Mutex::new(Relay::default()));
+    e.start_app(&["--remote-control", "--host", &format!("unix:{}", link.display())]);
+    let (mut app, _) = listener.accept().unwrap();
+    let mut server = UnixStream::connect(e.sock()).unwrap();
+    let to_app = Arc::new(Mutex::new(app.try_clone().unwrap()));
+    let mut to_server = server.try_clone().unwrap();
+    let r = relay.clone();
+    std::thread::spawn(move || {
+        while let Ok(Some(f)) = proto::read_frame(&mut app) {
+            if let Frame::Json(v) = &f {
+                match v["method"].as_str() {
+                    Some("terminal.attach") => r.lock().unwrap().attaches.push(v["id"].clone()),
+                    Some("terminal.detach") => r.lock().unwrap().detached.push(v["params"]["sub"].clone()),
+                    _ => {}
+                }
+            }
+            proto::write_frame(&mut to_server, &f).unwrap();
+        }
+    });
+    let (r, out) = (relay.clone(), to_app.clone());
+    std::thread::spawn(move || {
+        while let Ok(Some(f)) = proto::read_frame(&mut server) {
+            let mut r = r.lock().unwrap();
+            if r.hold && matches!(&f, Frame::Json(v) if v["type"] == "response" && r.attaches.contains(&v["id"])) {
+                r.kept.push(f);
+                continue;
+            }
+            drop(r);
+            let _ = proto::write_frame(&mut *out.lock().unwrap(), &f);
+        }
+    });
+    e.wait_app(&c);
+    let sub = e.wait(&c, "attached", |p| p["panes"][&b]["sub"].as_u64());
+    relay.lock().unwrap().hold = true;
+    let lost = json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "slow"}});
+    proto::write_frame(&mut *to_app.lock().unwrap(), &Frame::Json(lost)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while relay.lock().unwrap().kept.is_empty() {
+        assert!(Instant::now() < deadline, "did not attach again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    e.act(&c, "test-type", json!({"text": "in-between\r"}));
+    wait_server_text(&c, &b, "in-between");
+    let kept = {
+        let mut r = relay.lock().unwrap();
+        r.hold = false;
+        std::mem::take(&mut r.kept)
+    };
+    for f in kept {
+        proto::write_frame(&mut *to_app.lock().unwrap(), &f).unwrap();
+    }
+    e.wait(&c, "attached again", |p| p["panes"][&b]["sub"].as_u64().filter(|s| *s != sub));
+    e.act(&c, "test-type", json!({"text": "after\r"}));
+    wait_server_text(&c, &b, "after");
+    // Echoed by the terminal and repeated by cat: typed once, in order.
+    assert_eq!(server_text(&c, &b).split_whitespace().collect::<Vec<_>>(), ["in-between", "in-between", "after", "after"]);
+    assert_same_screen(&mut e, &c, &b);
+    assert_eq!(relay.lock().unwrap().detached, [json!(sub)], "the old subscription is given up");
 }
 
 #[test]
