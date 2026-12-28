@@ -825,7 +825,7 @@ impl Win {
                 s.created_first = true;
                 let name = want.unwrap_or_default();
                 let params = if name.is_empty() { json!({}) } else { json!({"name": name}) };
-                self.call(s, "session.create", params, |w, s, r| match r {
+                self.call_in_dir_of(s, None, "session.create", params, |w, s, r| match r {
                     Ok(ids) => {
                         if let Some(sid) = ids["session"].as_str() {
                             w.switch_session(s, sid.into());
@@ -1655,6 +1655,9 @@ impl Win {
     /// Calls `method`, which starts a terminal, for the directory `block` is
     /// in. The server is asked first: a shell changes directory without notice.
     fn call_in_dir_of<F: FnOnce(&Rc<Win>, &mut State, Result<Value, ApiError>) + 'static>(self: &Rc<Win>, s: &mut State, block: Option<String>, method: &'static str, mut params: Value, cb: F) {
+        if s.host == "local" {
+            params["env"] = hearth_core::paths::session_env();
+        }
         let Some(b) = block else { return self.call(s, method, params, cb) };
         let known = s.panes.get(&b).and_then(|p| dir_of(&p.info));
         self.call(s, "block.info", json!({"block": b}), move |w, s, r| {

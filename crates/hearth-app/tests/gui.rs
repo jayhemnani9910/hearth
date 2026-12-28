@@ -955,7 +955,7 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     std::os::unix::fs::symlink(real.join(&name), e.dir.join(&name)).unwrap();
     let start = |e: &Env| {
         let mut cmd = Command::new(bin("hearth-app"));
-        cmd.args(["--remote-control", "--session", "s1"]).envs(e.envs()).env("XDG_RUNTIME_DIR", &e.dir);
+        cmd.args(["--remote-control", "--session", "s1"]).envs(e.envs()).env("SSH_AUTH_SOCK", "/run/now").env("XDG_RUNTIME_DIR", &e.dir);
         for k in ["HEARTH_RUNTIME_DIR", "HEARTH_SOCKET", "HEARTH_SERVER"] {
             cmd.env_remove(k);
         }
@@ -978,6 +978,11 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     let none = std::collections::HashMap::<String, gtk::glib::Variant>::new();
     conn.call_sync(Some("dev.hearth.Hearth"), "/dev/hearth/Hearth", "org.freedesktop.Application", "ActivateAction", Some(&("focus-block", target, none).to_variant()), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE).unwrap();
     e.wait(&c, "the terminal that asked", |p| (p["session"] == s2.as_str() && p["focused"] == b2.as_str()).then_some(()));
+    // New terminals get the login's variables from the app, not the server's.
+    e.act(&c, "new-tab", json!({}));
+    let b = e.wait(&c, "new tab", |p| p["focused"].as_str().filter(|b| *b != b2).map(String::from));
+    send(&c, &b, "echo agent$SSH_AUTH_SOCK");
+    wait_server_text(&c, &b, "agent/run/now");
     // Started again: a second window of the same process.
     let mut second = start(&e);
     let deadline = Instant::now() + Duration::from_secs(10);

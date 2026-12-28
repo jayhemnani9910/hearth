@@ -183,6 +183,9 @@ fn session_target(f: &mut Flags) -> String {
 
 fn spawn_params(args: &Args, f: &mut Flags, p: &mut Value) {
     let local = matches!(target(&args.host), Target::Unix(_));
+    if local {
+        p["env"] = hearth_core::paths::session_env();
+    }
     match f.opt(&["-c", "--cwd"]) {
         Some(c) if local => {
             let abs = std::fs::canonicalize(&c).unwrap_or_else(|e| die(2, format!("{c}: {e}")));
