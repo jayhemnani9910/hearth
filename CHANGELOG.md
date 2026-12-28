@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A terminal that ended before the app opened shows how it ended.
 - Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
 - The tailnet listener gives up on a `tailscale whois` that hangs, and limits how many unknown peers it looks up at once.
+- Programs that ask for the background color (vim, bat, delta) were always told it is dark. They now hear the app's own colors, light or dark.
 
 ## [0.1.3] - 2026-12-09
 

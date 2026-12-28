@@ -12,7 +12,9 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
 use hearth_core::osc7501::{self, Store};
 use hearth_core::scan::{Piece, Segmenter, Seq};
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_HISTORY: usize = 10_000;
@@ -40,6 +42,8 @@ struct Shared {
     cell_h: u16,
     cols: u16,
     rows: u16,
+    /// Colors set by the program, as of its last query.
+    colors: HashMap<usize, Rgb>,
 }
 
 #[derive(Clone)]
@@ -71,6 +75,25 @@ pub fn default_color(i: usize) -> Rgb {
     Rgb { r, g, b }
 }
 
+/// Foreground and background of the app's theme (`client.set`), as
+/// 0xRRGGBB each. Programs ask for them to choose light or dark colors.
+static THEME: AtomicU64 = AtomicU64::new(0xc5c8c6 << 32 | 0x1d1f21);
+
+pub fn set_theme(fg: u32, bg: u32) {
+    THEME.store((fg as u64) << 32 | bg as u64, Ordering::Relaxed);
+}
+
+/// The answer to a color query, unless a program set that color itself.
+fn theme_color(i: usize) -> Rgb {
+    let t = THEME.load(Ordering::Relaxed);
+    let c = match i {
+        257 => t as u32,
+        256 | 258 => (t >> 32) as u32,
+        _ => return default_color(i),
+    };
+    Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 }
+}
+
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         let mut s = self.0.lk();
@@ -80,7 +103,7 @@ impl EventListener for Listener {
             Event::ResetTitle => Effect::Title(None),
             Event::Bell => Effect::Bell,
             Event::ClipboardStore(_, text) => Effect::Clipboard(text),
-            Event::ColorRequest(i, f) => Effect::Reply(f(default_color(i)).into_bytes()),
+            Event::ColorRequest(i, f) => Effect::Reply(f(s.colors.get(&i).copied().unwrap_or_else(|| theme_color(i))).into_bytes()),
             Event::TextAreaSizeRequest(f) => {
                 let ws = WindowSize { num_lines: s.rows, num_cols: s.cols, cell_width: s.cell_w, cell_height: s.cell_h };
                 Effect::Reply(f(ws).into_bytes())
@@ -259,6 +282,10 @@ impl Model {
                 let num = it.next().unwrap_or(&[]);
                 let rest = it.next().unwrap_or(&[]);
                 match num {
+                    b"4" | b"10" | b"11" | b"12" if rest.contains(&b'?') => {
+                        let set = self.term.colors();
+                        self.shared.lk().colors = (0..259).filter_map(|i| Some((i, set[i]?))).collect();
+                    }
                     b"7501" => {
                         if *overflow {
                             return;

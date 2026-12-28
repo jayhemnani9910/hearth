@@ -1400,6 +1400,24 @@ fn a_starting_server_waits_for_the_socket_lock() {
 }
 
 #[test]
+fn color_queries_answer_with_the_theme_or_what_the_program_set() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    call(&c, "client.set", json!({"foreground": "#102030", "background": "#fffefd"}));
+    // Asks, sets its own background, asks again; the replies come as input.
+    let ask = "stty raw -echo; printf '\\033]11;?\\033\\\\'; head -c 24 | tr -d '\\033'; echo; ";
+    let set = "printf '\\033]11;#010203\\033\\\\'; ";
+    let b = new_session(&c, sh(&format!("{ask}{set}{ask}echo end; sleep 60")));
+    wait_text(&c, &b, "end");
+    let text = call(&c, "terminal.capture", json!({"block": b, "join": true}))["content"].as_str().unwrap().to_string();
+    let (first, second) = (text.find("ffff/fefe/fdfd"), text.find("0101/0202/0303"));
+    assert!(first.is_some() && second > first, "{text}");
+    for bad in [json!({"background": "#ffffff"}), json!({"foreground": "white", "background": "#ffffff"})] {
+        assert_eq!(c.call("client.set", bad).unwrap_err().code, "invalid_params");
+    }
+}
+
+#[test]
 fn a_wait_ends_when_its_client_leaves() {
     let d = Daemon::new(None);
     let (c, _rx) = d.client();

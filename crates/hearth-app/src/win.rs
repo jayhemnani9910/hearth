@@ -397,7 +397,10 @@ impl Win {
         let w = Rc::downgrade(self);
         adw::StyleManager::default().connect_dark_notify(move |_| {
             if let Some(w) = w.upgrade() {
-                w.with(|_, s| s.panes.values().for_each(|p| apply_colors(&p.term)));
+                w.with(|w, s| {
+                    s.panes.values().for_each(|p| apply_colors(&p.term));
+                    w.send_theme(s);
+                });
             }
         });
         let w = Rc::downgrade(self);
@@ -662,12 +665,21 @@ impl Win {
         if s.remote_control {
             self.call_toast(s, "client.set", json!({"remote_control": true}));
         }
+        // Before a session can be created, so its first program sees it.
+        self.send_theme(s);
         self.load_config(s);
         self.call(s, "session.bootstrap", json!({"subscribe": true}), |w, s, r| match r {
             Ok(v) => w.on_bootstrap(s, v),
             Err(e) => w.toast(s, &format!("bootstrap failed: {}", e.message)),
         });
         self.refresh_title(s);
+    }
+
+    /// Programs ask the server for the background color. An older server
+    /// refuses this and keeps answering with its own.
+    fn send_theme(self: &Rc<Win>, s: &mut State) {
+        let (fg, bg) = theme();
+        self.call(s, "client.set", json!({"foreground": fg, "background": bg}), |_, _, _| {});
     }
 
     fn load_config(self: &Rc<Win>, s: &mut State) {
@@ -2022,10 +2034,13 @@ fn refresh_pane_header(p: &mut Pane, client_id: &str) {
     p.note.set_text(&notes.join(" · "));
 }
 
-/// Terminal colors follow the desktop's light/dark style.
+/// Terminal foreground and background: they follow the desktop's light/dark style.
+fn theme() -> (&'static str, &'static str) {
+    if adw::StyleManager::default().is_dark() { ("#ffffff", "#1e1e1e") } else { ("#1e1e1e", "#ffffff") }
+}
+
 fn apply_colors(term: &vte::Terminal) {
-    let dark = adw::StyleManager::default().is_dark();
-    let (fg, bg) = if dark { ("#ffffff", "#1e1e1e") } else { ("#1e1e1e", "#ffffff") };
+    let (fg, bg) = theme();
     let rgba = |s: &str| gdk::RGBA::parse(s).unwrap();
     term.set_colors(Some(&rgba(fg)), Some(&rgba(bg)), &[]);
 }

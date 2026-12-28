@@ -666,6 +666,20 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
 }
 
 #[test]
+fn gui_programs_are_told_the_colors_of_the_app() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    send(&c, &b, r"printf '\033]11;?\033\\'; IFS= read -rs -d '\' x; echo bg-${x#*rgb:}");
+    wait_server_text(&c, &b, "bg-");
+    let text = server_text(&c, &b);
+    assert!(text.contains("bg-ffff/ffff/ffff") || text.contains("bg-1e1e/1e1e/1e1e"), "{text}");
+}
+
+#[test]
 fn gui_sessions_are_in_order_and_ended_terminals_say_how() {
     let mut e = Env::new(None);
     e.start_daemon();

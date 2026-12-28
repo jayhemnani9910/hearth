@@ -97,7 +97,7 @@ pub fn methods() -> Vec<Method> {
         Method { name: "events.subscribe", summary: "Receive server events on this connection", params: obj(json!({}), &[]), result: obj(json!({"seq": t("integer", "")}), &["seq"]), example: json!(null) },
         Method { name: "events.unsubscribe", summary: "Stop receiving events", params: obj(json!({}), &[]), result: ok.clone(), example: json!(null) },
         Method { name: "client.list", summary: "Connected clients", params: obj(json!({}), &[]), result: t("array", ""), example: json!({}) },
-        Method { name: "client.set", summary: "Set this client's flags (remote_control allows client.action to drive it)", params: obj(json!({"remote_control": t("boolean", "")}), &[]), result: ok.clone(), example: json!(null) },
+        Method { name: "client.set", summary: "Set this client's flags (remote_control allows client.action to drive it) or the theme colors (#rrggbb) programs are told about", params: obj(json!({"remote_control": t("boolean", ""), "foreground": t(S, ""), "background": t(S, "")}), &[]), result: ok.clone(), example: json!(null) },
         Method { name: "client.action", summary: "Queue a GUI action for connected apps with remote control enabled", params: obj(json!({"action": t(S, ""), "args": t("object", ""), "client": t(S, "")}), &["action"]), result: obj(json!({"delivered": t("integer", "")}), &["delivered"]), example: json!(null) },
         Method { name: "config.get", summary: "Loaded configuration: bindings, modes, actions, hosts, settings, diagnostics", params: obj(json!({}), &[]), result: obj(json!({"bindings": t("array", ""), "modes": t("array", ""), "actions": t("array", ""), "hosts": t("array", ""), "diagnostics": t("array", "")}), &["bindings", "modes", "actions", "hosts", "diagnostics"]), example: json!({}) },
         Method { name: "config.reload", summary: "Re-evaluate config.lua; a failed load keeps the previous configuration", params: obj(json!({}), &[]), result: obj(json!({"ok": t("boolean", ""), "error": t(S, ""), "diagnostics": t("array", "")}), &["ok", "diagnostics"]), example: json!(null) },
@@ -117,6 +117,12 @@ fn s<'a>(p: &'a Value, k: &str) -> Result<&'a str, ApiError> {
 /// A size parameter. Capped before it is narrowed: 65616 is huge, not 80.
 fn dim(p: &Value, k: &str, default: u16) -> u16 {
     p[k].as_u64().map_or(default, |v| v.min(u16::MAX as u64) as u16)
+}
+
+/// A "#rrggbb" parameter.
+fn color(p: &Value, k: &str) -> Result<u32, ApiError> {
+    let hex = s(p, k)?.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    hex.and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or_else(|| ApiError::new(code::INVALID, format!("{k} must be #rrggbb")))
 }
 
 /// The client that asked is gone, so nobody waits for the answer.
@@ -628,6 +634,9 @@ impl Server {
                 Ok(Value::Array(core.clients.values().map(|c| json!({"id": c.id, "kind": c.kind, "name": c.name, "principal": c.principal, "transport": c.transport, "remote_control": c.remote_control, "connected_ms": c.connected_ms})).collect()))
             }
             "client.set" => {
+                if !p["foreground"].is_null() || !p["background"].is_null() {
+                    crate::model::set_theme(color(p, "foreground")?, color(p, "background")?);
+                }
                 let mut core = self.core.lk();
                 if let Some(c) = core.clients.get_mut(&ctx.conn_id) {
                     if let Some(rc) = p["remote_control"].as_bool() {
