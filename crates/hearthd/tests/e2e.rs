@@ -436,6 +436,37 @@ fn attaching_to_a_huge_colored_history_keeps_the_connection() {
 }
 
 #[test]
+fn attaching_several_big_terminals_at_once_keeps_the_connection() {
+    let d = Daemon::new(Some("hearth.set{ history = 2000 }"));
+    let (c, _rx) = d.client();
+    let script = r#"awk 'BEGIN { for (l = 0; l < 2100; l++) { s = ""; for (i = 0; i < 100; i++) s = s sprintf("\033[38;2;%d;%d;9mx", i, l % 256); print s } print "\033[0mbig-done" }'; sleep 600"#;
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script], "cols": 100, "rows": 20}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "big-done", "timeout_ms": 60000}));
+    // A window over a slow link: asks for every pane of a tab, reads later.
+    let mut s = std::os::unix::net::UnixStream::connect(d.dir.join("s.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let hello = json!({"type": "hello", "protocol": proto::PROTOCOL, "min_version": proto::PROTOCOL_VERSION, "max_version": proto::PROTOCOL_VERSION, "client": {"kind": "app", "name": "slow", "version": "0"}});
+    proto::write_frame(&mut s, &Frame::Json(hello)).unwrap();
+    for id in 1..=6 {
+        proto::write_frame(&mut s, &Frame::Json(json!({"type": "request", "id": id, "method": "terminal.attach", "params": {"block": b}}))).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let (mut answers, mut bytes) = (0, 0);
+    while answers < 6 {
+        match proto::read_frame(&mut s).unwrap().expect("connection closed") {
+            Frame::Json(v) if v["type"] == "response" => {
+                assert_eq!(v["ok"], true, "{v}");
+                answers += 1;
+            }
+            Frame::Json(v) => assert_ne!(v["type"], "close", "{v}"),
+            Frame::Snapshot { bytes: b, .. } => bytes += b.len(),
+            _ => {}
+        }
+    }
+    assert!(bytes > 16 << 20, "history too small to fill the queue: {bytes}");
+}
+
+#[test]
 fn sigterm_ends_programs_without_closing_sessions_on_clients() {
     let d = Daemon::new(None);
     let (c, rx) = d.client();

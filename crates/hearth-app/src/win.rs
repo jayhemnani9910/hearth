@@ -871,6 +871,16 @@ impl Win {
         }
     }
 
+    /// Keeps an event about a subscription whose attach is not answered yet,
+    /// for when it is.
+    fn too_early(&self, s: &mut State, sub: u32, v: &Value) -> bool {
+        let early = !s.subs.contains_key(&sub) && s.panes.values().any(|p| p.attaching);
+        if early {
+            s.orphans.entry(sub).or_default().push(Incoming::Event(v.clone()));
+        }
+        early
+    }
+
     fn on_event(self: &Rc<Win>, s: &mut State, v: Value) {
         if let Some(seq) = v["seq"].as_u64() {
             if seq <= s.seq {
@@ -964,6 +974,9 @@ impl Win {
             }
             "terminal.resized" => {
                 let sub = d["sub"].as_u64().unwrap_or(0) as u32;
+                if self.too_early(s, sub, &v) {
+                    return;
+                }
                 if let Some(p) = s.subs.get(&sub).and_then(|b| s.panes.get_mut(b)) {
                     p.pty = (d["cols"].as_u64().unwrap_or(0), d["rows"].as_u64().unwrap_or(0));
                     p.owner = d["owner"].as_str().map(String::from);
@@ -972,6 +985,9 @@ impl Win {
             }
             "terminal.lost" => {
                 let sub = d["sub"].as_u64().unwrap_or(0) as u32;
+                if self.too_early(s, sub, &v) {
+                    return;
+                }
                 if let Some(b) = s.subs.remove(&sub) {
                     s.log.push(format!("{b}: viewer fell behind; re-attaching"));
                     self.attach(s, &b, false);

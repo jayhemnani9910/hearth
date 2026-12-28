@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
+- A pane could stay frozen when it fell behind just as it was attached.
 - A busy connection's byte count crept up until the server cut the link for no reason.
 - A viewer that was cut off for being too slow was not always told, and kept showing a frozen screen.
 - Servers started at the same moment could each replace the other's socket, leaving one running out of reach with its terminals.
