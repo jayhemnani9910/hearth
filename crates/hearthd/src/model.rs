@@ -558,7 +558,9 @@ impl Model {
 
     /// True when `text` is on the screen, also where a long line wraps.
     pub fn shows(&self, text: &str) -> bool {
-        self.capture_text(false, false).contains(text) || self.capture_text(false, true).contains(text)
+        let grid = self.term.grid();
+        let wraps = || (0..grid.screen_lines() as i32).any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
+        self.capture_text(false, false).contains(text) || wraps() && self.capture_text(false, true).contains(text)
     }
 
     pub fn capture_html(&self, history: bool) -> String {

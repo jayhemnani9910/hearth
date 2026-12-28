@@ -666,6 +666,41 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
 }
 
 #[test]
+fn gui_find_searches_the_whole_scrollback() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let script = "seq 1 50; echo 'Needle (one)'; seq 1 200; echo 'needle (two)'; seq 1 200; echo E''ND; exec sleep 600";
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", script]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    wait_server_text(&c, &b, "END");
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let end = e.wait(&c, "at the end", |p| pane_text(p, &b).contains("END").then(|| p["panes"][&b]["scroll"].as_f64()).flatten());
+    let selection = |p: &Value| p["panes"][&b]["selection"].as_str().map(|s| s.trim_end().to_string());
+    // The key opens the bar; text is searched as typed, not as a pattern.
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+f"}));
+    e.wait(&c, "bar open and focused", |p| (p["find"]["open"] == true && p["find"]["focused"] == true).then_some(()));
+    e.act(&c, "find", json!({"text": "needle ("}));
+    // Selected and scrolled to, further up than `than`.
+    let shown = |p: &Value, text: &str, than: f64| (selection(p)? == text).then(|| p["panes"][&b]["scroll"].as_f64()).flatten().filter(|at| *at < than);
+    let near = e.wait(&c, "newest match", |p| shown(p, "needle (", end));
+    // Enter goes on to the older one, Shift+Enter comes back.
+    e.act(&c, "test-find", json!({}));
+    e.wait(&c, "older match", |p| shown(p, "Needle (", near));
+    e.act(&c, "test-find", json!({"signal": "next-match"}));
+    e.wait(&c, "newer match", |p| (selection(p)? == "needle (").then_some(()));
+    // A capital makes case count; a text that is not there says so.
+    e.act(&c, "find", json!({"text": "Needle"}));
+    e.wait(&c, "exact case", |p| (selection(p)? == "Needle").then_some(()));
+    e.act(&c, "find", json!({"text": "NEEDLE"}));
+    e.wait(&c, "no match", |p| (p["find"]["missing"] == true).then_some(()));
+    // Escape closes it and typing goes to the terminal again.
+    e.act(&c, "test-find", json!({"signal": "stop-search"}));
+    e.wait(&c, "bar closed", |p| (p["find"]["open"] == false && p["panes"][&b]["focused"] == true).then_some(()));
+}
+
+#[test]
 fn gui_programs_are_told_the_colors_of_the_app() {
     let mut e = Env::new(None);
     e.start_daemon();
@@ -781,6 +816,42 @@ fn gui_p08_host_list_comes_only_from_this_computers_server() {
     e.wait_app(&c);
     let p = e.wait(&c, "hosts loaded", |p| (p["hosts"].as_array().is_some_and(|h| !h.is_empty())).then(|| p.clone()));
     assert_eq!(p["hosts"], json!([["ssh:me@box", "box"], ["cmd:touch /tmp/x", "evil"]]));
+}
+
+#[test]
+fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
+    let mut e = Env::new(Some("hearth.bind('ctrl+shift+y', 'new-tab')\n"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({}));
+    let host = format!("cmd:{} proxy", bin("hearth").display());
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    e.wait(&c, "config loaded", |p| (p["config_loaded"] == true && p["tabs"].as_array()?.len() == 1).then_some(()));
+    // Had the first key made a tab, there would be three.
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+y"}));
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+t"}));
+    e.wait(&c, "tab from the default key", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    e.wait(&c, "still two tabs", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+}
+
+#[test]
+fn gui_p10_an_unreachable_host_is_tried_less_and_less_often() {
+    let mut e = Env::new(None);
+    let tries = e.dir.join("tries");
+    let script = e.dir.join("ssh.sh");
+    std::fs::write(&script, format!("echo try >> {}\necho 'box: No route to host' >&2\nexit 255\n", tries.display())).unwrap();
+    e.start_app(&["--host", &format!("cmd:sh {}", script.display())]);
+    let count = || std::fs::read_to_string(&tries).map_or(0, |t| t.lines().count());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count() == 0 {
+        assert!(Instant::now() < deadline, "never tried");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // After 0.5, 1.5 and 3.5 s; not every half second.
+    std::thread::sleep(Duration::from_secs(5));
+    assert!((3..=5).contains(&count()), "{} tries in 5 s", count());
 }
 
 #[test]

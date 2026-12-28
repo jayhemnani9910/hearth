@@ -109,7 +109,8 @@ connection's Data frames:
 5. Input frames are acknowledged with `input.ack`. After a disconnect, input
    that was never acknowledged is not resent automatically.
 6. A slow viewer whose queue exceeds 8 MiB loses that subscription
-   (`terminal.lost`). Control-queue overflow closes the connection. The
+   (`terminal.lost`). Snapshots and resumed output have a budget of their
+   own, 128 MiB. Overflow of that or of the control queue closes the connection. The
    program and the other viewers are not slowed.
 
 ## Colors

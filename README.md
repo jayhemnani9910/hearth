@@ -76,6 +76,7 @@ running.
 | Ctrl+Shift+P | command palette (built-ins, config actions, sessions) |
 | Ctrl+Shift+S | switch session |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste |
+| Ctrl+Shift+F | find in the scrollback (Enter: older, Shift+Enter: newer) |
 
 Bindings, chord sequences (`hearth.bind("ctrl+a c", "new-tab")`) and modes
 from `config.lua` replace or add to these. `--remote-control`, or the menu

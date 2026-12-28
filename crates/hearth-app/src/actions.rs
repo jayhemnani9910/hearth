@@ -29,6 +29,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("copy", "Copy"),
     ("paste", "Paste"),
     ("select-all", "Select All"),
+    ("find", "Find in Scrollback"),
     ("font-bigger", "Increase Font Size"),
     ("font-smaller", "Decrease Font Size"),
     ("font-reset", "Reset Font Size"),
@@ -43,6 +44,6 @@ pub const BUILTIN: &[(&str, &str)] = &[
 pub const SIMPLE: &[&str] = &[
     "new-tab", "new-session", "new-window", "split-right", "split-down", "split-left", "split-up", "close-pane",
     "close-tab", "zoom", "balance", "take-size", "next-tab", "prev-tab", "rename-tab", "rename-session",
-    "switch-session", "copy", "paste", "select-all", "font-bigger", "font-smaller", "font-reset", "reload-config",
+    "switch-session", "copy", "paste", "select-all", "find", "font-bigger", "font-smaller", "font-reset", "reload-config",
     "reconnect", "command-palette",
 ];

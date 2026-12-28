@@ -24,6 +24,8 @@ type Connected = Result<(Client, Receiver<Incoming>), ConnectError>;
 
 /// Bytes fed to terminals per tick before yielding to the UI.
 const FEED_BUDGET: usize = 4 << 20;
+/// The wait after a failure to connect; it doubles up to 10 s.
+const FIRST_RETRY: Duration = Duration::from_millis(500);
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
@@ -33,6 +35,8 @@ pub struct Ui {
     pub title: adw::WindowTitle,
     pub stack: gtk::Stack,
     pub session_button: gtk::MenuButton,
+    search: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
     pub session_list: gtk::ListBox,
 }
 
@@ -71,7 +75,7 @@ pub struct Win {
 enum Conn {
     Up(Rc<Client>, Receiver<Incoming>),
     Connecting(Receiver<Connected>),
-    Down { next: Instant, delay: Duration },
+    Down { next: Instant },
     Closed,
 }
 
@@ -133,6 +137,8 @@ pub struct State {
     panes: HashMap<String, Pane>,
     subs: HashMap<u32, String>,
     orphans: HashMap<u32, Vec<Incoming>>,
+    /// How long to wait after the next failure to connect.
+    retry: Duration,
     pages: HashMap<String, Page>,
     pending: Vec<(Receiver<Result<Value, ApiError>>, Callback)>,
     input_seq: u64,
@@ -157,6 +163,8 @@ pub struct Options {
     pub new_session: bool,
     /// Host bookmarks already known (a new window opened from a remote one).
     pub hosts: Vec<(String, String)>,
+    /// This computer's config, when known (same).
+    pub keymap: Keymap,
 }
 
 fn probe_path() -> Option<String> {
@@ -193,7 +201,7 @@ impl Win {
             outbox: RefCell::default(),
             st: RefCell::new(State {
                 host: opts.host,
-                conn: Conn::Down { next: Instant::now(), delay: Duration::from_millis(250) },
+                conn: Conn::Down { next: Instant::now() },
                 reason: String::new(),
                 client_id: String::new(),
                 incarnation: String::new(),
@@ -205,7 +213,8 @@ impl Win {
                 seq: 0,
                 config: Value::Null,
                 hosts: opts.hosts,
-                keymap: Keymap::from_config(&Value::Null),
+                keymap: opts.keymap,
+                retry: FIRST_RETRY,
                 panes: HashMap::new(),
                 subs: HashMap::new(),
                 orphans: HashMap::new(),
@@ -394,6 +403,7 @@ impl Win {
                 w.check_sizes_soon();
             }
         });
+        self.wire_search();
         let w = Rc::downgrade(self);
         adw::StyleManager::default().connect_dark_notify(move |_| {
             if let Some(w) = w.upgrade() {
@@ -418,6 +428,73 @@ impl Win {
             }
             glib::Propagation::Proceed
         });
+    }
+
+    fn wire_search(self: &Rc<Win>) {
+        let entry = &self.ui.search_entry;
+        let find = |older: bool| {
+            let w = Rc::downgrade(self);
+            move |_: &gtk::SearchEntry| {
+                if let Some(w) = w.upgrade() {
+                    w.with(move |w, s| w.find(s, older));
+                }
+            }
+        };
+        entry.connect_search_changed(find(true));
+        entry.connect_activate(find(true));
+        entry.connect_previous_match(find(true));
+        entry.connect_next_match(find(false));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let e = entry.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                e.emit_by_name::<()>("next-match", &[]);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        entry.add_controller(keys);
+        let w = Rc::downgrade(self);
+        self.ui.search.connect_search_mode_enabled_notify(move |bar| {
+            let Some(w) = w.upgrade() else { return };
+            // The bar takes its height from the terminals.
+            w.check_sizes_soon();
+            if bar.is_search_mode() {
+                return;
+            }
+            w.with(|w, s| {
+                for p in s.panes.values() {
+                    p.term.search_set_regex(None, 0);
+                }
+                if let Some(b) = w.focused_block(s) {
+                    w.focus_pane(s, &b);
+                }
+            });
+        });
+    }
+
+    /// Selects the next match of the find bar's text in the focused pane, as
+    /// typed; upper and lower case only count when there is a capital.
+    fn find(self: &Rc<Win>, s: &mut State, older: bool) {
+        const MULTILINE: u32 = 0x400;
+        const CASELESS: u32 = 0x8;
+        const UTF: u32 = 0x80000;
+        let text = self.ui.search_entry.text().to_string();
+        self.ui.search_entry.remove_css_class("error");
+        let Some(p) = self.focused_block(s).and_then(|b| s.panes.get(&b)) else { return };
+        if text.is_empty() || !self.ui.search.is_search_mode() {
+            return p.term.search_set_regex(None, 0);
+        }
+        let caseless = if text.chars().any(char::is_uppercase) { 0 } else { CASELESS };
+        let Ok(re) = vte::Regex::for_search(&glib::Regex::escape_string(&text), MULTILINE | UTF | caseless) else { return };
+        p.term.search_set_regex(Some(&re), 0);
+        p.term.search_set_wrap_around(true);
+        let found = if older { p.term.search_find_previous() } else { p.term.search_find_next() };
+        if !found {
+            p.term.unselect_all();
+            self.ui.search_entry.add_css_class("error");
+        }
     }
 
     pub fn press_chord(self: &Rc<Win>, chord: Chord) -> glib::Propagation {
@@ -512,7 +589,7 @@ impl Win {
     fn tick(self: &Rc<Win>, s: &mut State) {
         self.wake_queued.store(false, std::sync::atomic::Ordering::Release);
         match &s.conn {
-            Conn::Down { next, .. } if Instant::now() >= *next => {
+            Conn::Down { next } if Instant::now() >= *next => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let host = s.host.clone();
                 let wake = self.waker();
@@ -609,12 +686,10 @@ impl Win {
         if matches!(s.conn, Conn::Closed) {
             return;
         }
-        let delay = match &s.conn {
-            Conn::Down { delay, .. } => (*delay * 2).min(Duration::from_secs(10)),
-            _ => Duration::from_millis(500),
-        };
+        let delay = s.retry;
+        s.retry = (delay * 2).min(Duration::from_secs(10));
         let was_up = matches!(s.conn, Conn::Up(..));
-        s.conn = Conn::Down { next: Instant::now() + delay, delay };
+        s.conn = Conn::Down { next: Instant::now() + delay };
         let w = Rc::downgrade(self);
         glib::timeout_add_local_once(delay, move || {
             if let Some(w) = w.upgrade() {
@@ -653,6 +728,7 @@ impl Win {
 
     fn on_connected(self: &Rc<Win>, s: &mut State) {
         let Conn::Up(c, _) = &s.conn else { return };
+        s.retry = FIRST_RETRY;
         let welcome = c.welcome.clone();
         s.client_id = welcome["client_id"].as_str().unwrap_or("").into();
         let inc = welcome["server"]["incarnation"].as_str().unwrap_or("").to_string();
@@ -688,8 +764,10 @@ impl Win {
         let local = s.host == "local";
         self.call(s, "config.get", json!({}), move |w, s, r| {
             if let Ok(cfg) = r {
-                s.keymap = Keymap::from_config(&cfg);
+                // Another host must not decide what the keys here do (paste,
+                // say), nor which commands its bookmarks run.
                 if local && s.host == "local" {
+                    s.keymap = Keymap::from_config(&cfg);
                     s.hosts = cfg["hosts"]
                         .as_array()
                         .into_iter()
@@ -801,6 +879,16 @@ impl Win {
         }
     }
 
+    /// Keeps an event about a subscription whose attach is not answered yet,
+    /// for when it is.
+    fn too_early(&self, s: &mut State, sub: u32, v: &Value) -> bool {
+        let early = !s.subs.contains_key(&sub) && s.panes.values().any(|p| p.attaching);
+        if early {
+            s.orphans.entry(sub).or_default().push(Incoming::Event(v.clone()));
+        }
+        early
+    }
+
     fn on_event(self: &Rc<Win>, s: &mut State, v: Value) {
         if let Some(seq) = v["seq"].as_u64() {
             if seq <= s.seq {
@@ -894,6 +982,9 @@ impl Win {
             }
             "terminal.resized" => {
                 let sub = d["sub"].as_u64().unwrap_or(0) as u32;
+                if self.too_early(s, sub, &v) {
+                    return;
+                }
                 if let Some(p) = s.subs.get(&sub).and_then(|b| s.panes.get_mut(b)) {
                     p.pty = (d["cols"].as_u64().unwrap_or(0), d["rows"].as_u64().unwrap_or(0));
                     p.owner = d["owner"].as_str().map(String::from);
@@ -902,6 +993,9 @@ impl Win {
             }
             "terminal.lost" => {
                 let sub = d["sub"].as_u64().unwrap_or(0) as u32;
+                if self.too_early(s, sub, &v) {
+                    return;
+                }
                 if let Some(b) = s.subs.remove(&sub) {
                     s.log.push(format!("{b}: viewer fell behind; re-attaching"));
                     self.attach(s, &b, false);
@@ -990,7 +1084,8 @@ impl Win {
         s.host = host;
         s.incarnation.clear();
         s.created_first = false;
-        s.conn = Conn::Down { next: Instant::now(), delay: Duration::from_millis(250) };
+        s.retry = FIRST_RETRY;
+        s.conn = Conn::Down { next: Instant::now() };
         self.wake();
         self.refresh_title(s);
     }
@@ -1575,10 +1670,12 @@ impl Win {
                 if let Some(app) = self.ui.window.application().and_downcast::<adw::Application>() {
                     let host = s.host.clone();
                     let rc = s.remote_control;
-                    let hosts = s.hosts.clone();
+                    let (hosts, mut keymap) = (s.hosts.clone(), s.keymap.clone());
+                    keymap.mode = None;
+                    keymap.pending.clear();
                     glib::idle_add_local_once(move || {
                         // The window is not connected yet: it creates the session on bootstrap.
-                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts });
+                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts, keymap });
                     });
                 }
             }
@@ -1672,6 +1769,13 @@ impl Win {
                     p.term.select_all();
                 }
             }
+            "find" => {
+                self.ui.search.set_search_mode(true);
+                if let Some(q) = args["text"].as_str() {
+                    self.ui.search_entry.set_text(q);
+                }
+                self.ui.search_entry.grab_focus();
+            }
             "font-bigger" | "font-smaller" | "font-reset" => {
                 s.font_scale = match name {
                     "font-bigger" => (s.font_scale * 1.1).min(4.0),
@@ -1722,7 +1826,7 @@ impl Win {
             }
             "reconnect" => {
                 if let Conn::Down { .. } = s.conn {
-                    s.conn = Conn::Down { next: Instant::now(), delay: Duration::from_millis(250) };
+                    s.conn = Conn::Down { next: Instant::now() };
                     self.wake();
                 }
             }
@@ -1777,6 +1881,11 @@ impl Win {
                     a.set_value(a.value() + args["by"].as_f64().unwrap_or(0.0));
                 }
             }
+            "test-find" if probe_path().is_some() => {
+                // The signals Enter, Shift+Enter and Escape emit.
+                let (e, signal) = (self.ui.search_entry.clone(), args["signal"].as_str().unwrap_or("activate").to_string());
+                glib::idle_add_local_once(move || e.emit_by_name::<()>(&signal, &[]));
+            }
             "test-session-menu" if probe_path().is_some() => self.ui.session_button.popup(),
             "test-form" if probe_path().is_some() => {
                 if let Some(d) = self.ui.window.visible_dialog() {
@@ -1815,7 +1924,7 @@ impl Win {
                     "cursor": [cr, cc], "text": text, "mapped": p.term.is_mapped(),
                     "focused": p.term.has_focus(), "input_enabled": p.term.is_input_enabled(),
                     "title": p.title.text().to_string(), "status": p.status.text().to_string(), "note": p.note.text().to_string(),
-                    "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(),
+                    "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(), "selection": p.term.text_selected(vte::Format::Text).map(|t| t.to_string()),
                     "font_scale": p.term.font_scale(), "fed": [p.fed.0, p.fed.1],
                 }),
             );
@@ -1841,6 +1950,7 @@ impl Win {
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
+            "find": {"open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.is_ancestor(&self.ui.search_entry))},
             "dialog": self.ui.window.visible_dialog().is_some(), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
@@ -2051,6 +2161,7 @@ fn context_menu() -> gio::Menu {
     edit.append(Some("Copy"), Some("win.copy"));
     edit.append(Some("Paste"), Some("win.paste"));
     edit.append(Some("Select All"), Some("win.select-all"));
+    edit.append(Some("Find…"), Some("win.find"));
     m.append_section(None, &edit);
     let pane = gio::Menu::new();
     pane.append(Some("Split Right"), Some("win.split-right"));
@@ -2163,6 +2274,20 @@ fn build_ui(app: &adw::Application) -> Ui {
     empty.set_child(Some(&new_btn));
     let tabs_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     tabs_box.append(&tab_bar);
+    let search_entry = gtk::SearchEntry::builder().placeholder_text("Find in scrollback").width_chars(32).build();
+    let find = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    find.append(&search_entry);
+    for (icon, tip, up) in [("go-up-symbolic", "Older (Enter)", true), ("go-down-symbolic", "Newer (Shift+Enter)", false)] {
+        let b = gtk::Button::from_icon_name(icon);
+        b.set_tooltip_text(Some(tip));
+        let e = search_entry.clone();
+        // The same signals as the keys.
+        b.connect_clicked(move |_| if up { e.emit_activate() } else { e.emit_by_name("next-match", &[]) });
+        find.append(&b);
+    }
+    let search = gtk::SearchBar::builder().child(&find).show_close_button(true).build();
+    search.connect_entry(&search_entry);
+    tabs_box.append(&search);
     tab_view.set_vexpand(true);
     tabs_box.append(&tab_view);
     let stack = gtk::Stack::new();
@@ -2178,5 +2303,5 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.add_top_bar(&header);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
-    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_list }
+    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_list, search, search_entry }
 }

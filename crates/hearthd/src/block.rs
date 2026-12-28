@@ -271,7 +271,7 @@ impl Block {
                 info["offset"] = json!(offset);
                 conn.send_ordered(event_frame("terminal.attached", &info));
                 for (i, c) in bytes.chunks(CHUNK).enumerate() {
-                    conn.send_ordered(Frame::Data { sub, offset: offset + (i * CHUNK) as u64, bytes: c.to_vec() });
+                    conn.send_catch_up(Frame::Data { sub, offset: offset + (i * CHUNK) as u64, bytes: c.to_vec() });
                 }
             }
             None => {
@@ -279,13 +279,12 @@ impl Block {
                 info["mode"] = json!("snapshot");
                 info["offset"] = json!(at);
                 conn.send_ordered(event_frame("terminal.attached", &info));
-                // Under the frame limit, and well under the connection's queue
-                // budget: frames queued behind a bigger snapshot close the link.
+                // Well under the frame limit, and quick to draw.
                 let bytes = inner.model.snapshot_within(crate::conn::QUEUE_BYTES / 2);
-                conn.send_ordered(Frame::Snapshot { sub, offset: at, bytes });
+                conn.send_catch_up(Frame::Snapshot { sub, offset: at, bytes });
                 if let Some(tail) = Self::ring_from(&inner, at) {
                     if !tail.is_empty() {
-                        conn.send_ordered(Frame::Data { sub, offset: at, bytes: tail });
+                        conn.send_catch_up(Frame::Data { sub, offset: at, bytes: tail });
                     }
                 }
             }

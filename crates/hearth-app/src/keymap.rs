@@ -35,6 +35,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+shift+s", "switch-session"),
     ("ctrl+shift+c", "copy"),
     ("ctrl+shift+v", "paste"),
+    ("ctrl+shift+f", "find"),
     ("ctrl+shift+z", "zoom"),
     ("ctrl+pagedown", "next-tab"),
     ("ctrl+pageup", "prev-tab"),
@@ -47,7 +48,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+0", "font-reset"),
 ];
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Keymap {
     pub bindings: Vec<Binding>,
     /// Mode name -> exclusive.
