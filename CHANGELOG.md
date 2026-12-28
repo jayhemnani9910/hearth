@@ -76,9 +76,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
+- After choosing another host in the session menu, terminals stayed blank until something new was printed.
 - `hearth capture --history` of a very long scrollback cut the connection. It now leaves out the oldest lines and says so.
 - `hearth send` and `hearth keys` said nothing when the program had already ended. They now fail with 1.
-- Output no longer moves the view of someone reading further up in the scrollback.
 - Find went on to an older match with every letter typed after a pause, and searching again for a text that is there only once said it was not found.
 - `hearth keys` ignored Shift and Ctrl on Tab, Space, Delete, the function keys and others.
 - `hearth attach` left things the program had set in the terminal around it: focus reports, scroll region, cursor shape, colors.

@@ -816,12 +816,8 @@ impl Win {
             }
         });
         s.reason = reason.clone();
-        s.pending.clear();
-        s.subs.clear();
-        s.orphans.clear();
-        s.last_sub = 0;
         let unsure: HashSet<String> = s.unacked.values().cloned().collect();
-        s.unacked.clear();
+        s.forget_connection();
         for (id, p) in s.panes.iter_mut() {
             p.sub = None;
             p.old_sub = None;
@@ -1242,6 +1238,10 @@ impl Win {
 
     fn switch_host(self: &Rc<Win>, s: &mut State, host: String) {
         self.clear_view(s);
+        // The other server has terminals with the same ids: nothing meant for
+        // this one may reach them.
+        s.forget_connection();
+        self.outbox.borrow_mut().clear();
         s.session = None;
         s.sessions.clear();
         s.host = host;
@@ -1464,10 +1464,6 @@ impl Win {
         term.set_vexpand(true);
         term.set_scrollback_lines(s.history());
         term.set_allow_hyperlink(true);
-        // Output does not move the view of someone reading further up; typing
-        // goes back to the prompt.
-        term.set_scroll_on_output(false);
-        term.set_scroll_on_keystroke(true);
         if let Ok(re) = vte::Regex::for_match(PLAIN_LINK, 0x400 | 0x80000) {
             let tag = term.match_add_regex(&re, 0);
             term.match_set_cursor_name(tag, "pointer");
@@ -2110,7 +2106,17 @@ impl Win {
                 let (e, signal) = (self.ui.search_entry.clone(), args["signal"].as_str().unwrap_or("activate").to_string());
                 glib::idle_add_local_once(move || e.emit_by_name::<()>(&signal, &[]));
             }
-            "test-session-menu" if probe_path().is_some() => self.ui.session_button.popup(),
+            // Opens the session menu, and activates a row of it.
+            "test-session-menu" if probe_path().is_some() => {
+                self.ui.session_button.popup();
+                if let Some(row) = args["row"].as_str().map(String::from) {
+                    let list = self.ui.session_list.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                        let found = (0..).map_while(|i| list.row_at_index(i)).find(|r| r.widget_name() == row.as_str());
+                        list.emit_by_name::<()>("row-activated", &[&found.expect("no such row")]);
+                    });
+                }
+            }
             "test-form" if probe_path().is_some() => {
                 if let Some(d) = self.ui.window.visible_dialog() {
                     let (values, button) = (args["values"].clone(), args["button"].as_str().unwrap_or("").to_string());
@@ -2188,6 +2194,16 @@ impl Win {
 }
 
 impl State {
+    /// Drops what belongs to one connection: calls without an answer, and
+    /// the numbers of its terminal streams.
+    fn forget_connection(&mut self) {
+        self.pending.clear();
+        self.subs.clear();
+        self.orphans.clear();
+        self.last_sub = 0;
+        self.unacked.clear();
+    }
+
     fn window_view(&self, wid: &str) -> Option<&Value> {
         let v = self.sessions.get(self.session.as_ref()?)?;
         v["windows"].as_array()?.iter().find(|w| w["id"] == wid)

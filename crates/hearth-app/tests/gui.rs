@@ -1586,8 +1586,10 @@ fn gui_reading_further_up_is_not_disturbed_by_output() {
     wait_server_text(&c, &b, "got-one");
     let bytes = |p: &Value| p["panes"][&b]["offset"].as_u64();
     let end = call(&c, "terminal.capture", json!({"block": b}))["offset"].as_u64();
-    let p = e.wait(&c, "output shown", |p| (bytes(p) >= end).then(|| p.clone()));
-    assert_eq!(at(&p), Some(before));
+    e.wait(&c, "output taken", |p| (bytes(p) >= end).then_some(()));
+    // The widget works through what it was given a moment later.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(at(&e.probe(&c)), Some(before));
 }
 
 #[test]
@@ -1608,4 +1610,42 @@ fn gui_plain_addresses_are_links_and_dropped_files_become_paths() {
     }
     e.act(&c, "test-drop", json!({"files": ["/tmp/a b", "/tmp/it's"]}));
     wait_server_text(&c, &b, r"'/tmp/a b' '/tmp/it'\''s'");
+}
+
+#[test]
+fn gui_p08_the_session_menu_switches_between_servers() {
+    let mut far = Env::new(Some("hearth.bind('ctrl+shift+y', 'close-tab')"));
+    far.start_daemon();
+    let there = format!("unix:{}", far.sock().display());
+    let mut e = Env::new(Some(&format!("hearth.host{{ name = 'far', address = '{there}' }}\nhearth.bind('ctrl+shift+y', 'new-tab')")));
+    e.start_daemon();
+    let ((near_c, _rx), (far_c, _far_rx)) = (e.client(), far.client());
+    let terminal = |c: &Client, name: &str| {
+        let ids = call(c, "session.create", json!({"name": name, "command": ["sh", "-c", format!("echo this-is-{name}; exec cat")]}));
+        (ids["session"].as_str().unwrap().to_string(), ids["block"].as_str().unwrap().to_string())
+    };
+    let ((_, near), (far_s, far_b)) = (terminal(&near_c, "near"), terminal(&far_c, "far"));
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&near_c);
+    e.wait(&near_c, "the near terminal", |p| pane_text(p, &near).contains("this-is-near").then_some(()));
+    for (host, c, b, text) in [(there.as_str(), &far_c, &far_b, "far"), ("local", &near_c, &near, "near"), (there.as_str(), &far_c, &far_b, "far")] {
+        let from = if text == "far" { &near_c } else { &far_c };
+        e.act(from, "test-session-menu", json!({"row": format!("host:{host}")}));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while c.call("client.action", json!({"action": "test-type", "args": {"text": ""}})).is_err() {
+            assert!(Instant::now() < deadline, "the app did not come to {host}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let p = e.wait(c, text, |p| (pane_text(p, b).contains(&format!("this-is-{text}")) && p["panes"][b]["input_enabled"] == true).then(|| p.clone()));
+        assert_eq!((p["host"].as_str(), p["panes"].as_object().unwrap().len()), (Some(host), 1), "{p}");
+        // Typing goes there, and only there.
+        e.act(c, "test-type", json!({"text": format!("typed-{text}\r")}));
+        wait_server_text(c, b, &format!("typed-{text}"));
+    }
+    assert!(!server_text(&near_c, &near).contains("typed-far"));
+    // The keys of this computer, on the other server.
+    e.act(&far_c, "test-key", json!({"keys": "ctrl+shift+y"}));
+    e.wait(&far_c, "a second tab", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    let windows = call(&far_c, "session.bootstrap", json!({}))["sessions"].as_array().unwrap().iter().find(|s| s["id"] == far_s.as_str()).unwrap()["windows"].as_array().unwrap().len();
+    assert_eq!(windows, 2);
 }
