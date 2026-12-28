@@ -11,16 +11,36 @@ use crate::server::Server;
 use hearth_core::proto::{self, Frame};
 use serde_json::json;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Peers being identified at one time. More are turned away, so that nobody
+/// can fill the server with threads before it knows who they are.
+const MAX_UNKNOWN: usize = 32;
+const WHOIS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Returns the tailnet login name for a peer address.
-pub fn whois(cmd: &str, peer: &str) -> Result<String, String> {
-    let out = Command::new(cmd)
+pub fn whois(cmd: &str, peer: &str, timeout: Duration) -> Result<String, String> {
+    let mut child = Command::new(cmd)
         .args(["whois", "--json", peer])
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("cannot run {cmd}: {e}"))?;
+    // The answer is far smaller than a pipe holds, so it can be read at the end.
+    let deadline = Instant::now() + timeout;
+    while child.try_wait().map_err(|e| format!("{cmd}: {e}"))?.is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{cmd} whois {peer} did not answer"));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().map_err(|e| format!("{cmd}: {e}"))?;
     if !out.status.success() {
         return Err(format!("{cmd} whois {peer} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -98,7 +118,7 @@ pub fn authorize(server: &Server, peer: SocketAddr, me: SocketAddr) -> Result<St
         }
     }
     let s = server.lua.settings();
-    let login = whois(&s.whois, &peer.to_string())?;
+    let login = whois(&s.whois, &peer.to_string(), WHOIS_TIMEOUT)?;
     if s.allow.iter().any(|a| a == &login) {
         Ok(login)
     } else {
@@ -118,12 +138,27 @@ pub fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<()> {
     let l = TcpListener::bind(addr)?;
     eprintln!("hearthd: listening on tcp:{} (tailnet identity required)", l.local_addr()?);
     std::thread::Builder::new().name(format!("tcp-{addr}")).spawn(move || {
-        for s in l.incoming().flatten() {
-            let server = server.clone();
+        let unknown = Arc::new(AtomicUsize::new(0));
+        for s in l.incoming() {
+            let Ok(s) = s else {
+                // Out of file descriptors, most likely: do not spin.
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            if unknown.load(Ordering::Relaxed) >= MAX_UNKNOWN {
+                continue;
+            }
+            unknown.fetch_add(1, Ordering::Relaxed);
+            let (server, unknown) = (server.clone(), unknown.clone());
             std::thread::spawn(move || {
-                let (Ok(peer), Ok(me)) = (s.peer_addr(), s.local_addr()) else { return };
                 let _ = s.set_nodelay(true);
-                match authorize(&server, peer, me) {
+                let who = match (s.peer_addr(), s.local_addr()) {
+                    (Ok(peer), Ok(me)) => Some((peer, authorize(&server, peer, me))),
+                    _ => None,
+                };
+                unknown.fetch_sub(1, Ordering::Relaxed);
+                let Some((peer, who)) = who else { return };
+                match who {
                     Ok(login) => {
                         let r = s.try_clone().unwrap();
                         server.serve_stream(r, s, format!("tailscale:{login}"), "tcp");
@@ -164,6 +199,19 @@ mod tests {
         assert_eq!(find_uid(TCP, a("127.0.0.1:1"), server), None);
         // A v6 listener sees v4-mapped peers.
         assert_eq!(find_uid(TCP6, a("[::ffff:127.0.0.1]:54323"), a("[::ffff:127.0.0.1]:7701")), Some(1002));
+    }
+
+    #[test]
+    fn a_whois_that_hangs_is_given_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = std::env::temp_dir().join(format!("hearth-whois-{}", std::process::id()));
+        std::fs::write(&f, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let t = Instant::now();
+        let r = whois(f.to_str().unwrap(), "100.64.0.1:1", Duration::from_millis(200));
+        let _ = std::fs::remove_file(&f);
+        assert!(r.unwrap_err().contains("did not answer"));
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

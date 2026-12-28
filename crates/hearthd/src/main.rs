@@ -170,7 +170,12 @@ fn main() {
             .spawn(move || {
                 use std::os::fd::AsRawFd;
                 let me = unsafe { libc::getuid() };
-                for stream in listener.incoming().flatten() {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else {
+                        // Out of file descriptors, most likely: do not spin.
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    };
                     if peer_uid(stream.as_raw_fd()) != Some(me) {
                         // Another account must not reach our terminals.
                         continue;

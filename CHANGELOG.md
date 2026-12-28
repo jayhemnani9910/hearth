@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The app keeps as many lines of scrollback as `history` in config.lua says, not always 10,000.
 - A terminal that ended before the app opened shows how it ended.
 - Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
+- The tailnet listener gives up on a `tailscale whois` that hangs, and limits how many unknown peers it looks up at once.
 
 ## [0.1.3] - 2026-12-09
 
