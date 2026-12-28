@@ -59,7 +59,8 @@ server
   proxy                                bridge stdio to the local server (for ssh)
   version
 
-Targets default to $HEARTH_BLOCK / $HEARTH_SESSION when run inside Hearth.
+Targets default to $HEARTH_BLOCK / $HEARTH_SESSION when run inside Hearth, not with
+--host.
 Exit codes: 0 ok, 1 failed, 2 usage, 3 not found, 4 ambiguous, 5 timeout,
 6 rejected, 7 no server or connection lost.";
 
@@ -101,6 +102,19 @@ fn target(host: &Option<String>) -> Target {
     match host.as_deref().or(std::env::var("HEARTH_HOST").ok().as_deref()) {
         Some(h) => Target::parse(h).unwrap_or_else(|e| die(2, e)),
         None => Target::Unix(hearth_core::paths::socket_path()),
+    }
+}
+
+/// Terminal ids mean nothing on another server: b1 exists on each of them. The
+/// terminal this is typed in is a default only on its own.
+fn forget_own_terminal_elsewhere(host: &Option<String>) {
+    let own = std::env::var_os("HEARTH_SERVER").map(std::path::PathBuf::from);
+    if own.is_some_and(|own| !matches!(target(host), Target::Unix(p) if p == own)) {
+        // Safe: no other thread runs yet.
+        unsafe {
+            std::env::remove_var("HEARTH_BLOCK");
+            std::env::remove_var("HEARTH_SESSION");
+        }
     }
 }
 
@@ -326,6 +340,10 @@ fn main() {
         outln!("{HELP}");
         return;
     }
+    // `agent` is about the terminal it runs in, not about a server.
+    if cmd != "agent" {
+        forget_own_terminal_elsewhere(&args.host);
+    }
     match cmd.as_str() {
         "help" | "-h" | "--help" => outln!("{HELP}"),
         "version" | "--version" => outln!("hearth {}", env!("CARGO_PKG_VERSION")),
@@ -337,7 +355,8 @@ fn main() {
             exit(script::run(c, rx, &pos));
         }
         "attach" => {
-            let block = block_target(&mut f);
+            let given = f.opt(&["-t", "--target"]);
+            let block = given.clone().unwrap_or_else(|| block_target(&mut f));
             let key = f.opt(&["--detach"]).unwrap_or("ctrl-]".into());
             f.at_most(0);
             let detach = attach::ctrl_key(&key);
@@ -345,6 +364,12 @@ fn main() {
                 die(2, format!("--detach {key}: give a key like ctrl-a, or none"));
             }
             let (c, rx) = connect(&args.host, "cli");
+            // Its output would come back as its own output, for ever. A window
+            // started from that terminal has its id too, but another shell.
+            if std::env::var("HEARTH_BLOCK").is_ok_and(|own| own == block)
+                && (given.is_none() || call(&c, "block.info", json!({"block": block}))["pid"] == unsafe { libc::getsid(0) }) {
+                    die(2, format!("{block} is this terminal: pass another one with -t"));
+                }
             exit(attach::attach(&c, rx, &block, detach));
         }
         "events" => {

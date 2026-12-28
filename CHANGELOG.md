@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - New terminals get the display, D-Bus and ssh agent of the current login, not those from when the server started.
 - A tailnet connection whose other end vanished (sleep, another network) is noticed after about 30 seconds.
 - An unreachable host was tried again about twice a second for as long as the window was open.
+- Keys typed while a pane that fell behind was catching up were lost, Ctrl-C included.
 - A pane could stay frozen when it fell behind just as it was attached.
 - A busy connection's byte count crept up until the server cut the link for no reason.
 - A viewer that was cut off for being too slow was not always told, and kept showing a frozen screen.
@@ -39,6 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a restart, a terminal whose shell does not report its directory opened in an old one.
 - A session was lost on restart when one of its directories could no longer be entered. It now opens in the home directory.
 - A layout is no longer overwritten when no shell can start, and a save that failed is tried again.
+- `hearth --host X kill`, typed in a Hearth terminal, ended the terminal with the same id on X. `-t` is now needed for another server.
+- `hearth attach` without `-t` showed the terminal in itself, in an endless loop.
+- A command for a server in `HEARTH_RUNTIME_DIR` could start the installed service.
 - `hearth kill b5` ended the terminal it was typed in. Arguments and options a command does not know are now refused.
 - `hearth run -- make` ran in the home directory, not where it was typed. A directory given with `-c` that does not exist is an error.
 - The `hearth` command panicked when its reader left (`hearth api list | head`) or the disk was full.

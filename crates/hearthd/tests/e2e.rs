@@ -1063,6 +1063,57 @@ fn p15_cli_inside_a_terminal_targets_its_own_block() {
     assert!(!t_other.contains("from-agent"));
 }
 
+/// Terminal ids are b1, b2... on every server, so the terminal typed in is no
+/// default for another one.
+#[test]
+fn cli_never_uses_its_own_terminals_id_on_another_server() {
+    let (here, there) = (Daemon::new(None), Daemon::new(None));
+    let ((c, _r1), (o, _r2)) = (here.client(), there.client());
+    let mine = new_session(&c, json!(["sleep", "60"]));
+    assert_eq!(new_session(&o, json!(["sleep", "60"])), mine);
+    let host = format!("unix:{}", there.sock.display());
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(bin("hearth"));
+        cmd.args(args).envs(Daemon::env_for(&here.dir)).env("HEARTH_SERVER", &here.sock).env("HEARTH_BLOCK", &mine).env("HEARTH_SESSION", "s1");
+        cmd.output().unwrap().status.code()
+    };
+    assert_eq!(run(&["--host", &host, "kill"]), Some(2));
+    assert_eq!(run(&["--host", &host, "send", "x"]), Some(2));
+    assert_eq!(run(&["--host", &host, "tab"]), Some(2));
+    assert!(call(&o, "block.info", json!({"block": mine}))["exit"].is_null(), "the other server's terminal still runs");
+    // Its own server, by whichever name, is still the default.
+    assert_eq!(run(&["--host", "local", "info"]), Some(0));
+    assert_eq!(run(&["info"]), Some(0));
+}
+
+#[test]
+fn cli_attach_does_not_show_a_terminal_in_itself() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let hearth = bin("hearth");
+    for target in ["", "-t $HEARTH_BLOCK"] {
+        let b = new_session(&c, sh(&format!("{} attach {target}; echo ended-$?; sleep 60", hearth.display())));
+        wait_text(&c, &b, "ended-2");
+    }
+}
+
+/// Only the user's own server is the systemd service.
+#[test]
+fn cli_does_not_start_the_service_for_another_server() {
+    let dir = Daemon::dir();
+    let log = dir.join("called");
+    write_script(&dir.join("systemctl"), &format!("echo \"$@\" >> {}; exit 1", log.display()));
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let mut cmd = Command::new(bin("hearth"));
+    cmd.args(["new", "--", "sleep", "5"]).envs(Daemon::env_for(&dir)).env_remove("HEARTH_SOCKET").env_remove("HEARTH_SERVER");
+    let out = cmd.env("PATH", path).env("HEARTHD", bin("hearthd")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (c, _rx) = Client::connect(&Target::Unix(dir.join("server.sock")), "cli", "t").unwrap();
+    call(&c, "server.stop", json!({"force": true}));
+    assert!(!log.exists(), "systemctl was called: {}", std::fs::read_to_string(&log).unwrap_or_default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- P16: program status lifecycle ------------------------------------------------
 
 #[test]
@@ -1100,11 +1151,15 @@ fn p16_osc7501_records_and_prompt_lifetime() {
 
 // ---- P08/P09: hosts and tailnet identity ---------------------------------------------
 
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn fake_whois(dir: &Path, login: &str) -> PathBuf {
     let p = dir.join("whois.sh");
-    std::fs::write(&p, format!("#!/bin/sh\n[ \"$1\" = whois ] || exit 1\necho '{{\"UserProfile\":{{\"LoginName\":\"{login}\"}}}}'\n")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&p, &format!("[ \"$1\" = whois ] || exit 1\necho '{{\"UserProfile\":{{\"LoginName\":\"{login}\"}}}}'"));
     p
 }
 

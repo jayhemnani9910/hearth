@@ -443,7 +443,9 @@ pub fn ensure_local_server() -> Result<bool, ConnectError> {
     if UnixStream::connect(&sock).is_ok() {
         return Ok(false);
     }
+    // The service is the user's own server, not one for a test or another place.
     let unit_started = std::env::var_os("HEARTH_SOCKET").is_none()
+        && paths::is_default_server()
         && Command::new("systemctl")
             .args(["--user", "start", "hearth.service"])
             .stdin(Stdio::null())
