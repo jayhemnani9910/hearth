@@ -1151,6 +1151,36 @@ fn p08_two_servers_route_to_the_right_host_via_proxy_transport() {
     assert_eq!(lb[0]["name"], "on-b");
 }
 
+#[test]
+fn p09_tcp_listeners_follow_the_config_and_wait_for_their_address() {
+    let dir = Daemon::dir();
+    let who = fake_whois(&dir, "alice@example.com");
+    let (first, second) = (free_port(), free_port());
+    // Taken when the server starts, as a tailnet address that is not up yet.
+    let taken = std::net::TcpListener::bind(("127.0.0.1", first)).unwrap();
+    let cfg = |port: u16| format!("hearth.set{{ listen = {{ 'tcp:127.0.0.1:{port}' }}, allow = {{ 'alice@example.com' }}, whois = '{}' }}", who.display());
+    let d = Daemon::start(dir, Some(&cfg(first)), &["--no-persist"]);
+    let (c, _rx) = d.client();
+    let open = |port: u16| call(&c, "server.status", json!({}))["listen"] == json!([format!("tcp:127.0.0.1:{port}")]);
+    let wait = |port: u16| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !open(port) {
+            assert!(Instant::now() < deadline, "not listening on {port}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Client::connect(&Target::Tcp(format!("127.0.0.1:{port}")), "app", "t").unwrap()
+    };
+    assert!(!open(first));
+    drop(taken);
+    let kept = wait(first);
+    // Another address in the config: the old one closes, its clients stay.
+    std::fs::write(d.dir.join("cfg/config.lua"), cfg(second)).unwrap();
+    assert_eq!(call(&c, "config.reload", json!({}))["ok"], true);
+    wait(second);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", first)).is_err(), "the old address is still open");
+    call(&kept.0, "server.status", json!({}));
+}
+
 // ---- Persistence / recovery ------------------------------------------------------
 
 #[test]
