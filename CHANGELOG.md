@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The app keeps as many lines of scrollback as `history` in config.lua says, not always 10,000.
 - A terminal that ended before the app opened shows how it ended.
 - Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
+- Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
+- Refused tailnet peers could each hold a server thread for as long as they liked.
 - The tailnet listener gives up on a `tailscale whois` that hangs, and limits how many unknown peers it looks up at once.
 - Programs that ask for the background color (vim, bat, delta) were always told it is dark. They now hear the app's own colors, light or dark.
 - `--help` works after a command too, and a program that cannot be started is named in the error.

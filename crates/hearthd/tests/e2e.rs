@@ -1237,6 +1237,36 @@ fn new_terminals_get_the_desktop_of_the_client_not_of_the_server() {
     wait_text(&c, b, "agent-/run/now");
 }
 
+/// Someone on the tailnet who is not allowed in keeps many connections open.
+#[test]
+fn p09_refused_peers_do_not_pile_up() {
+    let dir = Daemon::dir();
+    let who = fake_whois(&dir, "eve@example.com");
+    let port = free_port();
+    let cfg = format!("hearth.set{{ listen = {{ 'tcp:127.0.0.1:{port}' }}, allow = {{ 'alice@example.com' }}, whois = '{}' }}", who.display());
+    let d = Daemon::start(dir, Some(&cfg), &["--no-persist"]);
+    let threads = || std::fs::read_dir(format!("/proc/{}/task", d.child.as_ref().unwrap().id())).unwrap().count();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < deadline, "tcp listener did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut held = vec![];
+    let mut most = 0;
+    for _ in 0..150 {
+        held.push(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        std::thread::sleep(Duration::from_millis(8));
+        most = most.max(threads());
+    }
+    assert!(most < 90, "{most} threads");
+    // Nor do they stay for as long as they like.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while threads() > 20 {
+        assert!(Instant::now() < deadline, "{} threads", threads());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn p09_tcp_listeners_follow_the_config_and_wait_for_their_address() {
     let dir = Daemon::dir();

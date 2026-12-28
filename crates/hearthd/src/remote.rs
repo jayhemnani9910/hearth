@@ -12,6 +12,7 @@ use crate::sync::Lock;
 use hearth_core::proto::{self, Frame};
 use serde_json::json;
 use std::collections::HashMap;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
@@ -22,6 +23,9 @@ use std::time::{Duration, Instant};
 /// Peers being identified at one time. More are turned away, so that nobody
 /// can fill the server with threads before it knows who they are.
 const MAX_UNKNOWN: usize = 32;
+/// Refused peers being told why at one time. More are cut off without a word.
+const MAX_REJECTED: usize = 32;
+const REJECT_TIME: Duration = Duration::from_secs(2);
 const WHOIS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Returns the tailnet login name for a peer address.
@@ -130,11 +134,19 @@ pub fn authorize(server: &Server, peer: SocketAddr, me: SocketAddr) -> Result<St
 }
 
 fn reject(mut stream: TcpStream, reason: String) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    // Let the client read a structured rejection after its hello.
-    let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
-    let _ = proto::read_frame(&mut r);
+    let end = Instant::now() + REJECT_TIME;
+    let _ = stream.set_write_timeout(Some(REJECT_TIME));
     let _ = proto::write_frame(&mut stream, &Frame::Json(json!({"type": "reject", "code": "identity", "reason": reason})));
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    // Closing with the peer's hello unread would reset the connection, and the
+    // peer would not see why. The time is for all of it, not for each read.
+    let mut buf = [0; 4096];
+    while let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+        let _ = stream.set_read_timeout(Some(left));
+        if !matches!(stream.read(&mut buf), Ok(n) if n > 0) {
+            break;
+        }
+    }
 }
 
 /// How long to wait before trying an address again: at login the tailnet may
@@ -200,6 +212,7 @@ fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<
     eprintln!("hearthd: listening on tcp:{} (tailnet identity required)", l.local_addr()?);
     std::thread::Builder::new().name(format!("tcp-{addr}")).spawn(move || {
         let unknown = Arc::new(AtomicUsize::new(0));
+        let rejected = Arc::new(AtomicUsize::new(0));
         for s in l.incoming() {
             if closed.load(Ordering::Relaxed) {
                 break;
@@ -213,7 +226,7 @@ fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<
                 continue;
             }
             unknown.fetch_add(1, Ordering::Relaxed);
-            let (server, unknown) = (server.clone(), unknown.clone());
+            let (server, unknown, rejected) = (server.clone(), unknown.clone(), rejected.clone());
             std::thread::spawn(move || {
                 hearth_core::conn::tune(&s);
                 let who = match (s.peer_addr(), s.local_addr()) {
@@ -229,7 +242,10 @@ fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<
                     }
                     Err(reason) => {
                         eprintln!("hearthd: rejected {peer}: {reason}");
-                        reject(s, reason);
+                        if rejected.fetch_add(1, Ordering::Relaxed) < MAX_REJECTED {
+                            reject(s, reason);
+                        }
+                        rejected.fetch_sub(1, Ordering::Relaxed);
                     }
                 }
             });
