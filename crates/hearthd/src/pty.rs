@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -64,7 +64,16 @@ pub fn foreground_pgrp(fd: i32) -> Option<i32> {
     (p > 0).then_some(p)
 }
 
-pub fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
+fn pipe() -> io::Result<(File, File)> {
+    let mut fds = [-1; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
+}
+
+/// Starts the program of `spec`. `prepare` gets its pid before it runs.
+pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<Spawned> {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
     let ws = libc::winsize { ws_row: spec.rows, ws_col: spec.cols, ws_xpixel: 0, ws_ypixel: 0 };
@@ -133,9 +142,12 @@ pub fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
     for (k, v) in &spec.env {
         cmd.env(OsString::from(k), OsString::from(v));
     }
+    let (mut pid_in, pid_out) = pipe()?;
+    let (go_in, mut go_out) = pipe()?;
+    let (pid_fd, go_fd) = (pid_out.as_raw_fd(), go_in.as_raw_fd());
     unsafe {
         // Only async-signal-safe calls between fork and exec.
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -148,10 +160,28 @@ pub fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
             }
             let empty: libc::sigset_t = std::mem::zeroed();
             libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+            // Wait for `prepare`, but not for ever.
+            let pid = libc::getpid().to_ne_bytes();
+            if libc::write(pid_fd, pid.as_ptr().cast(), pid.len()) == pid.len() as isize {
+                let mut go = libc::pollfd { fd: go_fd, events: libc::POLLIN, revents: 0 };
+                libc::poll(&mut go, 1, 3000);
+            }
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    // `cmd.spawn` returns when the program runs, so someone else has to let it.
+    let child = std::thread::scope(|s| {
+        s.spawn(move || {
+            let mut pid = [0; 4];
+            if pid_in.read_exact(&mut pid).is_ok() {
+                prepare(i32::from_ne_bytes(pid));
+                let _ = go_out.write_all(b".");
+            }
+        });
+        let child = cmd.spawn();
+        drop(pid_out);
+        child
+    })?;
     drop(slave);
     let pid = child.id() as i32;
     // We reap with waitpid ourselves; forget the std handle.

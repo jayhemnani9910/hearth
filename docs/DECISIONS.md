@@ -171,6 +171,19 @@ attached client can never send a second answer.
 - The probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is
   set.
 
+## D14. One systemd scope per terminal
+
+- systemd ends a whole service when one of its processes runs out of memory
+  (`OOMPolicy=stop`, the default), and `systemd-oomd` ends whole cgroups. With
+  all shells in the server's, one build could end every terminal.
+- The server asks the user manager for a scope (`busctl`, no D-Bus library)
+  while the new process waits, so nothing it starts is left behind. Without a
+  user manager, or when it does not answer in a second, nothing changes.
+- In a service, the scopes are bound to it: stopping `hearth.service` ends the
+  programs as before, after the server has saved the layout.
+- The server stops a scope itself when its last program has ended. The manager
+  would, but not when the user's inotify watches have run out.
+
 ## Dependencies (pinned in Cargo.lock)
 
 | Crate | Why | License |
