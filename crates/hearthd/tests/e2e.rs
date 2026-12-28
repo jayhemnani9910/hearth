@@ -436,6 +436,21 @@ fn attaching_to_a_huge_colored_history_keeps_the_connection() {
 }
 
 #[test]
+fn a_failed_connection_says_why() {
+    let ssh = |script: &str| match Client::connect(&Target::Command(vec!["sh".into(), "-c".into(), script.into()]), "app", "t") {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("connected"),
+    };
+    assert_eq!(ssh("echo Warning >&2; echo 'me@box: Permission denied (publickey).' >&2; exit 255"), "host unreachable: me@box: Permission denied (publickey).");
+    assert_eq!(ssh("exit 1"), "connection rejected: server closed the connection during handshake");
+    // Something that accepts and never answers is given up on.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let t0 = Instant::now();
+    assert!(Client::connect(&Target::Tcp(l.local_addr().unwrap().to_string()), "app", "t").is_err());
+    assert!(t0.elapsed() < Duration::from_secs(25));
+}
+
+#[test]
 fn attaching_several_big_terminals_at_once_keeps_the_connection() {
     let d = Daemon::new(Some("hearth.set{ history = 2000 }"));
     let (c, _rx) = d.client();

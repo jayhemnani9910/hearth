@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
+- A remote server's config.lua no longer replaces the key bindings of this computer: it could bind a plain key to paste.
+- A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.
+- An unreachable host was tried again about twice a second for as long as the window was open.
 - A pane could stay frozen when it fell behind just as it was attached.
 - A busy connection's byte count crept up until the server cut the link for no reason.
 - A viewer that was cut off for being too slow was not always told, and kept showing a frozen screen.

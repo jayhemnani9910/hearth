@@ -4,7 +4,7 @@ use crate::paths;
 use crate::proto::{self, Frame};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -120,21 +120,59 @@ pub struct Client {
     next_id: AtomicU64,
     pub welcome: Value,
     pub target: Target,
-    child: Mutex<Option<Child>>,
-    shutdown: Box<dyn Fn() + Send + Sync>,
+    /// Ends with the client.
+    _helper: Option<Helper>,
+    shutdown: Shutdown,
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
         (self.shutdown)();
-        if let Some(mut c) = self.child.lock().unwrap().take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
     }
 }
 
-fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>, Option<Child>, Box<dyn Fn() + Send + Sync>), ConnectError> {
+type Shutdown = Arc<dyn Fn() + Send + Sync>;
+
+/// How long a server reached over a socket may take to say hello. It may ask
+/// `tailscale whois` first, which has 10 s.
+const HANDSHAKE: Duration = Duration::from_secs(20);
+
+/// The program (ssh) that carries a connection.
+struct Helper {
+    child: Child,
+    /// The last line it wrote to stderr, once it closed that.
+    said: Mutex<Receiver<String>>,
+}
+
+impl Helper {
+    /// Passes the program's messages on to our stderr and remembers the last,
+    /// which says why a connection failed.
+    fn new(mut child: Child) -> Helper {
+        let (tx, said) = mpsc::channel();
+        let err = child.stderr.take();
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            for l in err.into_iter().flat_map(|e| BufReader::new(e).split(b'\n').map_while(Result::ok)) {
+                let l = String::from_utf8_lossy(&l).trim().to_string();
+                let _ = writeln!(std::io::stderr(), "{l}");
+                if !l.is_empty() {
+                    last = l.chars().filter(|c| !c.is_control()).take(300).collect();
+                }
+            }
+            let _ = tx.send(last);
+        });
+        Helper { child, said: Mutex::new(said) }
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>, Option<Helper>, Shutdown), ConnectError> {
     match target {
         Target::Unix(path) => {
             if let Err(e) = paths::check_socket_owner(path) {
@@ -152,7 +190,7 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
             })?;
             let r = s.try_clone().map_err(|e| ConnectError::Io(e.to_string()))?;
             let sd = s.try_clone().map_err(|e| ConnectError::Io(e.to_string()))?;
-            Ok((Box::new(r), Box::new(s), None, Box::new(move || {
+            Ok((Box::new(r), Box::new(s), None, Arc::new(move || {
                 let _ = sd.shutdown(std::net::Shutdown::Both);
             })))
         }
@@ -169,7 +207,7 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
                         let _ = s.set_nodelay(true);
                         let r = s.try_clone().map_err(|e| ConnectError::Io(e.to_string()))?;
                         let sd = s.try_clone().map_err(|e| ConnectError::Io(e.to_string()))?;
-                        return Ok((Box::new(r), Box::new(s), None, Box::new(move || {
+                        return Ok((Box::new(r), Box::new(s), None, Arc::new(move || {
                             let _ = sd.shutdown(std::net::Shutdown::Both);
                         })));
                     }
@@ -183,6 +221,8 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
             "-T".into(),
             "-o".into(),
             "ServerAliveInterval=15".into(),
+            "-o".into(),
+            "ConnectTimeout=10".into(),
             "--".into(),
             dest.clone(),
             "hearth".into(),
@@ -194,12 +234,12 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
                 .args(args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| ConnectError::Unreachable(format!("{prog}: {e}")))?;
             let r = child.stdout.take().unwrap();
             let w = child.stdin.take().unwrap();
-            Ok((Box::new(r), Box::new(w), Some(child), Box::new(|| {})))
+            Ok((Box::new(r), Box::new(w), Some(Helper::new(child)), Arc::new(|| {})))
         }
     }
 }
@@ -208,7 +248,7 @@ impl Client {
     /// Connects and negotiates. Returns the client and its incoming stream
     /// of events and terminal data.
     pub fn connect(target: &Target, kind: &str, name: &str) -> Result<(Client, Receiver<Incoming>), ConnectError> {
-        let (r, w, child, shutdown) = open(target)?;
+        let (r, w, helper, shutdown) = open(target)?;
         let mut reader = BufReader::with_capacity(1 << 16, r);
         let writer: Box<dyn Write + Send> = Box::new(BufWriter::new(w));
         let writer = Arc::new(Mutex::new(writer));
@@ -219,11 +259,27 @@ impl Client {
             "max_version": proto::PROTOCOL_VERSION,
             "client": {"kind": kind, "name": name, "version": env!("CARGO_PKG_VERSION")},
         });
-        proto::write_frame(&mut *writer.lock().unwrap(), &Frame::Json(hello)).map_err(|e| ConnectError::Io(e.to_string()))?;
-        let welcome = match proto::read_frame(&mut reader) {
+        // A failed write means the other end is gone; reading says why.
+        let _ = proto::write_frame(&mut *writer.lock().unwrap(), &Frame::Json(hello));
+        let (answered, waiting) = mpsc::channel::<()>();
+        let give_up = shutdown.clone();
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(HANDSHAKE) == Err(mpsc::RecvTimeoutError::Timeout) {
+                give_up();
+            }
+        });
+        let first = proto::read_frame(&mut reader);
+        drop(answered);
+        let welcome = match first {
             Ok(Some(Frame::Json(v))) => v,
             Ok(Some(_)) => return Err(ConnectError::Incompatible("unexpected first frame".into())),
-            Ok(None) => return Err(ConnectError::Rejected("server closed the connection during handshake".into())),
+            Ok(None) => {
+                let why = helper.as_ref().and_then(|h| h.said.lock().unwrap().recv_timeout(Duration::from_secs(1)).ok()).filter(|l| !l.is_empty());
+                return Err(match why {
+                    Some(l) => ConnectError::Unreachable(l),
+                    None => ConnectError::Rejected("server closed the connection during handshake".into()),
+                });
+            }
             Err(e) => return Err(ConnectError::Incompatible(e.to_string())),
         };
         match welcome["type"].as_str() {
@@ -298,7 +354,7 @@ impl Client {
                 next_id: AtomicU64::new(1),
                 welcome,
                 target: target.clone(),
-                child: Mutex::new(child),
+                _helper: helper,
                 shutdown,
             },
             rx,

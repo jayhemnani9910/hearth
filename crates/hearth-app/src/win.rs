@@ -24,6 +24,8 @@ type Connected = Result<(Client, Receiver<Incoming>), ConnectError>;
 
 /// Bytes fed to terminals per tick before yielding to the UI.
 const FEED_BUDGET: usize = 4 << 20;
+/// The wait after a failure to connect; it doubles up to 10 s.
+const FIRST_RETRY: Duration = Duration::from_millis(500);
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
@@ -73,7 +75,7 @@ pub struct Win {
 enum Conn {
     Up(Rc<Client>, Receiver<Incoming>),
     Connecting(Receiver<Connected>),
-    Down { next: Instant, delay: Duration },
+    Down { next: Instant },
     Closed,
 }
 
@@ -135,6 +137,8 @@ pub struct State {
     panes: HashMap<String, Pane>,
     subs: HashMap<u32, String>,
     orphans: HashMap<u32, Vec<Incoming>>,
+    /// How long to wait after the next failure to connect.
+    retry: Duration,
     pages: HashMap<String, Page>,
     pending: Vec<(Receiver<Result<Value, ApiError>>, Callback)>,
     input_seq: u64,
@@ -159,6 +163,8 @@ pub struct Options {
     pub new_session: bool,
     /// Host bookmarks already known (a new window opened from a remote one).
     pub hosts: Vec<(String, String)>,
+    /// This computer's config, when known (same).
+    pub keymap: Keymap,
 }
 
 fn probe_path() -> Option<String> {
@@ -195,7 +201,7 @@ impl Win {
             outbox: RefCell::default(),
             st: RefCell::new(State {
                 host: opts.host,
-                conn: Conn::Down { next: Instant::now(), delay: Duration::from_millis(250) },
+                conn: Conn::Down { next: Instant::now() },
                 reason: String::new(),
                 client_id: String::new(),
                 incarnation: String::new(),
@@ -207,7 +213,8 @@ impl Win {
                 seq: 0,
                 config: Value::Null,
                 hosts: opts.hosts,
-                keymap: Keymap::from_config(&Value::Null),
+                keymap: opts.keymap,
+                retry: FIRST_RETRY,
                 panes: HashMap::new(),
                 subs: HashMap::new(),
                 orphans: HashMap::new(),
@@ -582,7 +589,7 @@ impl Win {
     fn tick(self: &Rc<Win>, s: &mut State) {
         self.wake_queued.store(false, std::sync::atomic::Ordering::Release);
         match &s.conn {
-            Conn::Down { next, .. } if Instant::now() >= *next => {
+            Conn::Down { next } if Instant::now() >= *next => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let host = s.host.clone();
                 let wake = self.waker();
@@ -679,12 +686,10 @@ impl Win {
         if matches!(s.conn, Conn::Closed) {
             return;
         }
-        let delay = match &s.conn {
-            Conn::Down { delay, .. } => (*delay * 2).min(Duration::from_secs(10)),
-            _ => Duration::from_millis(500),
-        };
+        let delay = s.retry;
+        s.retry = (delay * 2).min(Duration::from_secs(10));
         let was_up = matches!(s.conn, Conn::Up(..));
-        s.conn = Conn::Down { next: Instant::now() + delay, delay };
+        s.conn = Conn::Down { next: Instant::now() + delay };
         let w = Rc::downgrade(self);
         glib::timeout_add_local_once(delay, move || {
             if let Some(w) = w.upgrade() {
@@ -723,6 +728,7 @@ impl Win {
 
     fn on_connected(self: &Rc<Win>, s: &mut State) {
         let Conn::Up(c, _) = &s.conn else { return };
+        s.retry = FIRST_RETRY;
         let welcome = c.welcome.clone();
         s.client_id = welcome["client_id"].as_str().unwrap_or("").into();
         let inc = welcome["server"]["incarnation"].as_str().unwrap_or("").to_string();
@@ -758,8 +764,10 @@ impl Win {
         let local = s.host == "local";
         self.call(s, "config.get", json!({}), move |w, s, r| {
             if let Ok(cfg) = r {
-                s.keymap = Keymap::from_config(&cfg);
+                // Another host must not decide what the keys here do (paste,
+                // say), nor which commands its bookmarks run.
                 if local && s.host == "local" {
+                    s.keymap = Keymap::from_config(&cfg);
                     s.hosts = cfg["hosts"]
                         .as_array()
                         .into_iter()
@@ -1076,7 +1084,8 @@ impl Win {
         s.host = host;
         s.incarnation.clear();
         s.created_first = false;
-        s.conn = Conn::Down { next: Instant::now(), delay: Duration::from_millis(250) };
+        s.retry = FIRST_RETRY;
+        s.conn = Conn::Down { next: Instant::now() };
         self.wake();
         self.refresh_title(s);
     }
@@ -1661,10 +1670,12 @@ impl Win {
                 if let Some(app) = self.ui.window.application().and_downcast::<adw::Application>() {
                     let host = s.host.clone();
                     let rc = s.remote_control;
-                    let hosts = s.hosts.clone();
+                    let (hosts, mut keymap) = (s.hosts.clone(), s.keymap.clone());
+                    keymap.mode = None;
+                    keymap.pending.clear();
                     glib::idle_add_local_once(move || {
                         // The window is not connected yet: it creates the session on bootstrap.
-                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts });
+                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts, keymap });
                     });
                 }
             }
@@ -1815,7 +1826,7 @@ impl Win {
             }
             "reconnect" => {
                 if let Conn::Down { .. } = s.conn {
-                    s.conn = Conn::Down { next: Instant::now(), delay: Duration::from_millis(250) };
+                    s.conn = Conn::Down { next: Instant::now() };
                     self.wake();
                 }
             }

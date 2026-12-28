@@ -819,6 +819,42 @@ fn gui_p08_host_list_comes_only_from_this_computers_server() {
 }
 
 #[test]
+fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
+    let mut e = Env::new(Some("hearth.bind('ctrl+shift+y', 'new-tab')\n"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({}));
+    let host = format!("cmd:{} proxy", bin("hearth").display());
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    e.wait(&c, "config loaded", |p| (p["config_loaded"] == true && p["tabs"].as_array()?.len() == 1).then_some(()));
+    // Had the first key made a tab, there would be three.
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+y"}));
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+t"}));
+    e.wait(&c, "tab from the default key", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    e.wait(&c, "still two tabs", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+}
+
+#[test]
+fn gui_p10_an_unreachable_host_is_tried_less_and_less_often() {
+    let mut e = Env::new(None);
+    let tries = e.dir.join("tries");
+    let script = e.dir.join("ssh.sh");
+    std::fs::write(&script, format!("echo try >> {}\necho 'box: No route to host' >&2\nexit 255\n", tries.display())).unwrap();
+    e.start_app(&["--host", &format!("cmd:sh {}", script.display())]);
+    let count = || std::fs::read_to_string(&tries).map_or(0, |t| t.lines().count());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count() == 0 {
+        assert!(Instant::now() < deadline, "never tried");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // After 0.5, 1.5 and 3.5 s; not every half second.
+    std::thread::sleep(Duration::from_secs(5));
+    assert!((3..=5).contains(&count()), "{} tries in 5 s", count());
+}
+
+#[test]
 fn gui_p14_bindings_sequences_modes_palette_and_config_actions() {
     let mut e = Env::new(Some(CONFIG));
     e.start_daemon();
