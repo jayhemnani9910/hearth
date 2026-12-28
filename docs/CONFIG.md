@@ -32,8 +32,9 @@ hearth.set{
 | `allow` | `{}` | tailnet logins that may connect. Empty: nobody |
 | `whois` | `"tailscale"` | program that names a tailnet peer (`PROGRAM whois --json ADDR`) |
 
-`listen` and `allow` take effect on reload; so do font and colors. `history`
-is for terminals started after it.
+`listen` and `allow` take effect on reload; so do font and colors, except in
+a window opened with `--host`, which reads them once. `history` is for
+terminals started after it.
 
 ## Keys
 
@@ -122,7 +123,8 @@ hearth.bind("ctrl+shift+m", "dev")
   that allow remote control.
 - `hearth.log(TEXT)` writes to the server's log
   (`journalctl --user -u hearth`).
-- None of the calls work while the file loads, only inside `run`.
+- Except for `hearth.log`, the calls only work inside `run`, not while the
+  file loads.
 
 ## Other computers
 

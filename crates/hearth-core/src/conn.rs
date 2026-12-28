@@ -192,10 +192,12 @@ type Shutdown = Arc<dyn Fn() + Send + Sync>;
 /// How long a server reached over a socket may take to say hello. It may ask
 /// `tailscale whois` first, which has 10 s.
 const HANDSHAKE: Duration = Duration::from_secs(20);
+/// Over ssh: someone may be typing a password.
+const HANDSHAKE_SSH: Duration = Duration::from_secs(120);
 
 /// The program (ssh) that carries a connection.
 struct Helper {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     /// The last line it wrote to stderr, once it closed that.
     said: Mutex<Receiver<String>>,
 }
@@ -217,14 +219,15 @@ impl Helper {
             }
             let _ = tx.send(last);
         });
-        Helper { child, said: Mutex::new(said) }
+        Helper { child: Arc::new(Mutex::new(child)), said: Mutex::new(said) }
     }
 }
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -295,7 +298,11 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
                 .map_err(|e| ConnectError::Unreachable(format!("{prog}: {e}")))?;
             let r = child.stdout.take().unwrap();
             let w = child.stdin.take().unwrap();
-            Ok((Box::new(r), Box::new(w), Some(Helper::new(child)), Arc::new(|| {})))
+            let helper = Helper::new(child);
+            let child = helper.child.clone();
+            Ok((Box::new(r), Box::new(w), Some(helper), Arc::new(move || {
+                let _ = child.lock().unwrap().kill();
+            })))
         }
     }
 }
@@ -304,6 +311,11 @@ impl Client {
     /// Connects and negotiates. Returns the client and its incoming stream
     /// of events and terminal data.
     pub fn connect(target: &Target, kind: &str, name: &str) -> Result<(Client, Receiver<Incoming>), ConnectError> {
+        let limit = if matches!(target, Target::Ssh(_) | Target::Command(_)) { HANDSHAKE_SSH } else { HANDSHAKE };
+        Client::connect_within(limit, target, kind, name)
+    }
+
+    fn connect_within(limit: Duration, target: &Target, kind: &str, name: &str) -> Result<(Client, Receiver<Incoming>), ConnectError> {
         let (r, w, helper, shutdown) = open(target)?;
         let mut reader = BufReader::with_capacity(1 << 16, r);
         let writer: Box<dyn Write + Send> = Box::new(BufWriter::new(w));
@@ -319,13 +331,19 @@ impl Client {
         let _ = proto::write_frame(&mut *writer.lock().unwrap(), &Frame::Json(hello));
         let (answered, waiting) = mpsc::channel::<()>();
         let give_up = shutdown.clone();
+        let late = Arc::new(AtomicBool::new(false));
+        let late2 = late.clone();
         std::thread::spawn(move || {
-            if waiting.recv_timeout(HANDSHAKE) == Err(mpsc::RecvTimeoutError::Timeout) {
+            if waiting.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                late2.store(true, Ordering::Relaxed);
                 give_up();
             }
         });
         let first = proto::read_frame(&mut reader);
         drop(answered);
+        if late.load(Ordering::Relaxed) {
+            return Err(ConnectError::Unreachable(format!("no answer in {} s", limit.as_secs())));
+        }
         let welcome = match first {
             Ok(Some(Frame::Json(v))) => v,
             Ok(Some(_)) => return Err(ConnectError::Incompatible("unexpected first frame".into())),
@@ -540,7 +558,22 @@ pub fn ensure_local_server() -> Result<bool, ConnectError> {
 
 #[cfg(test)]
 mod tests {
-    use super::Target;
+    use super::*;
+
+    #[test]
+    fn a_host_that_never_answers_is_given_up_on() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ssh = Target::Command(vec!["sleep".into(), "30".into()]);
+        for t in [Target::Tcp(l.local_addr().unwrap().to_string()), ssh] {
+            let t0 = std::time::Instant::now();
+            match Client::connect_within(Duration::from_secs(1), &t, "app", "t") {
+                Err(ConnectError::Unreachable(m)) => assert_eq!(m, "no answer in 1 s"),
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("connected"),
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5));
+        }
+    }
 
     #[test]
     fn an_ssh_destination_cannot_be_an_option() {
