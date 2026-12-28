@@ -1590,17 +1590,18 @@ impl Win {
         // Files dropped on it are typed as their paths, text is pasted.
         let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
         drop.set_types(&[gdk::FileList::static_type(), glib::Type::STRING]);
-        let t = term.clone();
-        drop.connect_drop(move |_, value, _, _| dropped(&t, value));
+        // Asked of the controller: a terminal held by its own handler would
+        // never be freed.
+        drop.connect_drop(move |d, value, _, _| d.widget().and_downcast_ref::<vte::Terminal>().is_some_and(|t| dropped(t, value)));
         term.add_controller(drop);
         // Ctrl+click opens links.
         let click = gtk::GestureClick::new();
         // Before the terminal, which keeps clicks for itself: nobody else is
         // told of the button's release.
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let t = term.clone();
         let weak = Rc::downgrade(self);
         click.connect_pressed(move |g, _, x, y| {
+            let Some(t) = g.widget().and_downcast::<vte::Terminal>() else { return };
             if !g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
                 return;
             }

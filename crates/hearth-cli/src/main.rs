@@ -14,12 +14,12 @@ mod agent;
 mod attach;
 mod script;
 
-use hearth_core::conn::{self, ApiError, Client, ConnectError, Target};
+use hearth_core::conn::{self, ApiError, Client, ConnectError, Incoming, Target};
 use hearth_core::proto::code;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::exit;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 hearth - control a Hearth terminal server
@@ -412,8 +412,12 @@ fn main() {
                     });
                 }
                 Some("stop") => {
-                    let (c, _rx) = connect(&args.host, "cli");
+                    let (c, rx) = connect(&args.host, "cli");
                     call(&c, "server.stop", json!({"force": force}));
+                    // Until its programs have ended and it is gone: a command
+                    // right after this must not reach it any more.
+                    let end = Instant::now() + Duration::from_secs(6);
+                    while !matches!(rx.recv_timeout(end.saturating_duration_since(Instant::now())), Ok(Incoming::Closed(_)) | Err(_)) {}
                 }
                 Some(o) => die(2, format!("unknown server command '{o}'")),
             }

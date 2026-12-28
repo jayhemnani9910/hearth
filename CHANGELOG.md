@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The app never freed the memory and scrollback files of closed terminals.
 - Clicking a notification did nothing on GNOME. It now shows the terminal, also when that is in another session or tab.
 - A program that needs attention in a session no window shows now causes a notification.
 - Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
@@ -60,7 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The `hearth` command panicked when its reader left (`hearth api list | head`) or the disk was full.
 - `hearth action run` refused a number for a text argument.
 - Large colored output is processed about twice as fast.
-- `hearth server stop` could report a lost connection although it worked.
+- `hearth server stop` could report a lost connection although it worked, and returned before the server was gone.
 - Closed terminals keep less than half the memory they did.
 - `hearth run --wait --json` prints the ids too.
 - `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.

@@ -666,8 +666,12 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
         e.act(&c, action, json!({}));
         let panes = e.wait(&c, action, |p| p["panes"].as_object().filter(|o| o.len() == n).cloned());
         for id in panes.keys() {
-            let dir = call(&c, "block.info", json!({"block": id}))["cwd"]["process"].clone();
-            assert_eq!(dir.as_str(), deep.to_str(), "{action}: {id}");
+            // A new one goes there just before its shell starts.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while call(&c, "block.info", json!({"block": id}))["cwd"]["process"].as_str() != deep.to_str() {
+                assert!(Instant::now() < deadline, "{action}: {id} is not in {}", deep.display());
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
     // The app keeps as much scrollback as the server.
@@ -1637,6 +1641,7 @@ fn gui_p08_the_session_menu_switches_between_servers() {
     e.wait(&near_c, "the near terminal", |p| pane_text(p, &near).contains("this-is-near").then_some(()));
     for (host, c, b, text) in [(there.as_str(), &far_c, &far_b, "far"), ("local", &near_c, &near, "near"), (there.as_str(), &far_c, &far_b, "far")] {
         let from = if text == "far" { &near_c } else { &far_c };
+        e.wait(from, "the host list", |p| (p["hosts"].as_array()?.len() == 1).then_some(()));
         e.act(from, "test-session-menu", json!({"row": format!("host:{host}")}));
         let deadline = Instant::now() + Duration::from_secs(10);
         let has_app = || call(c, "server.status", json!({}))["clients"].as_array().unwrap().iter().any(|c| c["kind"] == "app");
@@ -1913,6 +1918,8 @@ fn gui_dialogs_tabs_and_menus_by_hand() {
     std::thread::sleep(Duration::from_millis(500));
     screen.key('W' as u32, CTRL | SHIFT);
     e.wait(&c, "question", |p| (p["dialog"] == true).then_some(()));
+    // It takes keys once it is laid out.
+    std::thread::sleep(Duration::from_millis(500));
     screen.key(0xff1b, 0);
     e.wait(&c, "kept", |p| (p["dialog"] == false && p["panes"].as_object()?.len() == 2).then_some(()));
     e.wait(&c, "focus is back", |p| (p["panes"][&right]["focused"] == true).then_some(()));
@@ -1957,4 +1964,35 @@ fn gui_the_argument_form_by_keyboard() {
     screen.key(0xff09, 0);
     screen.text("3\n");
     wait_server_text(&c, &b, "ann-3");
+}
+
+#[test]
+fn gui_closed_terminals_are_freed() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"].as_object()?.len() == 1).then_some(()));
+    // The terminal widget keeps its scrollback in deleted files.
+    let fds = format!("/proc/{}/fd", e.app.as_ref().unwrap().id());
+    let held = || std::fs::read_dir(&fds).unwrap().flatten().filter(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.to_string_lossy().ends_with("(deleted)"))).count();
+    let before = held();
+    let mut most = before;
+    for _ in 0..4 {
+        e.act(&c, "new-tab", json!({}));
+        let b = e.wait(&c, "a second tab", |p| p["panes"].as_object().filter(|o| o.len() == 2)?.iter().find(|(_, v)| v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+        send(&c, &b, "seq 1 20000; echo end-$((1+1))");
+        e.wait(&c, "its output", |p| pane_text(p, &b).contains("end-2").then_some(()));
+        most = most.max(held());
+        call(&c, "block.close", json!({"block": b}));
+        e.wait(&c, "closed", |p| (p["panes"].as_object()?.len() == 1).then_some(()));
+    }
+    assert!(most > before, "no scrollback file seen, so this shows nothing");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while held() > before {
+        assert!(Instant::now() < deadline, "{} files of closed terminals are still open", held() - before);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

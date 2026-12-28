@@ -2109,3 +2109,20 @@ fn the_cli_runs_actions_on_an_older_server() {
     let out = cmd.output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("ran"), "{out:?}");
 }
+
+#[test]
+fn server_stop_returns_when_the_server_is_gone() {
+    let mut d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    // Ignores the hangup, so ending it takes its time.
+    let b = new_session(&c, sh("trap '' HUP; echo up; while true; do sleep 1; done"));
+    wait_text(&c, &b, "up");
+    drop(c);
+    assert!(d.cli(&["server", "stop", "--force"]).status.success());
+    assert!(std::os::unix::net::UnixStream::connect(&d.sock).is_err());
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while d.child.as_mut().unwrap().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "still there");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
