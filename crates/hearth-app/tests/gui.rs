@@ -2063,3 +2063,43 @@ fn gui_wide_text_and_hidden_output_keep_their_place() {
         (p["tabs"][1]["selected"] == true && pane_text(p, &t).contains("done-2") && v["scroll"].as_f64()? > 4900.0).then_some(())
     });
 }
+
+#[test]
+fn gui_a_closed_window_is_freed() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 20000; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    let pid = e.app.as_ref().unwrap().id();
+    let count = |what: &str| std::fs::read_dir(format!("/proc/{pid}/{what}")).unwrap().count();
+    let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !ok() {
+            assert!(Instant::now() < deadline, "{what}: windows {:?}, {} files, {} threads", screen.shown(), count("fd"), count("task"));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let mut first = (0, 0);
+    let main = screen.shown()[0].0;
+    for round in 0..2 {
+        // This display gives a window the keyboard on a click.
+        screen.click(main, (300, 400), 1, 0);
+        std::thread::sleep(Duration::from_millis(100));
+        screen.key('N' as u32, CTRL | SHIFT);
+        wait_for("a second window", &|| screen.shown().len() == 2);
+        std::thread::sleep(Duration::from_millis(1500));
+        let (id, [_, _, w, _]) = screen.shown()[1];
+        // Its close button. The surface has a shadow around the window.
+        screen.click(id, (w - 49, 48), 1, 0);
+        wait_for("closed", &|| screen.shown().len() == 1);
+        std::thread::sleep(Duration::from_millis(1500));
+        if round == 0 {
+            first = (count("fd"), count("task"));
+        }
+    }
+    assert!(count("fd") <= first.0 && count("task") <= first.1);
+}
