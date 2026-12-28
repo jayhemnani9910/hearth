@@ -82,7 +82,7 @@ fn main() {
 
 /// The options of one window, or None when they make no sense.
 fn parse(args: &[String]) -> Option<win::Options> {
-    let mut opts = win::Options { host: std::env::var("HEARTH_HOST").unwrap_or_else(|_| "local".into()), session: None, remote_control: false, new_session: false, hosts: Vec::new(), keymap: keymap::Keymap::from_config(&serde_json::Value::Null) };
+    let mut opts = win::Options { host: std::env::var("HEARTH_HOST").unwrap_or_else(|_| "local".into()), session: None, remote_control: false, new_session: false, config: serde_json::Value::Null };
     let mut args = args.iter();
     while let Some(a) = args.next() {
         match a.as_str() {

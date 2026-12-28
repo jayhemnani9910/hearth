@@ -45,7 +45,8 @@ terminals
   capture [-t BLOCK] [--format text|html|vt] [--history] [--join]
   wait [-t BLOCK] [--timeout MS] [--text TEXT]   exit status = the program's
   info [-t BLOCK] | status [-t BLOCK] | size -t BLOCK COLS ROWS
-  attach [-t BLOCK]                    view a terminal here (Ctrl-] detaches)
+  attach [-t BLOCK] [--detach KEY]     view a terminal here (Ctrl-] detaches,
+                                       or KEY: ctrl-a, ..., none)
 automation
   events                               stream server events (JSON lines)
   api list | api describe METHOD | api call METHOD [JSON]
@@ -337,9 +338,14 @@ fn main() {
         }
         "attach" => {
             let block = block_target(&mut f);
+            let key = f.opt(&["--detach"]).unwrap_or("ctrl-]".into());
             f.at_most(0);
+            let detach = attach::ctrl_key(&key);
+            if detach.is_none() && key != "none" {
+                die(2, format!("--detach {key}: give a key like ctrl-a, or none"));
+            }
             let (c, rx) = connect(&args.host, "cli");
-            exit(attach::attach(&c, rx, &block));
+            exit(attach::attach(&c, rx, &block, detach));
         }
         "events" => {
             f.at_most(0);

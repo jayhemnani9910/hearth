@@ -116,8 +116,8 @@ connection's Data frames:
 ## Colors
 
 The server answers color queries (OSC 4, 10, 11, 12). An app tells it the
-theme with `client.set {foreground, background}` (`#rrggbb`); the last app to
-do so counts, for all terminals. A color the program set itself wins.
+theme with `client.set {foreground, background}` (`#rrggbb`) and
+`client.set {palette}` (the 16 base colors); the last app to do so counts, for all terminals. A color the program set itself wins.
 
 ## Size ownership
 

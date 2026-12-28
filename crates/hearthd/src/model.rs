@@ -83,13 +83,23 @@ pub fn set_theme(fg: u32, bg: u32) {
     THEME.store((fg as u64) << 32 | bg as u64, Ordering::Relaxed);
 }
 
+/// Its 16 base colors, once it said so.
+static PALETTE: Mutex<Option<[u32; 16]>> = Mutex::new(None);
+
+pub fn set_palette(colors: [u32; 16]) {
+    *PALETTE.lk() = Some(colors);
+}
+
 /// The answer to a color query, unless a program set that color itself.
 fn theme_color(i: usize) -> Rgb {
     let t = THEME.load(Ordering::Relaxed);
     let c = match i {
         257 => t as u32,
         256 | 258 => (t >> 32) as u32,
-        _ => return default_color(i),
+        _ => match PALETTE.lk().and_then(|p| p.get(i).copied()) {
+            Some(c) => c,
+            None => return default_color(i),
+        },
     };
     Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 }
 }

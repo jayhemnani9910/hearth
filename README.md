@@ -105,6 +105,7 @@ Configuration goes in `~/.config/hearth/config.lua`:
 ```lua
 hearth.bind("ctrl+shift+t", "new-tab")
 hearth.host{ name = "box", address = "ssh:me@box" }
+hearth.set{ font = "JetBrains Mono 11", background = "#1d1f21", foreground = "#c5c8c6" }
 hearth.action{ name = "dev", title = "Dev layout",
   args = { { name = "dir", type = "string", required = true } },
   run = function(a)

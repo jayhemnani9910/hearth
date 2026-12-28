@@ -33,6 +33,8 @@ pub struct Settings {
     pub whois: String,
     pub restore: bool,
     pub action_timeout_ms: u64,
+    /// `font`, `foreground`, `background` and `palette`, for the app.
+    pub look: serde_json::Map<String, Value>,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             whois: "tailscale".into(),
             restore: true,
             action_timeout_ms: 10_000,
+            look: Default::default(),
         }
     }
 }
@@ -79,6 +82,7 @@ impl Loaded {
                 "listen": self.settings.listen,
                 "allow": self.settings.allow,
                 "restore": self.settings.restore,
+                "look": self.settings.look,
             },
         })
     }
@@ -329,6 +333,26 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                     ("action_timeout_ms", LV::Integer(n)) if *n > 0 => {
                         s.action_timeout_ms = *n as u64;
                         Ok(())
+                    }
+                    ("font", LV::String(x)) => {
+                        s.look.insert(k.clone(), json!(x.to_str().map_err(lerr)?.to_string()));
+                        Ok(())
+                    }
+                    ("foreground" | "background", LV::String(x)) => match crate::api::hex_color(&x.to_str().map_err(lerr)?) {
+                        Some(_) => {
+                            s.look.insert(k.clone(), json!(x.to_str().map_err(lerr)?.to_string()));
+                            Ok(())
+                        }
+                        None => Err(format!("set: {k} must be \"#rrggbb\"")),
+                    },
+                    ("palette", LV::Table(tt)) => {
+                        let list: Vec<String> = tt.sequence_values::<String>().collect::<Result<_, _>>()?;
+                        if list.len() == 16 && list.iter().all(|c| crate::api::hex_color(c).is_some()) {
+                            s.look.insert(k.clone(), json!(list));
+                            Ok(())
+                        } else {
+                            Err("set: palette must be 16 colors like \"#rrggbb\"".into())
+                        }
                     }
                     ("listen" | "allow", LV::Table(tt)) => {
                         let mut list = vec![];

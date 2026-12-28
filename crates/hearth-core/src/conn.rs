@@ -131,6 +131,25 @@ impl Drop for Client {
     }
 }
 
+/// Sends small frames at once, and ends the connection about 30 s after the
+/// other end vanished (sleep, a changed network) instead of hours later.
+pub fn tune(s: &std::net::TcpStream) {
+    use std::os::fd::AsRawFd;
+    let _ = s.set_nodelay(true);
+    let opts = [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 15),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 5),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3),
+        // The same for data that is never acknowledged, in ms.
+        (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 30_000),
+    ];
+    for (level, name, v) in opts {
+        let v: libc::c_int = v;
+        unsafe { libc::setsockopt(s.as_raw_fd(), level, name, (&raw const v).cast(), size_of::<libc::c_int>() as libc::socklen_t) };
+    }
+}
+
 type Shutdown = Arc<dyn Fn() + Send + Sync>;
 
 /// How long a server reached over a socket may take to say hello. It may ask
@@ -204,7 +223,7 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
             for a in addrs {
                 match std::net::TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
                     Ok(s) => {
-                        let _ = s.set_nodelay(true);
+                        tune(&s);
                         let r = s.try_clone().map_err(|e| ConnectError::Io(e.to_string()))?;
                         let sd = s.try_clone().map_err(|e| ConnectError::Io(e.to_string()))?;
                         return Ok((Box::new(r), Box::new(s), None, Arc::new(move || {
