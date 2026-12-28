@@ -8,7 +8,7 @@
 mod screen;
 
 use hearth_core::conn::{Client, Incoming, Target};
-use screen::{ALT, CTRL, SHIFT, Screen};
+use screen::{Screen, ALT, CTRL, SHIFT};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1795,6 +1795,8 @@ fn gui_copy_and_paste_in_the_find_bar_are_about_its_text() {
     e.wait(&c, "attached", |p| (pane_text(p, &b).contains("needle") && p["panes"][&b]["focused"] == true).then_some(()));
     screen.key('F' as u32, CTRL | SHIFT);
     e.wait(&c, "the bar", |p| (p["find"]["focused"] == true).then_some(()));
+    // It selects its old text as it opens.
+    std::thread::sleep(Duration::from_millis(300));
     screen.text("needle");
     e.wait(&c, "found", |p| (p["panes"][&b]["selection"].as_str()?.trim_end() == "needle").then_some(()));
     for key in ['A', 'C', 'V', 'V'] {
@@ -2131,4 +2133,122 @@ fn gui_a_closed_window_is_freed() {
         wait_for("its files freed", &|| held() <= before);
         call(&c, "block.close", json!({"block": t}));
     }
+}
+
+#[test]
+fn gui_every_default_shortcut_by_hand() {
+    let mut e = Env::new(Some("hearth.bind('alt+2', 'send-keys', { args = { keys = { 'M-2' } } })"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "stty raw -echo; echo ready; cat -v"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true && pane_text(p, &b).contains("ready")).then_some(()));
+    let session = first_session(&c)["id"].clone();
+    let main = first_session(&c)["windows"][0]["id"].clone();
+    let other = call(&c, "window.create", json!({"session": session, "command": ["cat"]}))["window"].clone();
+    let at_home = |e: &mut Env| e.wait(&c, "the terminal", |p| (p["tabs"].as_array()?.len() == 2 && p["tabs"][0]["selected"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    e.act(&c, "next-tab", json!({}));
+    e.wait(&c, "the second", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    e.act(&c, "prev-tab", json!({}));
+    at_home(&mut e);
+    // For the program, also with several tabs. Alt+2 is given to it in the config.
+    for (i, (sym, mods, sent)) in [(0xff50, CTRL, "^[[1;5H"), (0xff57, CTRL, "^[[1;5F"), ('2' as u32, ALT, "^[2"), ('f' as u32, ALT, "^[f"), (0xffc7, 0, "^[[21~"), (0x20, CTRL, "^@")].into_iter().enumerate() {
+        call(&c, "terminal.send_text", json!({"block": b, "text": format!(" {i}:")}));
+        wait_server_text(&c, &b, &format!(" {i}:"));
+        screen.key(sym, mods);
+        wait_server_text(&c, &b, &format!(" {i}:{sent}"));
+        at_home(&mut e);
+    }
+    // Between tabs.
+    for (there, back) in [((0xff09, CTRL), (0xfe20, CTRL | SHIFT)), ((0xff56, CTRL), (0xff55, CTRL)), ((0xfe20, CTRL | SHIFT), ('1' as u32, ALT))] {
+        screen.key(there.0, there.1);
+        e.wait(&c, "the other tab", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+        screen.key(back.0, back.1);
+        at_home(&mut e);
+    }
+    // Moving one is kept by the server.
+    screen.key(0xff56, CTRL | SHIFT);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while first_session(&c)["windows"][0]["id"] != other || first_session(&c)["windows"][1]["id"] != main {
+        assert!(Instant::now() < deadline, "the tab did not move");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // Letters size, with the keys a keyboard sends for them.
+    let font = |p: &Value| (p["panes"][&b]["font_scale"].as_f64().unwrap() * 100.0).round();
+    let normal = font(&e.probe(&c));
+    screen.key('+' as u32, CTRL | SHIFT);
+    e.wait(&c, "bigger", |p| (font(p) != normal).then_some(()));
+    screen.key('-' as u32, CTRL);
+    e.wait(&c, "as before", |p| (font(p) == normal).then_some(()));
+    screen.key('-' as u32, CTRL);
+    e.wait(&c, "smaller", |p| (font(p) != normal).then_some(()));
+    screen.key('0' as u32, CTRL);
+    e.wait(&c, "reset", |p| (font(p) == normal).then_some(()));
+    // Panes: split down, over and back, zoom.
+    screen.key('E' as u32, CTRL | SHIFT);
+    let below = e.wait(&c, "a pane below", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    screen.key(0xff52, ALT);
+    e.wait(&c, "up", |p| (p["panes"][&b]["focused"] == true).then_some(()));
+    screen.key(0xff54, ALT);
+    e.wait(&c, "down", |p| (p["panes"][&below]["focused"] == true).then_some(()));
+    screen.key('Z' as u32, CTRL | SHIFT);
+    e.wait(&c, "zoomed", |p| (p["panes"][&b]["mapped"] == false && p["panes"][&below]["mapped"] == true).then_some(()));
+    screen.key('Z' as u32, CTRL | SHIFT);
+    e.wait(&c, "both", |p| (p["panes"][&b]["mapped"] == true).then_some(()));
+}
+
+#[test]
+fn gui_the_header_by_mouse() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"name": "one", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    call(&c, "session.create", json!({"name": "two", "command": ["cat"]}));
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--session", "one"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    let (window, [_, _, w, _]) = screen.shown()[0];
+    // New tab.
+    screen.click(window, (117, 48), 1, 0);
+    let p = e.wait(&c, "a second tab", |p| (p["tabs"].as_array()?.len() == 2 && p["tabs"][1]["selected"] == true).then(|| p.clone()));
+    std::thread::sleep(Duration::from_millis(1500));
+    // The surface has a shadow of 25 around the window.
+    let bar = 95;
+    screen.click(window, (w / 4, bar), 1, 0);
+    e.wait(&c, "the first by a click", |p| (p["tabs"][0]["selected"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    let order: Vec<_> = p["tabs"].as_array().unwrap().iter().map(|t| t["window"].clone()).collect();
+    screen.drag(window, (w / 4, bar), (w * 3 / 4, bar), 1, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while first_session(&c)["windows"][0]["id"] != order[1] {
+        assert!(Instant::now() < deadline, "the tab did not move: {}", first_session(&c)["windows"]);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    // The close button of a tab asks; Escape keeps it, the button closes it.
+    std::thread::sleep(Duration::from_millis(1000));
+    for keep in [true, false] {
+        screen.click(window, (w - 47, bar), 1, 0);
+        e.wait(&c, "the question", |p| (p["dialog"] == true).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        if keep {
+            screen.key(0xff1b, 0);
+        } else {
+            // From Cancel to the button next to it.
+            screen.key(0xff09, 0);
+            screen.key(0xff0d, 0);
+        }
+        e.wait(&c, "answered", |p| (p["dialog"] == false && p["tabs"].as_array()?.len() == 1 + keep as usize).then_some(()));
+    }
+    // Another session from the menu, by keyboard: this display loses clicks
+    // after a menu, for every GTK program.
+    screen.click(window, (45, 48), 1, 0);
+    let one = first_session(&c)["id"].as_str().unwrap().to_string();
+    let two = view(&c).as_array().unwrap().iter().find(|s| s["name"] == "two").unwrap()["id"].as_str().unwrap().to_string();
+    e.wait(&c, "the keyboard on this session", |p| (p["keyboard"] == format!("session:{one}")).then_some(()));
+    screen.key(0xff54, 0);
+    e.wait(&c, "on the next", |p| (p["keyboard"] == format!("session:{two}")).then_some(()));
+    screen.key(0xff0d, 0);
+    e.wait(&c, "the other session", |p| (p["session"] == two).then_some(()));
 }

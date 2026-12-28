@@ -78,7 +78,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
+- Ctrl+Home and Ctrl+End changed the tab instead of reaching the program.
 - Escape did not close the command palette.
+- The session menu could not be used from the keyboard.
 - Shortcuts acted on the terminal behind an open menu.
 - Renaming a tab or session needed a click into the box first, and Enter did not submit an action's form.
 - Backspace sent Ctrl-H: programs without line editing (`cat`, password prompts) and emacs did not take it as Backspace.

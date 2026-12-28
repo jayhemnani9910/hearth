@@ -76,6 +76,8 @@ running.
 | Alt+Arrows | move focus between panes |
 | Ctrl+Shift+Z | zoom pane |
 | Ctrl+PageUp / Ctrl+PageDown | previous / next tab |
+| Ctrl+Tab / Ctrl+Shift+Tab, Alt+1 to Alt+9 | next / previous tab, that tab |
+| Ctrl+Shift+PageUp / Ctrl+Shift+PageDown | move the tab |
 | Ctrl+Shift+P | command palette (built-ins, config actions, sessions) |
 | Ctrl+Shift+S | switch session |
 | Ctrl+Shift+C / Ctrl+Shift+V | copy / paste |

@@ -484,6 +484,21 @@ impl Win {
         ui.session_button.popover().unwrap().connect_show(move |_| {
             if let Some(w) = w.upgrade() {
                 w.with(|w, s| w.fill_session_list(s));
+                // The arrow keys start on this session, once it is shown.
+                let list = w.ui.session_list.downgrade();
+                glib::idle_add_local_once(move || {
+                    let Some(list) = list.upgrade() else { return };
+                    let mut row = list.first_child();
+                    while let Some(r) = &row {
+                        if r.has_css_class("current") {
+                            break;
+                        }
+                        row = r.next_sibling();
+                    }
+                    if let Some(r) = row.or(list.first_child()) {
+                        r.grab_focus();
+                    }
+                });
             }
         });
         let w = Rc::downgrade(self);
@@ -1833,11 +1848,16 @@ impl Win {
             let r = adw::ActionRow::builder().title(label).subtitle(sub).use_markup(false).activatable(true).build();
             r.set_widget_name(name);
             list.append(&r);
+            r
         };
         for (id, v) in s.sessions() {
             let n = v["windows"].as_array().map_or(0, |w| w.len());
-            let mark = if s.session.as_deref() == Some(id.as_str()) { " (current)" } else { "" };
-            row(&format!("session:{id}"), &format!("{}{mark}", v["name"].as_str().unwrap_or(id)), &format!("{id} · {n} tab(s)"));
+            let current = s.session.as_deref() == Some(id.as_str());
+            let mark = if current { " (current)" } else { "" };
+            let r = row(&format!("session:{id}"), &format!("{}{mark}", v["name"].as_str().unwrap_or(id)), &format!("{id} · {n} tab(s)"));
+            if current {
+                r.add_css_class("current");
+            }
         }
         row("new-session", "New session", &format!("on {}", s.host));
         let local = ("local".to_string(), "This computer".to_string());
@@ -2275,7 +2295,7 @@ impl Win {
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
             "find": {"text": self.ui.search_entry.text().to_string(), "open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": self.in_search()},
-            "dialog": self.ui.window.visible_dialog().is_some(), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
+            "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
@@ -2611,6 +2631,10 @@ pub fn chord_from(key: gdk::Key, mods: gdk::ModifierType) -> Option<Chord> {
 fn build_ui(app: &adw::Application) -> Ui {
     let window = adw::ApplicationWindow::builder().application(app).default_width(1100).default_height(720).title("Hearth").build();
     let tab_view = adw::TabView::new();
+    // Not its Ctrl+Home and Ctrl+End, which editors need. Ctrl+PageUp and
+    // Ctrl+PageDown are in the keymap.
+    use adw::TabViewShortcuts as T;
+    tab_view.set_shortcuts(T::CONTROL_TAB | T::CONTROL_SHIFT_TAB | T::CONTROL_SHIFT_PAGE_UP | T::CONTROL_SHIFT_PAGE_DOWN | T::ALT_DIGITS | T::ALT_ZERO);
     let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(false).build();
     let title = adw::WindowTitle::new("Hearth", "");
     let header = adw::HeaderBar::new();
