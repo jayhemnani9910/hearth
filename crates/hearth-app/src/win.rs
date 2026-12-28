@@ -33,6 +33,8 @@ pub struct Ui {
     pub title: adw::WindowTitle,
     pub stack: gtk::Stack,
     pub session_button: gtk::MenuButton,
+    search: gtk::SearchBar,
+    search_entry: gtk::SearchEntry,
     pub session_list: gtk::ListBox,
 }
 
@@ -394,6 +396,7 @@ impl Win {
                 w.check_sizes_soon();
             }
         });
+        self.wire_search();
         let w = Rc::downgrade(self);
         adw::StyleManager::default().connect_dark_notify(move |_| {
             if let Some(w) = w.upgrade() {
@@ -418,6 +421,73 @@ impl Win {
             }
             glib::Propagation::Proceed
         });
+    }
+
+    fn wire_search(self: &Rc<Win>) {
+        let entry = &self.ui.search_entry;
+        let find = |older: bool| {
+            let w = Rc::downgrade(self);
+            move |_: &gtk::SearchEntry| {
+                if let Some(w) = w.upgrade() {
+                    w.with(move |w, s| w.find(s, older));
+                }
+            }
+        };
+        entry.connect_search_changed(find(true));
+        entry.connect_activate(find(true));
+        entry.connect_previous_match(find(true));
+        entry.connect_next_match(find(false));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let e = entry.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                e.emit_by_name::<()>("next-match", &[]);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        entry.add_controller(keys);
+        let w = Rc::downgrade(self);
+        self.ui.search.connect_search_mode_enabled_notify(move |bar| {
+            let Some(w) = w.upgrade() else { return };
+            // The bar takes its height from the terminals.
+            w.check_sizes_soon();
+            if bar.is_search_mode() {
+                return;
+            }
+            w.with(|w, s| {
+                for p in s.panes.values() {
+                    p.term.search_set_regex(None, 0);
+                }
+                if let Some(b) = w.focused_block(s) {
+                    w.focus_pane(s, &b);
+                }
+            });
+        });
+    }
+
+    /// Selects the next match of the find bar's text in the focused pane, as
+    /// typed; upper and lower case only count when there is a capital.
+    fn find(self: &Rc<Win>, s: &mut State, older: bool) {
+        const MULTILINE: u32 = 0x400;
+        const CASELESS: u32 = 0x8;
+        const UTF: u32 = 0x80000;
+        let text = self.ui.search_entry.text().to_string();
+        self.ui.search_entry.remove_css_class("error");
+        let Some(p) = self.focused_block(s).and_then(|b| s.panes.get(&b)) else { return };
+        if text.is_empty() || !self.ui.search.is_search_mode() {
+            return p.term.search_set_regex(None, 0);
+        }
+        let caseless = if text.chars().any(char::is_uppercase) { 0 } else { CASELESS };
+        let Ok(re) = vte::Regex::for_search(&glib::Regex::escape_string(&text), MULTILINE | UTF | caseless) else { return };
+        p.term.search_set_regex(Some(&re), 0);
+        p.term.search_set_wrap_around(true);
+        let found = if older { p.term.search_find_previous() } else { p.term.search_find_next() };
+        if !found {
+            p.term.unselect_all();
+            self.ui.search_entry.add_css_class("error");
+        }
     }
 
     pub fn press_chord(self: &Rc<Win>, chord: Chord) -> glib::Propagation {
@@ -1672,6 +1742,13 @@ impl Win {
                     p.term.select_all();
                 }
             }
+            "find" => {
+                self.ui.search.set_search_mode(true);
+                if let Some(q) = args["text"].as_str() {
+                    self.ui.search_entry.set_text(q);
+                }
+                self.ui.search_entry.grab_focus();
+            }
             "font-bigger" | "font-smaller" | "font-reset" => {
                 s.font_scale = match name {
                     "font-bigger" => (s.font_scale * 1.1).min(4.0),
@@ -1777,6 +1854,11 @@ impl Win {
                     a.set_value(a.value() + args["by"].as_f64().unwrap_or(0.0));
                 }
             }
+            "test-find" if probe_path().is_some() => {
+                // The signals Enter, Shift+Enter and Escape emit.
+                let (e, signal) = (self.ui.search_entry.clone(), args["signal"].as_str().unwrap_or("activate").to_string());
+                glib::idle_add_local_once(move || e.emit_by_name::<()>(&signal, &[]));
+            }
             "test-session-menu" if probe_path().is_some() => self.ui.session_button.popup(),
             "test-form" if probe_path().is_some() => {
                 if let Some(d) = self.ui.window.visible_dialog() {
@@ -1815,7 +1897,7 @@ impl Win {
                     "cursor": [cr, cc], "text": text, "mapped": p.term.is_mapped(),
                     "focused": p.term.has_focus(), "input_enabled": p.term.is_input_enabled(),
                     "title": p.title.text().to_string(), "status": p.status.text().to_string(), "note": p.note.text().to_string(),
-                    "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(),
+                    "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(), "selection": p.term.text_selected(vte::Format::Text).map(|t| t.to_string()),
                     "font_scale": p.term.font_scale(), "fed": [p.fed.0, p.fed.1],
                 }),
             );
@@ -1841,6 +1923,7 @@ impl Win {
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
+            "find": {"open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.is_ancestor(&self.ui.search_entry))},
             "dialog": self.ui.window.visible_dialog().is_some(), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
@@ -2051,6 +2134,7 @@ fn context_menu() -> gio::Menu {
     edit.append(Some("Copy"), Some("win.copy"));
     edit.append(Some("Paste"), Some("win.paste"));
     edit.append(Some("Select All"), Some("win.select-all"));
+    edit.append(Some("Find…"), Some("win.find"));
     m.append_section(None, &edit);
     let pane = gio::Menu::new();
     pane.append(Some("Split Right"), Some("win.split-right"));
@@ -2163,6 +2247,20 @@ fn build_ui(app: &adw::Application) -> Ui {
     empty.set_child(Some(&new_btn));
     let tabs_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     tabs_box.append(&tab_bar);
+    let search_entry = gtk::SearchEntry::builder().placeholder_text("Find in scrollback").width_chars(32).build();
+    let find = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    find.append(&search_entry);
+    for (icon, tip, up) in [("go-up-symbolic", "Older (Enter)", true), ("go-down-symbolic", "Newer (Shift+Enter)", false)] {
+        let b = gtk::Button::from_icon_name(icon);
+        b.set_tooltip_text(Some(tip));
+        let e = search_entry.clone();
+        // The same signals as the keys.
+        b.connect_clicked(move |_| if up { e.emit_activate() } else { e.emit_by_name("next-match", &[]) });
+        find.append(&b);
+    }
+    let search = gtk::SearchBar::builder().child(&find).show_close_button(true).build();
+    search.connect_entry(&search_entry);
+    tabs_box.append(&search);
     tab_view.set_vexpand(true);
     tabs_box.append(&tab_view);
     let stack = gtk::Stack::new();
@@ -2178,5 +2276,5 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.add_top_bar(&header);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
-    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_list }
+    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_list, search, search_entry }
 }

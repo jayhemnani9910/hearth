@@ -35,6 +35,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+shift+s", "switch-session"),
     ("ctrl+shift+c", "copy"),
     ("ctrl+shift+v", "paste"),
+    ("ctrl+shift+f", "find"),
     ("ctrl+shift+z", "zoom"),
     ("ctrl+pagedown", "next-tab"),
     ("ctrl+pageup", "prev-tab"),

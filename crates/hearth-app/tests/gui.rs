@@ -666,6 +666,41 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
 }
 
 #[test]
+fn gui_find_searches_the_whole_scrollback() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let script = "seq 1 50; echo 'Needle (one)'; seq 1 200; echo 'needle (two)'; seq 1 200; echo E''ND; exec sleep 600";
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", script]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    wait_server_text(&c, &b, "END");
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let end = e.wait(&c, "at the end", |p| pane_text(p, &b).contains("END").then(|| p["panes"][&b]["scroll"].as_f64()).flatten());
+    let selection = |p: &Value| p["panes"][&b]["selection"].as_str().map(|s| s.trim_end().to_string());
+    // The key opens the bar; text is searched as typed, not as a pattern.
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+f"}));
+    e.wait(&c, "bar open and focused", |p| (p["find"]["open"] == true && p["find"]["focused"] == true).then_some(()));
+    e.act(&c, "find", json!({"text": "needle ("}));
+    // Selected and scrolled to, further up than `than`.
+    let shown = |p: &Value, text: &str, than: f64| (selection(p)? == text).then(|| p["panes"][&b]["scroll"].as_f64()).flatten().filter(|at| *at < than);
+    let near = e.wait(&c, "newest match", |p| shown(p, "needle (", end));
+    // Enter goes on to the older one, Shift+Enter comes back.
+    e.act(&c, "test-find", json!({}));
+    e.wait(&c, "older match", |p| shown(p, "Needle (", near));
+    e.act(&c, "test-find", json!({"signal": "next-match"}));
+    e.wait(&c, "newer match", |p| (selection(p)? == "needle (").then_some(()));
+    // A capital makes case count; a text that is not there says so.
+    e.act(&c, "find", json!({"text": "Needle"}));
+    e.wait(&c, "exact case", |p| (selection(p)? == "Needle").then_some(()));
+    e.act(&c, "find", json!({"text": "NEEDLE"}));
+    e.wait(&c, "no match", |p| (p["find"]["missing"] == true).then_some(()));
+    // Escape closes it and typing goes to the terminal again.
+    e.act(&c, "test-find", json!({"signal": "stop-search"}));
+    e.wait(&c, "bar closed", |p| (p["find"]["open"] == false && p["panes"][&b]["focused"] == true).then_some(()));
+}
+
+#[test]
 fn gui_programs_are_told_the_colors_of_the_app() {
     let mut e = Env::new(None);
     e.start_daemon();

@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Find in the scrollback with Ctrl+Shift+F.
+
 ### Fixed
 
 - A busy connection's byte count crept up until the server cut the link for no reason.
