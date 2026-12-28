@@ -117,6 +117,16 @@ struct Pane {
     sent_size: (i64, i64),
 }
 
+/// The program that closing a terminal would end: anything but a shell waiting
+/// at its prompt.
+fn running(info: &Value) -> Option<String> {
+    let at_prompt = info["process"]["foreground_pgrp"] == info["pid"] && info["argv"].as_array().is_none_or(|a| a.is_empty());
+    if info["exit"].is_object() || at_prompt {
+        return None;
+    }
+    Some(info["process"]["name"].as_str().unwrap_or("A program").to_string())
+}
+
 /// The size a server reports, no larger than a server of ours makes it: VTE
 /// sets aside memory for every cell.
 fn grid_size(v: &Value) -> (u64, u64) {
@@ -1662,18 +1672,25 @@ impl Win {
             leaves(&w["layout"], &mut v);
             v.len()
         });
-        let d = adw::AlertDialog::new(Some("Close this tab?"), Some(&format!("The programs in its {} pane(s) will be terminated.", n.unwrap_or(1))));
-        d.add_responses(&[("cancel", "Cancel"), ("close", "Close Tab")]);
+        let body = format!("The programs in its {} pane(s) will be terminated.", n.unwrap_or(1));
+        self.confirm("Close this tab?", &body, "Close Tab", move |w, s| w.call_toast(s, "window.close", json!({"window": wid})));
+    }
+
+    /// Asks before something that ends programs.
+    fn confirm(self: &Rc<Win>, heading: &str, body: &str, button: &str, then: impl FnOnce(&Rc<Win>, &mut State) + 'static) {
+        let d = adw::AlertDialog::new(Some(heading), Some(body));
+        d.add_responses(&[("cancel", "Cancel"), ("close", button)]);
         d.set_response_appearance("close", adw::ResponseAppearance::Destructive);
         d.set_default_response(Some("cancel"));
         let weak = Rc::downgrade(self);
+        let then = Cell::new(Some(then));
         d.connect_response(None, move |_, r| {
             if r != "close" {
                 return;
             }
-            let Some(w) = weak.upgrade() else { return };
-            let wid = wid.clone();
-            w.with(move |w, s| w.call_toast(s, "window.close", json!({"window": wid})));
+            if let (Some(w), Some(then)) = (weak.upgrade(), then.take()) {
+                w.with(then);
+            }
         });
         d.present(Some(&self.ui.window));
     }
@@ -1758,9 +1775,15 @@ impl Win {
                 });
             }
             "close-pane" => {
-                if let Some(b) = block {
-                    self.call_toast(s, "block.close", json!({"block": b}));
-                }
+                let Some(b) = block else { return };
+                // Asked now: programs start and end without notice.
+                self.call(s, "block.info", json!({"block": b}), move |w, s, r| {
+                    let close = move |w: &Rc<Win>, s: &mut State| w.call_toast(s, "block.close", json!({"block": b}));
+                    match r.ok().as_ref().and_then(running) {
+                        Some(name) => w.confirm("Close this pane?", &format!("“{name}” is still running and will be terminated."), "Close Pane", close),
+                        None => close(w, s),
+                    }
+                });
             }
             "close-tab" => {
                 if let Some(wid) = window {

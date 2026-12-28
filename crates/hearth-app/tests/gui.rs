@@ -793,6 +793,28 @@ fn gui_every_other_action_does_what_it_says() {
         e.wait(&c, action, |p| ((p["panes"][&first]["font_scale"].as_f64()? - ok).abs() < 0.001).then_some(()));
     }
 
+    // Closing asks when a program runs, not at a prompt.
+    for busy in [true, false] {
+        e.act(&c, "split-right", json!({}));
+        let b = e.wait(&c, "a pane to close", |p| p["focused"].as_str().filter(|b| ![&first, &left, &top].iter().any(|x| x == b) && p["panes"][*b]["sub"].is_u64()).map(String::from));
+        wait_server_text(&c, &b, "$");
+        if busy {
+            send(&c, &b, "echo now; sleep 60");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while call(&c, "block.info", json!({"block": b}))["process"]["name"] != "sleep" {
+                assert!(Instant::now() < deadline, "sleep did not start");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        e.act(&c, "close-pane", json!({}));
+        if busy {
+            e.wait(&c, "a question", |p| (p["dialog"] == true).then_some(()));
+            assert_eq!(call(&c, "block.info", json!({"block": b}))["exit"], Value::Null);
+            e.act(&c, "test-form", json!({"values": {}, "button": "Close Pane"}));
+        }
+        e.wait(&c, "it closed", |p| (p["dialog"] == false && p["panes"][&b].is_null()).then_some(()));
+    }
+
     // Names, given and through the dialog.
     e.act(&c, "rename-tab", json!({"name": "logs"}));
     e.act(&c, "rename-session", json!({"name": "ops"}));

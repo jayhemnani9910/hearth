@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Closing a pane asks first when a program is running in it.
 - All windows are one process. Running `hearth-app` again opens a window in it.
 
 ### Fixed
