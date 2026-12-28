@@ -76,6 +76,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
+- Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
+- Renaming a tab or session needed a click into the box first, and Enter did not submit an action's form.
 - Backspace sent Ctrl-H: programs without line editing (`cat`, password prompts) and emacs did not take it as Backspace.
 - Ctrl+Space sent nothing.
 - Ctrl+click on a link did nothing.

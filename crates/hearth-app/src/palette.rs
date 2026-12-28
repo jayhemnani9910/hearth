@@ -227,6 +227,7 @@ pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, ti
     let d = adw::AlertDialog::new(Some(title), None);
     let entry = gtk::Entry::builder().text(initial).activates_default(true).build();
     d.set_extra_child(Some(&entry));
+    d.set_focus(Some(&entry));
     d.add_responses(&[("cancel", "Cancel"), ("ok", "OK")]);
     d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("ok"));
@@ -263,7 +264,7 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
         let n = a["name"].as_str().unwrap_or("").to_string();
         let ty = a["type"].as_str().unwrap_or("string").to_string();
         let req = a["required"].as_bool().unwrap_or(false);
-        let row = adw::EntryRow::builder().title(format!("{n} ({ty}{})", if req { ", required" } else { "" })).use_markup(false).build();
+        let row = adw::EntryRow::builder().title(format!("{n} ({ty}{})", if req { ", required" } else { "" })).use_markup(false).activates_default(true).build();
         if let Some(v) = args.get(&n) {
             row.set_text(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string()));
         }
@@ -271,6 +272,7 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
         rows.push((n, ty, row));
     }
     d.set_extra_child(Some(&form));
+    d.set_focus(rows.first().map(|(_, _, row)| row));
     d.add_responses(&[("cancel", "Cancel"), ("run", "Run")]);
     d.set_response_appearance("run", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("run"));

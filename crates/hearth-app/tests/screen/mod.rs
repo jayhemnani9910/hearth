@@ -182,6 +182,14 @@ impl Screen {
         self.input(4, &[&at(to)[..], &[mods, button]].concat());
     }
 
+    /// Turns the wheel, `up` or down.
+    pub fn wheel(&self, surface: i32, at: (i32, i32), up: bool, steps: usize) {
+        let [x, y, ..] = self.surfaces.lock().unwrap()[&surface].0;
+        let at = [surface, surface, x + at.0, y + at.1, at.0, at.1];
+        self.input(2, &[&at[..], &[0]].concat());
+        (0..steps).for_each(|_| self.input(6, &[&at[..], &[0, !up as i32]].concat()));
+    }
+
     pub fn click(&self, surface: i32, at: (i32, i32), button: i32, mods: i32) {
         self.drag(surface, at, at, button, mods);
     }

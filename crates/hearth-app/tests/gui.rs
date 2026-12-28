@@ -1819,3 +1819,142 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
     e.wait_app(&c);
     drop(screen);
 }
+
+/// The middle of a cell of a pane, on its window.
+fn cell_at(p: &Value, b: &str, col: i64, row: i64) -> (i32, i32) {
+    let n = |k: &str, i: usize| p["panes"][b][k][i].as_i64().unwrap();
+    ((n("at", 0) + col * n("cell", 0) + n("cell", 0) / 2) as i32, (n("at", 1) + row * n("cell", 1) + n("cell", 1) / 2) as i32)
+}
+
+#[test]
+fn gui_the_window_by_hand() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    // Shows what it gets; then reports of the mouse as well.
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 300; echo last-line; stty -echo; read x; printf '\\033[?1000h\\033[?1006hmouse-on\\n'; cat -v"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "attached", |p| (pane_text(p, &b).contains("last-line") && p["panes"][&b]["focused"] == true && p["panes"][&b]["input_enabled"] == true).then(|| p.clone()));
+    let window = screen.shown()[0].0;
+    let scroll = |p: &Value| p["panes"][&b]["scroll"].as_f64().unwrap();
+    // The wheel looks back; typing returns to the end.
+    let end = scroll(&p);
+    screen.wheel(window, cell_at(&p, &b, 5, 5), true, 5);
+    e.wait(&c, "scrolled back", |p| (scroll(p) < end - 5.0).then_some(()));
+    screen.text("\n");
+    wait_server_text(&c, &b, "mouse-on");
+    e.wait(&c, "at the end", |p| (scroll(p) > end - 1.0).then_some(()));
+    // A program that wants the mouse gets it.
+    screen.click(window, cell_at(&p, &b, 3, 2), 1, 0);
+    screen.wheel(window, cell_at(&p, &b, 3, 2), true, 1);
+    screen.text("\n");
+    wait_server_text(&c, &b, "^[[<0;4;3M^[[<0;4;3m^[[<64;4;3M");
+    // The palette by keyboard, and back in the terminal.
+    let panes = |p: &Value| p["panes"].as_object().unwrap().len();
+    screen.key('P' as u32, CTRL | SHIFT);
+    e.wait(&c, "palette", |p| p["palette"].is_array().then_some(()));
+    screen.text("split right");
+    std::thread::sleep(Duration::from_millis(300));
+    screen.text("\n");
+    let right = e.wait(&c, "split", |p| if panes(p) == 2 { p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()) } else { None });
+    screen.text("echo typed-$((40+2))\n");
+    wait_server_text(&c, &right, "typed-42");
+    // The divider follows the mouse.
+    let ratio = || call(&c, "session.bootstrap", json!({}))["sessions"][0]["windows"][0]["layout"]["ratio"].as_f64().unwrap();
+    let before = ratio();
+    let p = e.wait(&c, "laid out", |p| (p["panes"][&right]["cols"].as_u64() > Some(20)).then(|| p.clone()));
+    let (x, y) = (p["panes"][&right]["at"][0].as_i64().unwrap() as i32, p["panes"][&right]["at"][1].as_i64().unwrap() as i32 + 60);
+    screen.drag(window, (x - 3, y), (x - 200, y), 1, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ratio() > before - 0.05 {
+        assert!(Instant::now() < deadline, "the divider stayed at {before}: {}", ratio());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // What was selected is pasted by the middle button.
+    let p = e.probe(&c);
+    let row = pane_text(&p, &right).lines().position(|l| l == "typed-42").unwrap() as i64;
+    screen.drag(window, cell_at(&p, &right, 0, row), cell_at(&p, &right, 8, row), 1, 0);
+    e.wait(&c, "selection", |p| p["panes"][&right]["selection"].as_str().is_some_and(|s| s.starts_with("typed-4")).then_some(()));
+    screen.text("echo again-");
+    screen.click(window, cell_at(&p, &right, 5, row + 3), 2, 0);
+    wait_server_text(&c, &right, "echo again-typed-4");
+}
+
+#[test]
+fn gui_dialogs_tabs_and_menus_by_hand() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "echo first; exec cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "attached", |p| (pane_text(p, &b).contains("first") && p["panes"][&b]["focused"] == true && p["panes"][&b]["input_enabled"] == true).then(|| p.clone()));
+    let window = screen.shown()[0].0;
+    // The first pane entry of the menu: under the four for editing.
+    screen.click(window, cell_at(&p, &b, 10, 5), 3, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while screen.shown().len() < 2 {
+        assert!(Instant::now() < deadline, "no menu");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    (0..5).for_each(|_| screen.key(0xff54, 0));
+    screen.key(0xff0d, 0);
+    let two = e.wait(&c, "split from the menu", |p| (p["panes"].as_object()?.len() == 2).then(|| p.clone()));
+    let right = two["panes"].as_object().unwrap().keys().find(|k| **k != b).unwrap().clone();
+    e.wait(&c, "its prompt", |p| (p["panes"][&right]["focused"] == true && pane_text(p, &right).contains('$')).then_some(()));
+    // A program runs in it: closing asks. Escape keeps it, the button closes.
+    screen.text("sleep 100\n");
+    std::thread::sleep(Duration::from_millis(500));
+    screen.key('W' as u32, CTRL | SHIFT);
+    e.wait(&c, "question", |p| (p["dialog"] == true).then_some(()));
+    screen.key(0xff1b, 0);
+    e.wait(&c, "kept", |p| (p["dialog"] == false && p["panes"].as_object()?.len() == 2).then_some(()));
+    e.wait(&c, "focus is back", |p| (p["panes"][&right]["focused"] == true).then_some(()));
+    // A tab, back and forth with the keys, and a name for it.
+    screen.key('T' as u32, CTRL | SHIFT);
+    e.wait(&c, "second tab", |p| (p["tabs"].as_array()?.len() == 2 && p["tabs"][1]["selected"] == true).then_some(()));
+    screen.key(0xff55, CTRL);
+    e.wait(&c, "the first again", |p| (p["tabs"][0]["selected"] == true).then_some(()));
+    screen.key(0xff56, CTRL);
+    e.wait(&c, "and the second", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    e.act(&c, "rename-tab", json!({}));
+    e.wait(&c, "asks for a name", |p| (p["dialog"] == true).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    screen.text("builds\n");
+    e.wait(&c, "named", |p| (p["dialog"] == false && p["tabs"][1]["title"].as_str()?.contains("builds")).then_some(()));
+    // The name there is selected: typing replaces it.
+    e.act(&c, "rename-tab", json!({}));
+    e.wait(&c, "asks again", |p| (p["dialog"] == true).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    screen.text("tests\n");
+    e.wait(&c, "renamed", |p| (p["dialog"] == false && p["tabs"][1]["title"] == "tests").then_some(()));
+    // Typing goes to its terminal afterwards.
+    let t = e.wait(&c, "terminal focused", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    screen.text("echo after-$((1+1))\n");
+    wait_server_text(&c, &t, "after-2");
+}
+
+#[test]
+fn gui_the_argument_form_by_keyboard() {
+    let mut e = Env::new(Some("hearth.action{ name = 'greet', args = { { name = 'who', required = true }, { name = 'times', type = 'integer' } }, run = function(a, ctx) hearth.api.terminal_send_text{ block = ctx.block, text = a.who .. '-' .. (a.times or 'none') .. '\\n' } end }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    e.act(&c, "greet", json!({}));
+    e.wait(&c, "form", |p| (p["dialog"] == true).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    screen.text("ann");
+    screen.key(0xff09, 0);
+    screen.text("3\n");
+    wait_server_text(&c, &b, "ann-3");
+}

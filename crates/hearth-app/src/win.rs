@@ -1857,6 +1857,8 @@ impl Win {
         d.add_responses(&[("cancel", "Cancel"), ("close", button)]);
         d.set_response_appearance("close", adw::ResponseAppearance::Destructive);
         d.set_default_response(Some("cancel"));
+        // Escape would answer "close" by itself, which is our button here.
+        d.set_close_response("cancel");
         let weak = Rc::downgrade(self);
         let then = Cell::new(Some(then));
         d.connect_response(None, move |_, r| {
