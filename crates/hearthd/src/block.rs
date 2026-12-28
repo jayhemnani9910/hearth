@@ -229,6 +229,8 @@ impl Block {
             inner.ring.drain(..drop);
             inner.ring_start += drop as u64;
         }
+        let Inner { model, owner, .. } = &mut *inner;
+        model.set_client(owner.as_deref());
         inner.model.advance(bytes);
         inner.last_output = Some(Instant::now());
         let frame = Frame::Data { sub: 0, offset, bytes: bytes.to_vec() };

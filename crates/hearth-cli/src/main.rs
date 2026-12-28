@@ -686,8 +686,19 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
                         let val = typed.unwrap_or(json!(v));
                         a.insert(k.to_string(), val);
                     }
-                    let v = c
-                        .call_timeout("action.run", json!({"name": name, "args": a, "block": std::env::var("HEARTH_BLOCK").ok()}), Duration::from_secs(600))
+                    let mut p = json!({"name": name, "args": a});
+                    if let Ok(b) = std::env::var("HEARTH_BLOCK") {
+                        p["block"] = json!(b);
+                    }
+                    let run = |p: &Value| c.call_timeout("action.run", p.clone(), Duration::from_secs(600));
+                    let v = run(&p)
+                        .or_else(|e| {
+                            if !Client::is_unknown_parameter(&e, "block") {
+                                return Err(e);
+                            }
+                            p.as_object_mut().unwrap().remove("block");
+                            run(&p)
+                        })
                         .unwrap_or_else(|e| die(exit_code(&e), e));
                     print(args, &v, |v| {
                         if !v["result"].is_null() {

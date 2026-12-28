@@ -483,7 +483,7 @@ fn load(path: &PathBuf) -> Result<(Lua, Loaded), String> {
     if let Some(src) = &src {
         // Bound the load too, so a loop in config.lua cannot hang the server.
         let deadline = Instant::now() + Duration::from_secs(5);
-        lua.set_hook(HookTriggers::new().every_nth_instruction(10_000), move |lua, _| {
+        lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), move |lua, _| {
             if Instant::now() > deadline {
                 return end_script(lua, "config.lua took longer than 5s to load");
             }
@@ -491,7 +491,7 @@ fn load(path: &PathBuf) -> Result<(Lua, Loaded), String> {
         })
         .map_err(|e| e.to_string())?;
         lua.load(src.as_str()).set_name(format!("@{}", path.display())).exec().map_err(|e| e.to_string())?;
-        lua.remove_hook();
+        lua.remove_global_hook();
     }
     in_config.store(false, Ordering::Relaxed);
     let d = decl.lk();
@@ -544,9 +544,10 @@ fn check_args(spec: &Value, args: &Value) -> Result<(), ApiError> {
 }
 
 /// Ends the running script, also when it catches errors: each instruction from
-/// here on fails, so those after a `pcall` do too.
+/// here on fails, so those after a `pcall` do too. The hooks are global ones:
+/// others do not count in a coroutine.
 fn end_script(lua: &Lua, why: &'static str) -> mlua::Result<VmState> {
-    lua.set_hook(HookTriggers::new().every_nth_instruction(1), move |_, _| Err(lerr(why)))?;
+    lua.set_global_hook(HookTriggers::new().every_nth_instruction(1), move |_, _| Err(lerr(why)))?;
     Err(lerr(why))
 }
 
@@ -562,7 +563,7 @@ fn run(lua: &Lua, name: &str, args: Value, context: Value, timeout: Duration, ca
     let f: Function = registry.get(name).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let deadline = Instant::now() + timeout;
     let c = cancel.clone();
-    let _ = lua.set_hook(HookTriggers::new().every_nth_instruction(1_000), move |lua, _| {
+    let _ = lua.set_global_hook(HookTriggers::new().every_nth_instruction(1_000), move |lua, _| {
         if c.load(Ordering::Relaxed) {
             return end_script(lua, "action cancelled");
         }
@@ -575,7 +576,7 @@ fn run(lua: &Lua, name: &str, args: Value, context: Value, timeout: Duration, ca
     let ctx = lua.to_value(&context).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     lua.set_app_data(ActionDeadline(deadline));
     let r = f.call::<LV>((largs, ctx));
-    lua.remove_hook();
+    lua.remove_global_hook();
     lua.remove_app_data::<ActionDeadline>();
     match r {
         Ok(v) => lua.from_value::<Value>(v).map_err(|e| ApiError::new(code::FAILED, e.to_string())),

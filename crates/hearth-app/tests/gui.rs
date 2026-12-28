@@ -797,6 +797,9 @@ fn gui_every_other_action_does_what_it_says() {
     e.act(&c, "copy", json!({}));
     e.act(&c, "test-clipboard", json!({}));
     e.wait(&c, "in the clipboard", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=copied-42").then_some(()));
+    // In the find bar, paste is for the bar.
+    e.act(&c, "test-find", json!({"signal": "stop-search"}));
+    e.wait(&c, "bar closed", |p| (p["find"]["open"] == false && p["panes"][&first]["focused"] == true).then_some(()));
     call(&c, "terminal.send_text", json!({"block": first, "text": "echo again-"}));
     e.act(&c, "paste", json!({}));
     // A long prompt wraps it.
@@ -1443,7 +1446,7 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     e.wait(&c, "notification from the other session", |p| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap_or("").contains("deployer needs your attention | Approve deploy?")).then_some(()));
     // What GNOME Shell does when it is clicked.
     let conn = gio::DBusConnection::for_address_sync(&format!("unix:path={}", bus.display()), gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION, None, gio::Cancellable::NONE).unwrap();
-    let target = vec![format!("1/{b2}").to_variant()];
+    let target = vec![format!("1/{b2}/local").to_variant()];
     let none = std::collections::HashMap::<String, gtk::glib::Variant>::new();
     conn.call_sync(Some("dev.hearth.Hearth"), "/dev/hearth/Hearth", "org.freedesktop.Application", "ActivateAction", Some(&("focus-block", target, none).to_variant()), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE).unwrap();
     e.wait(&c, "the terminal that asked", |p| (p["session"] == s2.as_str() && p["focused"] == b2.as_str()).then_some(()));
@@ -1620,8 +1623,9 @@ fn gui_p08_the_session_menu_switches_between_servers() {
     let mut far = Env::new(Some("hearth.bind('ctrl+shift+y', 'close-tab')"));
     far.start_daemon();
     let there = format!("unix:{}", far.sock().display());
-    let mut e = Env::new(Some(&format!("hearth.host{{ name = 'far', address = '{there}' }}\nhearth.bind('ctrl+shift+y', 'new-tab')")));
+    let mut e = Env::new(Some(&format!("hearth.host{{ name = 'far', address = '{there}' }}\nhearth.bind('ctrl+shift+y', 'new-tab')\nhearth.bind('ctrl+shift+u', 'toggle-remote-control')")));
     e.start_daemon();
+    let screen = Screen::new(e.display);
     let ((near_c, _rx), (far_c, _far_rx)) = (e.client(), far.client());
     let terminal = |c: &Client, name: &str| {
         let ids = call(c, "session.create", json!({"name": name, "command": ["sh", "-c", format!("echo this-is-{name}; exec cat")]}));
@@ -1635,8 +1639,17 @@ fn gui_p08_the_session_menu_switches_between_servers() {
         let from = if text == "far" { &near_c } else { &far_c };
         e.act(from, "test-session-menu", json!({"row": format!("host:{host}")}));
         let deadline = Instant::now() + Duration::from_secs(10);
+        let has_app = || call(c, "server.status", json!({}))["clients"].as_array().unwrap().iter().any(|c| c["kind"] == "app");
+        while !has_app() {
+            assert!(Instant::now() < deadline, "the app did not come to {host}; {}", e.app_log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Remote control was for the server before.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(c.call("client.action", json!({"action": "test-type", "args": {"text": ""}})).is_err());
+        screen.key('U' as u32, CTRL | SHIFT);
         while c.call("client.action", json!({"action": "test-type", "args": {"text": ""}})).is_err() {
-            assert!(Instant::now() < deadline, "the app did not come to {host}");
+            assert!(Instant::now() < deadline, "the app did not come to {host}; {}", e.app_log());
             std::thread::sleep(Duration::from_millis(50));
         }
         let p = e.wait(c, text, |p| (pane_text(p, b).contains(&format!("this-is-{text}")) && p["panes"][b]["input_enabled"] == true).then(|| p.clone()));
@@ -1714,8 +1727,17 @@ fn gui_real_shortcuts_and_mouse_clicks() {
     screen.drag(window, cell(&p, &b, 5, 0), cell(&p, &b, 9, 0), 1, 0);
     e.wait(&c, "selection", |p| p["panes"][&b]["selection"].as_str().is_some_and(|s| s.starts_with("this")).then_some(()));
     screen.key('C' as u32, CTRL | SHIFT);
-    e.act(&c, "test-clipboard", json!({}));
-    e.wait(&c, "copied", |p| p["log"].as_array()?.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("clipboard=this"))).then_some(()));
+    // The key and the question take different ways: ask until it is there.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        e.act(&c, "test-clipboard", json!({}));
+        std::thread::sleep(Duration::from_millis(50));
+        let p = e.probe(&c);
+        if p["log"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().starts_with("clipboard=this")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not copied: {}", p["log"]);
+    }
     // A link opens with Ctrl only.
     let at = cell(&p, &b, 8, 1);
     screen.click(window, at, 1, 0);
@@ -1753,4 +1775,47 @@ fn gui_p14_an_action_run_in_the_app_knows_its_terminal() {
     e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["input_enabled"] == true).then_some(()));
     e.act(&c, "test-key", json!({"keys": "ctrl+shift+y"}));
     e.wait(&c, "the split", |p| (p["panes"].as_object()?.len() == 2).then_some(()));
+}
+
+#[test]
+fn gui_copy_and_paste_in_the_find_bar_are_about_its_text() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "echo needle; exec cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (pane_text(p, &b).contains("needle") && p["panes"][&b]["focused"] == true).then_some(()));
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the bar", |p| (p["find"]["focused"] == true).then_some(()));
+    screen.text("needle");
+    e.wait(&c, "found", |p| (p["panes"][&b]["selection"].as_str()?.trim_end() == "needle").then_some(()));
+    for key in ['A', 'C', 'V', 'V'] {
+        screen.key(if key == 'A' { 'a' as u32 } else { key as u32 }, if key == 'A' { CTRL } else { CTRL | SHIFT });
+    }
+    // Twice in the bar now, so not found, and nothing went to the terminal.
+    e.wait(&c, "pasted into the bar", |p| (p["find"]["missing"] == true).then_some(()));
+    assert_eq!(server_text(&c, &b).matches("needle").count(), 1);
+}
+
+#[test]
+fn gui_a_stopped_server_is_not_started_again_unasked() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let screen = Screen::new(e.display);
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["input_enabled"] == true).then_some(()));
+    call(&c, "server.stop", json!({"force": true}));
+    let _ = e.daemon.take().unwrap().wait();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(std::os::unix::net::UnixStream::connect(e.sock()).is_err(), "it runs again");
+    // The app goes on when it is there again.
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.wait_app(&c);
+    drop(screen);
 }

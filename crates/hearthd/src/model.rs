@@ -15,7 +15,6 @@ use hearth_core::scan::{Piece, Segmenter, Seq};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_HISTORY: usize = 10_000;
@@ -45,6 +44,8 @@ struct Shared {
     rows: u16,
     /// Colors set by the program, as of its last query.
     colors: HashMap<usize, Rgb>,
+    /// The client the terminal is used from.
+    client: Option<String>,
 }
 
 #[derive(Clone)]
@@ -78,28 +79,50 @@ pub fn default_color(i: usize) -> Rgb {
     Rgb { r, g, b }
 }
 
-/// Foreground and background of the app's theme (`client.set`), as
-/// 0xRRGGBB each. Programs ask for them to choose light or dark colors.
-static THEME: AtomicU64 = AtomicU64::new(0xc5c8c6 << 32 | 0x1d1f21);
-
-pub fn set_theme(fg: u32, bg: u32) {
-    THEME.store((fg as u64) << 32 | bg as u64, Ordering::Relaxed);
+/// What a client told about its colors (`client.set`), each 0xRRGGBB.
+/// Programs ask for them, to choose light or dark ones.
+#[derive(Clone, Copy)]
+struct Colors {
+    foreground: u32,
+    background: u32,
+    base: Option<[u32; 16]>,
+    /// Its client left; kept only until another one says its colors.
+    gone: bool,
 }
 
-/// Its 16 base colors, once it said so.
-static PALETTE: Mutex<Option<[u32; 16]>> = Mutex::new(None);
+/// By client, the one that spoke last at the end.
+static COLORS: Mutex<Vec<(String, Colors)>> = Mutex::new(Vec::new());
 
-pub fn set_palette(colors: [u32; 16]) {
-    *PALETTE.lk() = Some(colors);
+pub fn set_client_colors(client: &str, theme: Option<(u32, u32)>, base: Option<[u32; 16]>) {
+    let mut all = COLORS.lk();
+    let old = all.iter().position(|(c, _)| c == client).map(|i| all.remove(i).1);
+    let mut colors = old.unwrap_or(Colors { foreground: 0xc5c8c6, background: 0x1d1f21, base: None, gone: false });
+    if let Some((f, b)) = theme {
+        (colors.foreground, colors.background) = (f, b);
+    }
+    colors.base = base.or(colors.base);
+    all.retain(|(_, c)| !c.gone);
+    all.push((client.to_string(), colors));
 }
 
-/// The answer to a color query, unless a program set that color itself.
-fn theme_color(i: usize) -> Rgb {
-    let t = THEME.load(Ordering::Relaxed);
-    let c = match i {
-        257 => t as u32,
-        256 | 258 => (t >> 32) as u32,
-        _ => match PALETTE.lk().and_then(|p| p.get(i).copied()) {
+pub fn forget_client_colors(client: &str) {
+    let mut all = COLORS.lk();
+    if all.len() > 1 {
+        all.retain(|(c, _)| c != client);
+    } else if let Some((_, c)) = all.first_mut().filter(|(c, _)| c == client) {
+        c.gone = true;
+    }
+}
+
+/// The answer to a color query, unless a program set that color itself: the
+/// colors of the client the terminal is used from, or else of the latest one.
+fn theme_color(i: usize, client: Option<&str>) -> Rgb {
+    let all = COLORS.lk();
+    let theirs = all.iter().find(|(c, _)| Some(c.as_str()) == client).or(all.last()).map(|(_, c)| *c);
+    let c = match (i, theirs) {
+        (257, t) => t.map_or(0x1d1f21, |t| t.background),
+        (256 | 258, t) => t.map_or(0xc5c8c6, |t| t.foreground),
+        (_, t) => match t.and_then(|t| t.base).and_then(|p| p.get(i).copied()) {
             Some(c) => c,
             None => return default_color(i),
         },
@@ -116,7 +139,7 @@ impl EventListener for Listener {
             Event::ResetTitle => Effect::Title(None),
             Event::Bell => Effect::Bell,
             Event::ClipboardStore(_, text) => Effect::Clipboard(text),
-            Event::ColorRequest(i, f) => Effect::Reply(f(s.colors.get(&i).copied().unwrap_or_else(|| theme_color(i))).into_bytes()),
+            Event::ColorRequest(i, f) => Effect::Reply(f(s.colors.get(&i).copied().unwrap_or_else(|| theme_color(i, s.client.as_deref()))).into_bytes()),
             Event::TextAreaSizeRequest(f) => {
                 let ws = WindowSize { num_lines: s.rows, num_cols: s.cols, cell_width: s.cell_w, cell_height: s.cell_h };
                 Effect::Reply(f(ws).into_bytes())
@@ -230,6 +253,13 @@ impl Model {
 
     pub fn alt_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    pub fn set_client(&mut self, client: Option<&str>) {
+        let mut s = self.shared.lk();
+        if s.client.as_deref() != client {
+            s.client = client.map(String::from);
+        }
     }
 
     pub fn set_cell_size(&mut self, w: u16, h: u16) {

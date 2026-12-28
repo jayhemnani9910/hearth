@@ -1978,10 +1978,12 @@ fn an_empty_name_is_not_a_window_or_session() {
 
 #[test]
 fn an_action_that_catches_its_timeout_still_ends() {
-    let d = Daemon::new(Some("hearth.set{ action_timeout_ms = 300 }\nhearth.action{ name = 'stuck', run = function() while true do pcall(function() while true do end end) end end }\nhearth.action{ name = 'fine', run = function() local n = 0; for i = 1, 1e5 do n = n + 1 end; return n end }"));
+    let d = Daemon::new(Some("hearth.set{ action_timeout_ms = 300 }\nhearth.action{ name = 'stuck', run = function() while true do pcall(function() while true do end end) end end }\nhearth.action{ name = 'aside', run = function() coroutine.wrap(function() while true do pcall(function() while true do end end) end end)() end }\nhearth.action{ name = 'fine', run = function() local n = 0; for i = 1, 1e5 do n = n + 1 end; return n end }"));
     let (c, _rx) = d.client();
     let t0 = Instant::now();
-    assert_eq!(c.call_timeout("action.run", json!({"name": "stuck"}), Duration::from_secs(10)).unwrap_err().code, "timeout");
+    for name in ["stuck", "aside"] {
+        assert_eq!(c.call_timeout("action.run", json!({"name": name}), Duration::from_secs(10)).unwrap_err().code, "timeout");
+    }
     assert!(t0.elapsed() < Duration::from_secs(5));
     assert_eq!(call(&c, "action.run", json!({"name": "fine"}))["result"], 100000);
 }
@@ -2056,4 +2058,54 @@ fn a_script_ends_with_its_server() {
     }
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("connection closed"), "{out:?}");
+}
+
+#[test]
+fn programs_get_the_colors_of_the_client_they_are_used_from() {
+    let d = Daemon::new(None);
+    let ((dark, _rx), (light, _rx2)) = (d.client(), d.client());
+    let ask = "stty raw -echo; echo ready; while head -c 1 >/dev/null; do printf '\\033]11;?\\033\\\\'; head -c 24 | tr -d '\\033'; echo; done";
+    let b = new_session(&dark, sh(ask));
+    wait_text(&dark, &b, "ready");
+    call(&dark, "client.set", json!({"foreground": "#ffffff", "background": "#101010"}));
+    call(&light, "client.set", json!({"foreground": "#000000", "background": "#fafafa"}));
+    let subs: Vec<u32> = [&dark, &light].iter().map(|c| call(c, "terminal.attach", json!({"block": b, "cols": 80, "rows": 24}))["sub"].as_u64().unwrap() as u32).collect();
+    // The light one came last, but it is typed in from the dark one.
+    dark.send_input(subs[0], 1, b"x").unwrap();
+    wait_text(&dark, &b, "1010/1010/1010");
+    light.send_input(subs[1], 1, b"x").unwrap();
+    wait_text(&dark, &b, "fafa/fafa/fafa");
+    drop(light);
+    // One that left does not decide any more.
+    std::thread::sleep(Duration::from_millis(200));
+    call(&dark, "terminal.send_text", json!({"block": b, "text": "x"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while call(&dark, "terminal.capture", json!({"block": b}))["content"].as_str().unwrap().matches("1010/1010/1010").count() < 2 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_cli_runs_actions_on_an_older_server() {
+    let dir = Daemon::dir();
+    let sock = dir.join("old.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    // As 0.1.3 answers: it knows no `block`.
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        proto::read_frame(&mut s).unwrap();
+        proto::write_frame(&mut s, &Frame::Json(json!({"type": "welcome", "client_id": "c1", "version": 1, "server": {"version": "0.1.3"}}))).unwrap();
+        while let Ok(Some(Frame::Json(r))) = proto::read_frame(&mut s) {
+            let mut a = json!({"type": "response", "id": r["id"], "ok": true, "result": if r["method"] == "action.list" { json!([]) } else { json!({"result": "ran"}) }});
+            if !r["params"]["block"].is_null() {
+                a = json!({"type": "response", "id": r["id"], "ok": false, "error": {"code": "invalid_params", "message": "action.run: unknown parameter 'block'"}});
+            }
+            proto::write_frame(&mut s, &Frame::Json(a)).unwrap();
+        }
+    });
+    let mut cmd = Command::new(bin("hearth"));
+    cmd.args(["action", "run", "x"]).envs(Daemon::env_for(&dir)).env("HEARTH_SOCKET", &sock).env("HEARTH_BLOCK", "b1");
+    let out = cmd.output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ran"), "{out:?}");
 }

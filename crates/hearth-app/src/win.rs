@@ -50,14 +50,17 @@ thread_local! {
     static WINDOWS: RefCell<Vec<(u32, Rc<Win>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Target of the `app.focus-block` action: "<window id>/<block>".
+/// Target of the `app.focus-block` action: "<window id>/<block>/<host>".
 pub fn focus_from_notification(target: &str) {
-    let Some((id, block)) = target.split_once('/') else { return };
+    let mut parts = target.splitn(3, '/');
+    let (Some(id), Some(block), host) = (parts.next(), parts.next(), parts.next().unwrap_or("local").to_string()) else { return };
     let win = WINDOWS.with(|ws| ws.borrow().iter().find(|(i, _)| i.to_string() == id).map(|(_, w)| w.clone()));
     if let Some(w) = win {
         w.ui.window.present();
         let block = block.to_string();
         w.with(move |w, s| match s.session_of_block(&block) {
+            // It shows another host by now, where the same id is something else.
+            _ if s.host != host => w.toast(s, &format!("That was a terminal on {host}")),
             Some(sid) if s.session.as_ref() != Some(&sid) => {
                 s.select_window = s.window_in(&sid, &block);
                 s.focus_block = Some(block);
@@ -194,6 +197,8 @@ pub struct State {
     unacked: BTreeMap<u64, String>,
     remote_control: bool,
     focused: Option<String>,
+    /// Someone stopped the server: it is not started again without being asked.
+    stopped: bool,
     select_window: Option<String>,
     focus_block: Option<String>,
     font_scale: f64,
@@ -226,11 +231,12 @@ pub fn target_for(host: &str) -> Result<Target, String> {
     }
 }
 
-fn connect_blocking(host: String) -> Connected {
+/// `start`: when it is this computer's server and it does not run, start it.
+fn connect_blocking(host: String, start: bool) -> Connected {
     let target = target_for(&host).map_err(ConnectError::Io)?;
     let local_default = matches!(&target, Target::Unix(p) if *p == hearth_core::paths::socket_path());
     match Client::connect(&target, "app", "hearth-app") {
-        Err(ConnectError::NoServer(_)) if local_default => {
+        Err(ConnectError::NoServer(_)) if local_default && start => {
             hearth_core::conn::ensure_local_server()?;
             Client::connect(&target, "app", "hearth-app")
         }
@@ -252,6 +258,20 @@ const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?:\([^\s()<>"'`]*\)|[^\s()<>"'`]
 /// The link under a point: one the program marked (OSC 8), or plain text.
 fn link_at(term: &vte::Terminal, x: f64, y: f64) -> Option<glib::GString> {
     term.check_hyperlink_at(x, y).or_else(|| term.check_match_at(x, y).0)
+}
+
+/// The text of a link says nothing about where it goes, and the program that
+/// wrote it may run elsewhere: only the web, mail, and files of this computer.
+fn may_open(uri: &str, local: bool) -> bool {
+    let (scheme, rest) = uri.split_once(':').unwrap_or_default();
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" | "ftp" | "mailto" => true,
+        "file" => {
+            let host = rest.strip_prefix("//").and_then(|r| r.split('/').next()).unwrap_or("");
+            local && (matches!(host, "" | "localhost") || host == glib::host_name().as_str())
+        }
+        _ => false,
+    }
 }
 
 fn dropped(term: &vte::Terminal, value: &glib::Value) -> bool {
@@ -305,6 +325,7 @@ impl Win {
                 unacked: BTreeMap::new(),
                 remote_control: opts.remote_control,
                 focused: None,
+                stopped: false,
                 select_window: None,
                 focus_block: None,
                 font_scale: 1.0,
@@ -575,6 +596,10 @@ impl Win {
         });
     }
 
+    fn in_search(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.is_ancestor(&self.ui.search_entry))
+    }
+
     /// Selects the next match of the find bar's text in the focused pane, as
     /// typed; upper and lower case only count when there is a capital.
     fn find(self: &Rc<Win>, s: &mut State, older: bool) {
@@ -697,10 +722,10 @@ impl Win {
         match &s.conn {
             Conn::Down { next } if Instant::now() >= *next => {
                 let (tx, rx) = std::sync::mpsc::channel();
-                let host = s.host.clone();
+                let (host, start) = (s.host.clone(), !s.stopped);
                 let wake = self.waker();
                 std::thread::spawn(move || {
-                    let _ = tx.send(connect_blocking(host));
+                    let _ = tx.send(connect_blocking(host, start));
                     wake();
                 });
                 s.conn = Conn::Connecting(rx);
@@ -842,8 +867,11 @@ impl Win {
             v.sort();
             text.push_str(&format!(" Input sent to {} was not confirmed.", v.join(", ")));
         }
+        if s.stopped && s.host == "local" {
+            text = "The server was stopped.".into();
+        }
         self.ui.banner.set_title(&text);
-        self.ui.banner.set_button_label(Some("Reconnect now"));
+        self.ui.banner.set_button_label(Some(if s.stopped && s.host == "local" { "Start it" } else { "Reconnect now" }));
         self.ui.banner.set_revealed(true);
         if was_up {
             s.log.push(text);
@@ -854,6 +882,7 @@ impl Win {
     fn on_connected(self: &Rc<Win>, s: &mut State) {
         let Conn::Up(c, _) = &s.conn else { return };
         s.retry = FIRST_RETRY;
+        s.stopped = false;
         let welcome = c.welcome.clone();
         s.client_id = welcome["client_id"].as_str().unwrap_or("").into();
         let inc = welcome["server"]["incarnation"].as_str().unwrap_or("").to_string();
@@ -894,7 +923,7 @@ impl Win {
     fn ask_local_config(self: &Rc<Win>) {
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let ask = || connect_blocking("local".into()).ok()?.0.call("config.get", json!({})).ok();
+            let ask = || connect_blocking("local".into(), true).ok()?.0.call("config.get", json!({})).ok();
             if let (Ok(Some(mut cfg)), Some(w)) = (gio::spawn_blocking(ask).await, w.upgrade()) {
                 drop_zero_bytes(&mut cfg);
                 w.with(move |w, s| w.apply_local(s, cfg));
@@ -1166,6 +1195,7 @@ impl Win {
             }
             "config.reloaded" => self.load_config(s),
             "server.stopping" => {
+                s.stopped = true;
                 self.ui.banner.set_title("The server is stopping");
                 self.ui.banner.set_revealed(true);
             }
@@ -1191,9 +1221,9 @@ impl Win {
         if let Some(m) = &msg {
             n.set_body(Some(m));
         }
-        n.set_default_action_and_target_value("app.focus-block", Some(&format!("{}/{block}", self.id).to_variant()));
+        n.set_default_action_and_target_value("app.focus-block", Some(&format!("{}/{block}/{}", self.id, s.host).to_variant()));
         if let Some(app) = self.ui.window.application() {
-            app.send_notification(Some(&format!("hearth-{block}")), &n);
+            app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
         s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
     }
@@ -1252,6 +1282,12 @@ impl Win {
         self.outbox.borrow_mut().clear();
         (s.focused, s.select_window, s.focus_block) = (None, None, None);
         s.config = Value::Null;
+        s.stopped = false;
+        // It was allowed for the server before, not for this one.
+        s.remote_control = false;
+        if let Some(a) = self.ui.window.lookup_action("remote-control") {
+            a.change_state(&false.to_variant());
+        }
         s.session = None;
         s.sessions.clear();
         s.host = host;
@@ -1570,7 +1606,12 @@ impl Win {
             }
             if let Some(uri) = link_at(&t, x, y) {
                 g.set_state(gtk::EventSequenceState::Claimed);
-                if let (Some(_), Some(w)) = (probe_path(), weak.upgrade()) {
+                let Some(w) = weak.upgrade() else { return };
+                let shown = uri.clone();
+                if !w.st.try_borrow().is_ok_and(|s| may_open(&uri, s.host == "local")) {
+                    return w.with(move |w, s| w.toast(s, &format!("Not opened: {shown}")));
+                }
+                if probe_path().is_some() {
                     // Tests must not open a browser.
                     return w.with(move |_, s| s.log.push(format!("open {uri}")));
                 }
@@ -1978,6 +2019,23 @@ impl Win {
                     None => palette::prompt(self, "Rename Session", &current, move |w, s, n| w.call_toast(s, "session.rename", json!({"session": sid, "name": n}))),
                 }
             }
+            // In the find bar these are about its text. Copy with nothing
+            // selected there takes the match.
+            "paste" if self.in_search() => {
+                let e = self.ui.search_entry.clone();
+                self.ui.window.clipboard().read_text_async(gio::Cancellable::NONE, move |r| {
+                    let Ok(Some(text)) = r else { return };
+                    e.delete_selection();
+                    let mut at = e.position();
+                    e.insert_text(text.lines().next().unwrap_or(""), &mut at);
+                    e.set_position(at);
+                });
+            }
+            "select-all" if self.in_search() => self.ui.search_entry.select_region(0, -1),
+            "copy" if self.in_search() && self.ui.search_entry.selection_bounds().is_some() => {
+                let (e, (from, to)) = (&self.ui.search_entry, self.ui.search_entry.selection_bounds().unwrap());
+                self.ui.window.clipboard().set_text(&e.chars(from, to));
+            }
             "copy" => {
                 if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
                     p.term.copy_clipboard_format(vte::Format::Text);
@@ -2049,6 +2107,7 @@ impl Win {
                 }
             }
             "reconnect" => {
+                s.stopped = false;
                 if let Conn::Down { .. } = s.conn {
                     s.conn = Conn::Down { next: Instant::now() };
                     self.wake();
@@ -2206,7 +2265,7 @@ impl Win {
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
-            "find": {"open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.is_ancestor(&self.ui.search_entry))},
+            "find": {"text": self.ui.search_entry.text().to_string(), "open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": self.in_search()},
             "dialog": self.ui.window.visible_dialog().is_some(), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
@@ -2227,6 +2286,7 @@ impl State {
         self.subs.clear();
         self.orphans.clear();
         self.last_sub = 0;
+        self.seq = 0;
         self.unacked.clear();
     }
 
@@ -2615,6 +2675,17 @@ fn build_ui(app: &adw::Application) -> Ui {
 mod tests {
     use super::*;
     use hearth_core::keys::parse_sequence;
+
+    #[test]
+    fn links_open_the_web_and_own_files_only() {
+        for (uri, here, there) in [
+            ("https://example.com", true, true), ("HTTP://x", true, true), ("mailto:a@b", true, true),
+            ("file:///etc/hosts", true, false), ("file://localhost/x", true, false), ("file://other.example/x", false, false),
+            ("smb://x/y", false, false), ("javascript:1", false, false), ("nothing", false, false),
+        ] {
+            assert_eq!((may_open(uri, true), may_open(uri, false)), (here, there), "{uri}");
+        }
+    }
 
     #[test]
     fn a_key_on_a_non_latin_layout_is_also_its_latin_one() {

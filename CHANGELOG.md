@@ -79,6 +79,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Backspace sent Ctrl-H: programs without line editing (`cat`, password prompts) and emacs did not take it as Backspace.
 - Ctrl+Space sent nothing.
 - Ctrl+click on a link did nothing.
+- Ctrl+Shift+V in the find bar pasted into the terminal behind it.
+- An open window started the server again half a second after `hearth server stop`. It now waits until asked.
+- Remote control stayed on when a window went to another host, so that server could drive it.
+- A click on a notification could go to a terminal with the same id on another host.
+- Links marked by a program (OSC 8) open only the web, mail, and files of this computer.
+- Programs asking for the colors got those of the app that connected last. They get those of the app they are used from.
+- An action's time limit did not count in a coroutine.
 - After choosing another host in the session menu, terminals stayed blank until something new was printed.
 - When the server on a host reached over ssh crashed, the app and `hearth attach` went on as if connected.
 - `hearth capture --history` of a very long scrollback cut the connection. It now leaves out the oldest lines and says so.

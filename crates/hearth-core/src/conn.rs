@@ -500,6 +500,12 @@ impl Client {
         }
     }
 
+    /// Whether a server refused a call only because it does not know this
+    /// parameter: it is older, and may do without.
+    pub fn is_unknown_parameter(e: &ApiError, name: &str) -> bool {
+        e.message.contains(&format!("unknown parameter '{name}'"))
+    }
+
     pub fn send_input(&self, sub: u32, seq: u64, bytes: &[u8]) -> Result<(), ApiError> {
         self.send(&Frame::Input { sub, seq, bytes: bytes.to_vec() })
     }

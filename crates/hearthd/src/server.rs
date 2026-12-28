@@ -427,6 +427,7 @@ impl Server {
             })
         };
         if let Some((cid, blocks)) = info {
+            crate::model::forget_client_colors(&cid);
             for b in blocks {
                 b.detach(conn_id, None);
                 b.release_owner(&cid);

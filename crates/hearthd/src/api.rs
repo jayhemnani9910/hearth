@@ -199,6 +199,10 @@ fn newest_lines(text: String, start: &str) -> (String, bool) {
     for line in body.split_inclusive('\n').rev() {
         n += json_len(line);
         if n > MAX_CAPTURE {
+            // One line alone can be too long: its end, then.
+            if from == body.len() && start.is_empty() {
+                from = (body.len() - MAX_CAPTURE / 6..).find(|i| body.is_char_boundary(*i)).unwrap();
+            }
             break;
         }
         from -= line.len();
@@ -675,12 +679,13 @@ impl Server {
             }
             "client.set" => {
                 if !p["foreground"].is_null() || !p["background"].is_null() {
-                    crate::model::set_theme(color(p, "foreground")?, color(p, "background")?);
+                    crate::model::set_client_colors(ctx.client.as_deref().unwrap_or(""), Some((color(p, "foreground")?, color(p, "background")?)), None);
                 }
                 if let Some(list) = p["palette"].as_array() {
                     let colors: Option<Vec<u32>> = list.iter().map(|c| hex_color(c.as_str()?)).collect();
                     let colors = colors.and_then(|c| <[u32; 16]>::try_from(c).ok());
-                    crate::model::set_palette(colors.ok_or_else(|| ApiError::new(code::INVALID, "palette must be 16 times #rrggbb"))?);
+                    let colors = colors.ok_or_else(|| ApiError::new(code::INVALID, "palette must be 16 times #rrggbb"))?;
+                    crate::model::set_client_colors(ctx.client.as_deref().unwrap_or(""), None, Some(colors));
                 }
                 let mut core = self.core.lk();
                 if let Some(c) = core.clients.get_mut(&ctx.conn_id) {

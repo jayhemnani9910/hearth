@@ -4,6 +4,7 @@ use crate::actions::BUILTIN;
 use crate::win::{State, Win};
 use adw::prelude::*;
 use gtk::glib;
+use hearth_core::conn::Client;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -312,10 +313,20 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
 }
 
 fn call_action(w: &Rc<Win>, s: &mut State, name: String, args: Value) {
-    let n = name.clone();
-    w.call(s, "action.run", json!({"name": name, "args": args, "block": w.focused_block(s)}), move |w, s, r| {
-        if let Err(e) = r {
-            w.toast(s, &format!("{n}: {}", e.message));
+    let mut p = json!({"name": name, "args": args});
+    if let Some(b) = w.focused_block(s) {
+        p["block"] = json!(b);
+    }
+    run_on_server(w, s, p);
+}
+
+fn run_on_server(w: &Rc<Win>, s: &mut State, mut p: Value) {
+    w.call(s, "action.run", p.clone(), move |w, s, r| match r {
+        Err(e) if Client::is_unknown_parameter(&e, "block") => {
+            p.as_object_mut().unwrap().remove("block");
+            run_on_server(w, s, p);
         }
+        Err(e) => w.toast(s, &format!("{}: {}", p["name"].as_str().unwrap_or(""), e.message)),
+        Ok(_) => {}
     });
 }
