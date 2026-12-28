@@ -212,6 +212,42 @@ fn p01_cli_autostarts_a_personal_server_offline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// In one cgroup, a program that runs out of memory takes all terminals along.
+#[test]
+fn each_terminal_has_a_systemd_scope() {
+    let manager = Command::new("systemctl").args(["--user", "show-environment"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if !manager.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: no systemd user manager");
+        return;
+    }
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let own = std::fs::read_to_string(format!("/proc/{}/cgroup", d.child.as_ref().unwrap().id())).unwrap();
+    let mut seen = vec![own.trim().to_string()];
+    for _ in 0..2 {
+        // Read by the program itself, as the first thing it does.
+        let b = new_session(&c, sh("cat /proc/self/cgroup; echo rea''dy; exec sleep 60"));
+        wait_text(&c, &b, "ready");
+        let info = call(&c, "block.info", json!({"block": b}));
+        let cgroup = std::fs::read_to_string(format!("/proc/{}/cgroup", info["pid"])).unwrap().trim().to_string();
+        assert!(cgroup.ends_with(&format!("/hearth-{}.scope", info["generation"].as_str().unwrap())), "{cgroup}");
+        let shown = call(&c, "terminal.capture", json!({"block": b, "join": true}))["content"].as_str().unwrap().to_string();
+        assert!(shown.contains(&cgroup), "it was there from the start: {shown}");
+        assert!(!seen.contains(&cgroup));
+        seen.push(cgroup);
+    }
+    // Nothing stays behind, also when the server ends.
+    call(&c, "server.stop", json!({"force": true}));
+    for g in &seen[1..] {
+        let dir = PathBuf::from(format!("/sys/fs/cgroup{}", g.trim_start_matches("0::")));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while dir.exists() {
+            assert!(Instant::now() < deadline, "{} is still there", dir.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 // ---- P03: exact terminal state on attach ----------------------------------
 
 #[test]

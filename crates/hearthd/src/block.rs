@@ -5,6 +5,7 @@ use crate::sync::Lock;
 use crate::conn::ConnOut;
 use crate::model::{Effect, Model};
 use crate::pty::{self, SpawnSpec};
+use crate::scope::Scope;
 use hearth_core::proto::Frame;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -93,7 +94,12 @@ pub fn now_ms() -> u64 {
 
 impl Block {
     pub fn spawn(id: String, generation: String, spec: SpawnSpec, history: usize, notify: Sender<Notice>) -> std::io::Result<Arc<Block>> {
-        let sp = pty::spawn(&spec)?;
+        let mut scope = None;
+        let sp = pty::spawn(&spec, |pid| scope = Scope::enter(pid, &generation, &id)).inspect_err(|_| {
+            if let Some(s) = &scope {
+                s.close();
+            }
+        })?;
         let reader = File::from(sp.master.try_clone()?);
         let mut writer = File::from(sp.master.try_clone()?);
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -146,6 +152,10 @@ impl Block {
         std::thread::Builder::new().name(format!("wait-{id}")).spawn(move || {
             let (code, signal) = pty::wait(b.pid);
             let info = ExitInfo { code, signal, at_ms: now_ms() };
+            // Before anyone hears of the exit: the server may end then.
+            if let Some(s) = scope {
+                s.close();
+            }
             let changed = {
                 let mut inner = b.inner.lk();
                 inner.exit = Some(info.clone());

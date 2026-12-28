@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Each terminal runs in a systemd scope of its own (`hearth-*.scope`), so systemd no longer ends the server and all other terminals when a program in one runs out of memory.
 - Closing a pane asks first when a program is running in it.
 - All windows are one process. Running `hearth-app` again opens a window in it.
 
