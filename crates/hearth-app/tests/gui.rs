@@ -717,6 +717,36 @@ fn gui_programs_are_told_the_colors_of_the_app() {
 }
 
 #[test]
+fn gui_font_and_colors_come_from_the_config() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    let ask = |n: &str, want: &str| {
+        send(&c, &b, &format!(r"clear; printf '\033]{n};?\033\\'; IFS= read -rs -d '\' x; echo is-${{x#*rgb:}}"));
+        wait_server_text(&c, &b, "is-");
+        let text = server_text(&c, &b);
+        assert!(text.contains(want), "OSC {n}: {text}");
+    };
+    // Unset: what VTE itself draws.
+    ask("4;1", "is-c0c0/0000/0000");
+    ask("4;9", "is-ffff/3f3f/3f3f");
+    let palette: Vec<String> = (0..16).map(|i| format!("'#0102{i:02x}'")).collect();
+    let cfg = format!("hearth.set{{ font = 'Monospace 17', foreground = '#aabbcc', background = '#102030', palette = {{ {} }} }}", palette.join(", "));
+    std::fs::write(e.dir.join("cfg/config.lua"), cfg).unwrap();
+    assert_eq!(call(&c, "config.reload", json!({}))["diagnostics"], json!([]));
+    e.wait(&c, "the new font", |p| (p["panes"][&b]["font"] == "Monospace 17").then_some(()));
+    ask("4;9", "is-0101/0202/0909");
+    ask("11", "is-1010/2020/3030");
+    // A mistake is reported, and the rest still counts.
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ font = 'Monospace 9', background = 'blue', palette = { '#000000' } }").unwrap();
+    assert_eq!(call(&c, "config.reload", json!({}))["diagnostics"].as_array().unwrap().len(), 2);
+    e.wait(&c, "the font", |p| (p["panes"][&b]["font"] == "Monospace 9").then_some(()));
+}
+
+#[test]
 fn gui_sessions_are_in_order_and_ended_terminals_say_how() {
     let mut e = Env::new(None);
     e.start_daemon();

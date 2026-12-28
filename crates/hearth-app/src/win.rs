@@ -140,6 +140,9 @@ pub struct State {
     /// Host bookmarks from this computer's own server. A remote server's list
     /// is never offered: an address can name a local command (`cmd:`).
     hosts: Vec<(String, String)>,
+    /// This computer's config: keys, hosts, font and colors come from it, also
+    /// in a window on another host.
+    local: Value,
     pub keymap: Keymap,
     panes: HashMap<String, Pane>,
     subs: HashMap<u32, String>,
@@ -168,10 +171,8 @@ pub struct Options {
     pub remote_control: bool,
     /// Start a new session once connected, instead of showing an existing one.
     pub new_session: bool,
-    /// Host bookmarks already known (a new window opened from a remote one).
-    pub hosts: Vec<(String, String)>,
-    /// This computer's config, when known (same).
-    pub keymap: Keymap,
+    /// This computer's config, when known (a new window opened from another).
+    pub config: Value,
 }
 
 fn probe_path() -> Option<String> {
@@ -219,8 +220,9 @@ impl Win {
                 sessions: BTreeMap::new(),
                 seq: 0,
                 config: Value::Null,
-                hosts: opts.hosts,
-                keymap: opts.keymap,
+                hosts: vec![],
+                keymap: Keymap::default(),
+                local: Value::Null,
                 retry: FIRST_RETRY,
                 panes: HashMap::new(),
                 subs: HashMap::new(),
@@ -244,6 +246,7 @@ impl Win {
             wake_queued: std::sync::Arc::default(),
             size_check_queued: Cell::new(false),
         });
+        win.st.borrow_mut().use_local(opts.config);
         win.wire();
         WINDOWS.with(|ws| ws.borrow_mut().push((win.id, win.clone())));
         // The loop sleeps until the connection has something (see `waker`).
@@ -415,7 +418,7 @@ impl Win {
         adw::StyleManager::default().connect_dark_notify(move |_| {
             if let Some(w) = w.upgrade() {
                 w.with(|w, s| {
-                    s.panes.values().for_each(|p| apply_colors(&p.term));
+                    s.panes.values().for_each(|p| s.style(&p.term));
                     w.send_theme(s);
                 });
             }
@@ -761,8 +764,9 @@ impl Win {
     /// Programs ask the server for the background color. An older server
     /// refuses this and keeps answering with its own.
     fn send_theme(self: &Rc<Win>, s: &mut State) {
-        let (fg, bg) = theme();
+        let (fg, bg, palette) = s.colors();
         self.call(s, "client.set", json!({"foreground": fg, "background": bg}), |_, _, _| {});
+        self.call(s, "client.set", json!({"palette": palette}), |_, _, _| {});
     }
 
     fn load_config(self: &Rc<Win>, s: &mut State) {
@@ -774,13 +778,9 @@ impl Win {
                 // Another host must not decide what the keys here do (paste,
                 // say), nor which commands its bookmarks run.
                 if local && s.host == "local" {
-                    s.keymap = Keymap::from_config(&cfg);
-                    s.hosts = cfg["hosts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|h| Some((h["address"].as_str()?.to_string(), h["name"].as_str()?.to_string())))
-                        .collect();
+                    s.use_local(cfg.clone());
+                    s.panes.values().for_each(|p| s.style(&p.term));
+                    w.send_theme(s);
                 }
                 if let Some(e) = cfg["error"].as_str() {
                     w.toast(s, &format!("config error: {e}"));
@@ -1161,7 +1161,7 @@ impl Win {
         }
         for (id, info) in &blocks {
             if !s.panes.contains_key(id) {
-                let p = self.make_pane(id, s.font_scale, s.history());
+                let p = self.make_pane(id, s);
                 s.panes.insert(id.clone(), p);
             }
             let p = s.panes.get_mut(id).unwrap();
@@ -1316,16 +1316,16 @@ impl Win {
         }
     }
 
-    fn make_pane(self: &Rc<Win>, block: &str, font_scale: f64, history: i64) -> Pane {
+    fn make_pane(self: &Rc<Win>, block: &str, s: &State) -> Pane {
         let term = vte::Terminal::new();
         term.set_hexpand(true);
         term.set_vexpand(true);
-        term.set_scrollback_lines(history);
+        term.set_scrollback_lines(s.history());
         term.set_allow_hyperlink(true);
-        term.set_font_scale(font_scale);
+        term.set_font_scale(s.font_scale);
         term.set_input_enabled(false);
         term.set_context_menu_model(Some(&context_menu()));
-        apply_colors(&term);
+        s.style(&term);
         let title = gtk::Label::new(Some(block));
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_hexpand(true);
@@ -1697,12 +1697,10 @@ impl Win {
                 if let Some(app) = self.ui.window.application().and_downcast::<adw::Application>() {
                     let host = s.host.clone();
                     let rc = s.remote_control;
-                    let (hosts, mut keymap) = (s.hosts.clone(), s.keymap.clone());
-                    keymap.mode = None;
-                    keymap.pending.clear();
+                    let config = s.local.clone();
                     glib::idle_add_local_once(move || {
                         // The window is not connected yet: it creates the session on bootstrap.
-                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, hosts, keymap });
+                        Win::new(&app, Options { host, session: None, remote_control: rc, new_session: true, config });
                     });
                 }
             }
@@ -1952,7 +1950,7 @@ impl Win {
                     "focused": p.term.has_focus(), "input_enabled": p.term.is_input_enabled(),
                     "title": p.title.text().to_string(), "status": p.status.text().to_string(), "note": p.note.text().to_string(),
                     "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(), "selection": p.term.text_selected(vte::Format::Text).map(|t| t.to_string()),
-                    "font_scale": p.term.font_scale(), "fed": [p.fed.0, p.fed.1],
+                    "font_scale": p.term.font_scale(), "font": p.term.font().map(|f| f.to_string()), "fed": [p.fed.0, p.fed.1],
                 }),
             );
         }
@@ -2043,6 +2041,40 @@ impl State {
     /// Lines of scrollback, as the server keeps them (`history` in config.lua).
     fn history(&self) -> i64 {
         self.config["settings"]["history"].as_i64().unwrap_or(10_000)
+    }
+
+    fn use_local(&mut self, cfg: Value) {
+        self.keymap = Keymap::from_config(&cfg);
+        let hosts = cfg["hosts"].as_array().into_iter().flatten();
+        self.hosts = hosts.filter_map(|h| Some((h["address"].as_str()?.to_string(), h["name"].as_str()?.to_string()))).collect();
+        self.local = cfg;
+    }
+
+    /// Foreground, background and the 16 base colors. Unless config.lua sets
+    /// them, the first two follow the desktop's light/dark style and the
+    /// others are VTE's own.
+    fn colors(&self) -> (String, String, Vec<String>) {
+        let look = &self.local["settings"]["look"];
+        let (fg, bg) = if adw::StyleManager::default().is_dark() { ("#ffffff", "#1e1e1e") } else { ("#1e1e1e", "#ffffff") };
+        let or = |k: &str, d: &str| look[k].as_str().unwrap_or(d).to_string();
+        let set: Vec<String> = look["palette"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(String::from)).collect();
+        let palette = if set.len() == 16 {
+            set
+        } else {
+            let part = |i: u8, bit: u8| (if i & bit != 0 { 0xc0 } else { 0 }) + (if i > 7 { 0x3f } else { 0 });
+            (0..16).map(|i| format!("#{:02x}{:02x}{:02x}", part(i, 1), part(i, 2), part(i, 4))).collect()
+        };
+        (or("foreground", fg), or("background", bg), palette)
+    }
+
+    /// The font and colors of a terminal.
+    fn style(&self, term: &vte::Terminal) {
+        let (fg, bg, palette) = self.colors();
+        let rgba = |c: &String| gdk::RGBA::parse(c.as_str()).unwrap_or(gdk::RGBA::BLACK);
+        let palette: Vec<gdk::RGBA> = palette.iter().map(rgba).collect();
+        term.set_colors(Some(&rgba(&fg)), Some(&rgba(&bg)), &palette.iter().collect::<Vec<_>>());
+        let font = self.local["settings"]["look"]["font"].as_str().map(gtk::pango::FontDescription::from_string);
+        term.set_font(font.as_ref());
     }
 
     pub fn config(&self) -> &Value {
@@ -2177,17 +2209,6 @@ fn refresh_pane_header(p: &mut Pane, client_id: &str) {
         notes.push(format!("sized {}×{} by another viewer", p.pty.0, p.pty.1));
     }
     p.note.set_text(&notes.join(" · "));
-}
-
-/// Terminal foreground and background: they follow the desktop's light/dark style.
-fn theme() -> (&'static str, &'static str) {
-    if adw::StyleManager::default().is_dark() { ("#ffffff", "#1e1e1e") } else { ("#1e1e1e", "#ffffff") }
-}
-
-fn apply_colors(term: &vte::Terminal) {
-    let (fg, bg) = theme();
-    let rgba = |s: &str| gdk::RGBA::parse(s).unwrap();
-    term.set_colors(Some(&rgba(fg)), Some(&rgba(bg)), &[]);
 }
 
 fn context_menu() -> gio::Menu {

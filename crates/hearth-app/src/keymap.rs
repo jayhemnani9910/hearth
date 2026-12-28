@@ -48,7 +48,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+0", "font-reset"),
 ];
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Keymap {
     pub bindings: Vec<Binding>,
     /// Mode name -> exclusive.
