@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - New terminals get the display, D-Bus and ssh agent of the current login, not those from when the server started.
 - A tailnet connection whose other end vanished (sleep, another network) is noticed after about 30 seconds.
 - An unreachable host was tried again about twice a second for as long as the window was open.
+- `hearth attach` over a slow link kept all output in memory and scrolled on long after Ctrl-C. It now skips to the current screen, and so does the app.
 - Keys typed while a pane that fell behind was catching up were lost, Ctrl-C included.
 - A pane could stay frozen when it fell behind just as it was attached.
 - A busy connection's byte count crept up until the server cut the link for no reason.

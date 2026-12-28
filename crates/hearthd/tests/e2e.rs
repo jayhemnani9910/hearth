@@ -1086,6 +1086,43 @@ fn cli_never_uses_its_own_terminals_id_on_another_server() {
     assert_eq!(run(&["info"]), Some(0));
 }
 
+/// A phone over ssh, a program that prints without end, and Ctrl-C.
+#[test]
+fn cli_attach_to_a_slow_terminal_stays_close_to_the_program() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("trap : INT; echo ready; read x; yes some words to print; echo stopped-$((1+1)); exec sleep 60"));
+    wait_text(&c, &b, "ready");
+    let mut cmd = Command::new(bin("hearth"));
+    cmd.args(["attach", "-t", &b]).envs(Daemon::env_for(&d.dir)).env_remove("HEARTH_BLOCK").env_remove("HEARTH_SERVER");
+    let mut a = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = a.stdout.take().unwrap();
+    let (tx, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // 200 kB a second.
+        let (mut buf, mut last) = ([0; 4000], String::new());
+        while let Ok(n @ 1..) = std::io::Read::read(&mut out, &mut buf) {
+            last.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if last.contains("stopped-2") {
+                let _ = tx.send(());
+            }
+            last = last.chars().skip(last.chars().count().saturating_sub(20)).collect();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let mut keys = a.stdin.take().unwrap();
+    keys.write_all(b"\r").unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    let status = std::fs::read_to_string(format!("/proc/{}/status", a.id())).unwrap();
+    let mb = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap().trim().trim_end_matches(" kB").parse::<u32>().unwrap() / 1024;
+    keys.write_all(b"\x03").unwrap();
+    let r = seen.recv_timeout(Duration::from_secs(8));
+    let _ = a.kill();
+    let _ = a.wait();
+    assert!(r.is_ok(), "still showing old output 8 s after Ctrl-C");
+    assert!(mb < 50, "{mb} MB");
+}
+
 #[test]
 fn cli_attach_does_not_show_a_terminal_in_itself() {
     let d = Daemon::new(None);

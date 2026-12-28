@@ -24,6 +24,9 @@ type Connected = Result<(Client, Receiver<Incoming>), ConnectError>;
 
 /// Bytes fed to terminals per tick before yielding to the UI.
 const FEED_BUDGET: usize = 4 << 20;
+/// Output of one pane waiting to be drawn before the current screen is asked
+/// for instead.
+const MAX_BEHIND: usize = 8 << 20;
 /// The wait after a failure to connect; it doubles up to 10 s.
 const FIRST_RETRY: Duration = Duration::from_millis(500);
 
@@ -629,6 +632,7 @@ impl Win {
             }
             Conn::Connecting(rx) => match rx.try_recv() {
                 Ok(Ok((c, rx))) => {
+                    c.limit_backlog(MAX_BEHIND);
                     c.set_waker(self.waker());
                     s.conn = Conn::Up(Rc::new(c), rx);
                     self.on_connected(s);
@@ -652,9 +656,11 @@ impl Win {
                 }
                 match rx.try_recv() {
                     Ok(m) => {
-                        if let Incoming::Data { bytes: b, .. } | Incoming::Snapshot { bytes: b, .. } = &m {
-                            bytes += b.len();
-                        }
+                        bytes += match &m {
+                            Incoming::Data { bytes: b, .. } => b.len(),
+                            Incoming::Snapshot { bytes: b, .. } => b.len(),
+                            _ => 0,
+                        };
                         batch.push(m);
                     }
                     Err(TryRecvError::Empty) => break,
@@ -894,6 +900,9 @@ impl Win {
                     }
                     return;
                 };
+                if bytes.is_stale() {
+                    return;
+                }
                 let Some(p) = s.panes.get_mut(&b) else { return };
                 if offset != p.offset {
                     // Never guess across a gap: start over from a snapshot.

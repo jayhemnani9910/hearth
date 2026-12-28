@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -102,10 +102,46 @@ impl std::fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
+/// Output of one subscription that was received and not handled yet.
+#[derive(Debug, Default)]
+struct Backlog {
+    bytes: AtomicUsize,
+    lost: AtomicBool,
+}
+
+/// Bytes of terminal output, counted until they are dropped.
+#[derive(Debug)]
+pub struct Output {
+    bytes: Vec<u8>,
+    backlog: Arc<Backlog>,
+}
+
+impl Output {
+    /// True when more came after this than the client wants to keep (see
+    /// `limit_backlog`): a `terminal.lost` follows, so there is no use in
+    /// showing it.
+    pub fn is_stale(&self) -> bool {
+        self.backlog.lost.load(Ordering::Relaxed)
+    }
+}
+
+impl std::ops::Deref for Output {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.backlog.bytes.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+    }
+}
+
 #[derive(Debug)]
 pub enum Incoming {
     Event(Value),
-    Data { sub: u32, offset: u64, bytes: Vec<u8> },
+    Data { sub: u32, offset: u64, bytes: Output },
     Snapshot { sub: u32, offset: u64, bytes: Vec<u8> },
     Closed(String),
 }
@@ -117,6 +153,7 @@ pub struct Client {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pending: Pending,
     waker: Waker,
+    max_backlog: Arc<AtomicUsize>,
     next_id: AtomicU64,
     pub welcome: Value,
     pub target: Target,
@@ -314,6 +351,9 @@ impl Client {
         let p2 = pending.clone();
         let waker: Waker = Arc::default();
         let w2 = waker.clone();
+        let max_backlog = Arc::new(AtomicUsize::new(usize::MAX));
+        let max = max_backlog.clone();
+        let mut backlogs: HashMap<u32, Arc<Backlog>> = HashMap::new();
         let wake = move || {
             if let Some(f) = &*w2.lock().unwrap() {
                 f();
@@ -347,7 +387,17 @@ impl Client {
                             _ => {}
                         },
                         Ok(Some(Frame::Data { sub, offset, bytes })) => {
-                            let _ = tx.send(Incoming::Data { sub, offset, bytes });
+                            let backlog = backlogs.entry(sub).or_default();
+                            if backlog.lost.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            let n = backlog.bytes.fetch_add(bytes.len(), Ordering::Relaxed) + bytes.len();
+                            let _ = tx.send(Incoming::Data { sub, offset, bytes: Output { bytes, backlog: backlog.clone() } });
+                            if n > max.load(Ordering::Relaxed) {
+                                // As the server does when its own queue is full.
+                                backlog.lost.store(true, Ordering::Relaxed);
+                                let _ = tx.send(Incoming::Event(json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "slow viewer"}})));
+                            }
                         }
                         Ok(Some(Frame::Snapshot { sub, offset, bytes })) => {
                             let _ = tx.send(Incoming::Snapshot { sub, offset, bytes });
@@ -370,6 +420,7 @@ impl Client {
                 writer,
                 pending,
                 waker,
+                max_backlog,
                 next_id: AtomicU64::new(1),
                 welcome,
                 target: target.clone(),
@@ -384,6 +435,13 @@ impl Client {
     /// response, so a GUI can sleep until there is something to handle.
     pub fn set_waker(&self, f: impl Fn() + Send + Sync + 'static) {
         *self.waker.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Gives up a subscription with more than `bytes` of output waiting to be
+    /// handled: it gets `terminal.lost`, as from the server, and has to attach
+    /// again. Without this a slow reader keeps everything in memory.
+    pub fn limit_backlog(&self, bytes: usize) {
+        self.max_backlog.store(bytes, Ordering::Relaxed);
     }
 
     fn send(&self, frame: &Frame) -> Result<(), ApiError> {

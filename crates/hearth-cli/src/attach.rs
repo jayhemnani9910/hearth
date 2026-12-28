@@ -50,6 +50,10 @@ impl Drop for Raw {
     }
 }
 
+/// Output waiting for a slow terminal (ssh from a phone) before the current
+/// screen is asked for instead: about 5 s at 200 kB/s.
+const MAX_BEHIND: usize = 1 << 20;
+
 /// Exit status as a shell reports it, like `hearth wait`: 128 + signal.
 fn status(exit: &serde_json::Value) -> i32 {
     match (exit["code"].as_i64(), exit["signal"].as_i64()) {
@@ -65,6 +69,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
         let (cols, rows) = winsize().unwrap_or((80, 24));
         c.call("terminal.attach", json!({"block": block, "cols": cols, "rows": rows}))
     };
+    c.limit_backlog(MAX_BEHIND);
     // terminal.exit and terminal.eof are bus events; without this, attach never ends.
     c.call("events.subscribe", json!({})).unwrap_or_else(|e| die(crate::exit_code(&e), e));
     let info = attach(c).unwrap_or_else(|e| die(crate::exit_code(&e), e));
@@ -105,7 +110,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
                         let _ = out.write_all(&filter.push(&bytes));
                         shown = true;
                     }
-                    Incoming::Data { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
+                    Incoming::Data { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) && !bytes.is_stale() => {
                         let _ = out.write_all(&filter.push(&bytes));
                     }
                     Incoming::Event(v) => match v["event"].as_str() {
@@ -116,11 +121,12 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
                         Some("terminal.eof") if v["data"]["block"] == block_id.as_str() => {
                             eof_seen = true;
                         }
-                        Some("terminal.lost") => {
+                        Some("terminal.lost") if v["data"]["sub"] == s2.load(Ordering::Relaxed) => {
                             // Re-attach for a fresh snapshot; nothing was replayed twice.
                             let _ = out.write_all(b"\r\n[hearth: viewer fell behind; resynchronizing]\r\n");
                             if let Ok(i) = attach(c) {
-                                s2.store(i["sub"].as_u64().unwrap_or(0) as u32, Ordering::Relaxed);
+                                let old = s2.swap(i["sub"].as_u64().unwrap_or(0) as u32, Ordering::Relaxed);
+                                let _ = c.call("terminal.detach", json!({"sub": old}));
                             }
                         }
                         _ => {}
