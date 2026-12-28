@@ -318,6 +318,10 @@ fn main() {
     };
     let rest: Vec<String> = args.rest[1..].to_vec();
     let mut f = Flags::new(&rest);
+    if f.has(&["--help", "-h"]) {
+        outln!("{HELP}");
+        return;
+    }
     match cmd.as_str() {
         "help" | "-h" | "--help" => outln!("{HELP}"),
         "version" | "--version" => outln!("hearth {}", env!("CARGO_PKG_VERSION")),

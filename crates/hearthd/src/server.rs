@@ -188,6 +188,7 @@ impl Server {
             }
         }
         let cwd = p["cwd"].as_str().map(PathBuf::from).or_else(|| self.lua.settings().default_cwd.map(PathBuf::from));
+        let program = argv.first().cloned().unwrap_or_else(crate::pty::user_shell);
         let spec = SpawnSpec {
             argv,
             shell,
@@ -198,7 +199,7 @@ impl Server {
         };
         let generation = format!("{}-{}", self.incarnation, id);
         let block = Block::spawn(id.clone(), generation, spec, self.lua.settings().history, self.notify.clone())
-            .map_err(|e| ApiError::new(code::FAILED, format!("spawn failed: {e}")))?;
+            .map_err(|e| ApiError::new(code::FAILED, format!("cannot start '{program}': {e}")))?;
         let close = p["close_on_exit"].as_bool().unwrap_or(p["command"].is_null());
         if close {
             core.close_on_exit.insert(id.clone());

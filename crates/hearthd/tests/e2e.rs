@@ -650,6 +650,10 @@ fn cli_refuses_what_it_does_not_understand() {
     for b in [&mine, &other] {
         assert_eq!(call(&c, "block.info", json!({"block": b}))["running"], true);
     }
+    let help = d.cli(&["run", "--help"]);
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("usage: hearth"), "{help:?}");
+    let typo = d.cli(&["run", "--", "no-such-program"]);
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("'no-such-program'"), "{typo:?}");
     for args in [&["ls", "--nope"][..], &["ls", "extra"], &["zoom", "-t", &mine, "--nope"], &["new", "-c", "/no/such/dir"]] {
         assert_eq!(d.cli(args).status.code(), Some(2), "{args:?}");
     }
