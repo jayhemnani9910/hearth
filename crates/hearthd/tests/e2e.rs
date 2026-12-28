@@ -437,7 +437,7 @@ fn attaching_to_a_huge_colored_history_keeps_the_connection() {
 
 #[test]
 fn sigterm_ends_programs_without_closing_sessions_on_clients() {
-    let mut d = Daemon::new(None);
+    let d = Daemon::new(None);
     let (c, rx) = d.client();
     // Plain shells (no command) are closed when they exit. The second ignores
     // SIGHUP, so the server is still up while the first one's exit arrives.

@@ -169,7 +169,7 @@ attached client can never send a second answer.
 | Crate | Why | License |
 | --- | --- | --- |
 | alacritty_terminal 0.26 | server terminal model | Apache-2.0 |
-| mlua 0.11 (lua54, vendored) | config/actions/scripts | MIT (Lua: MIT) |
+| mlua 0.12 (lua54, vendored) | config/actions/scripts | MIT (Lua: MIT) |
 | serde, serde_json (preserve_order in CLI) | protocol, settings edits that keep key order | MIT/Apache-2.0 |
 | base64 | OSC 7501 text | MIT/Apache-2.0 |
 | libc | PTY, signals, credentials | MIT/Apache-2.0 |
