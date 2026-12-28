@@ -1478,8 +1478,11 @@ impl Win {
                 let programmatic = Rc::new(Cell::new(false));
                 // Size changes: keep the ratio, not the pixel position.
                 let (r, prog) = (ratio.clone(), programmatic.clone());
+                let size = Rc::new(Cell::new(0));
+                let size2 = size.clone();
                 let weak = Rc::downgrade(self);
                 paned.connect_max_position_notify(move |p| {
+                    size2.set(p.max_position());
                     prog.set(true);
                     apply_ratio(p, r.get());
                     prog.set(false);
@@ -1492,13 +1495,12 @@ impl Win {
                 let timer: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
                 let weak = Rc::downgrade(self);
                 let (wid, p2) = (wid.to_string(), path.clone());
-                let size = Cell::new(0);
                 paned.connect_position_notify(move |p| {
                     if let Some(w) = weak.upgrade() {
                         w.check_sizes_soon();
                     }
                     // A new size moves it too; the ratio is applied again after.
-                    let resized = size.replace(p.max_position()) != p.max_position();
+                    let resized = size.get() != p.max_position();
                     if prog.get() || resized || p.max_position() <= 0 || !p.is_mapped() || p.position() == position_at(p, r.get()) {
                         return;
                     }

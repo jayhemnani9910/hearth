@@ -57,7 +57,9 @@ impl Env {
             .spawn()
             .expect("gtk4-broadwayd not found (install libgtk-4-bin)");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while std::net::TcpStream::connect(("127.0.0.1", 8080 + display as u16)).is_err() {
+        // Its page is served a moment before programs can connect.
+        let socket = PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into())).join(format!("broadway{}.socket", display + 1));
+        while std::net::TcpStream::connect(("127.0.0.1", 8080 + display as u16)).is_err() || std::os::unix::net::UnixStream::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "broadwayd :{display} did not start");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -2197,6 +2199,11 @@ fn gui_every_default_shortcut_by_hand() {
     e.wait(&c, "zoomed", |p| (p["panes"][&b]["mapped"] == false && p["panes"][&below]["mapped"] == true).then_some(()));
     screen.key('Z' as u32, CTRL | SHIFT);
     e.wait(&c, "both", |p| (p["panes"][&b]["mapped"] == true).then_some(()));
+    let before = e.probe(&c)["panes"].as_object().unwrap().len();
+    screen.key('D' as u32, CTRL | SHIFT);
+    e.wait(&c, "a pane on the right", |p| (p["panes"].as_object()?.len() == before + 1).then_some(()));
+    screen.key('S' as u32, CTRL | SHIFT);
+    e.wait(&c, "the sessions", |p| (p["dialog"] == true && p["palette"].is_array()).then_some(()));
 }
 
 #[test]
@@ -2227,10 +2234,14 @@ fn gui_the_header_by_mouse() {
         std::thread::sleep(Duration::from_millis(30));
     }
     // The close button of a tab asks; Escape keeps it, the button closes it.
-    std::thread::sleep(Duration::from_millis(1000));
     for keep in [true, false] {
-        screen.click(window, (w - 47, bar), 1, 0);
-        e.wait(&c, "the question", |p| (p["dialog"] == true).then_some(()));
+        // The dragged tab slides into place first.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while e.probe(&c)["dialog"] == false {
+            assert!(Instant::now() < deadline, "no question");
+            screen.click(window, (w - 47, bar), 1, 0);
+            std::thread::sleep(Duration::from_millis(700));
+        }
         std::thread::sleep(Duration::from_millis(500));
         if keep {
             screen.key(0xff1b, 0);
@@ -2276,6 +2287,7 @@ fn gui_narrow_splits_come_to_rest() {
     let w = first_session(&c)["windows"][0]["id"].clone();
     call(&c, "layout.set_ratio", json!({"window": w, "path": "", "ratio": 0.7}));
     std::thread::sleep(Duration::from_millis(1000));
-    let ratio = first_session(&c)["windows"][0]["layout"]["ratio"].as_f64().unwrap();
-    assert!((ratio - 0.7).abs() < 0.0001, "{ratio}");
+    let after = first_session(&c);
+    assert!((after["windows"][0]["layout"]["ratio"].as_f64().unwrap() - 0.7).abs() < 0.0001);
+    assert_eq!(after["revision"].as_u64().unwrap(), before.as_u64().unwrap() + 1, "sent back");
 }
