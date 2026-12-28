@@ -53,8 +53,11 @@ fn status(exit: &serde_json::Value) -> i32 {
 }
 
 pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
-    let (cols, rows) = winsize().unwrap_or((80, 24));
-    let attach = |c: &Client| c.call("terminal.attach", json!({"block": block, "cols": cols, "rows": rows}));
+    // Asked again when resynchronizing: the window may have changed since.
+    let attach = |c: &Client| {
+        let (cols, rows) = winsize().unwrap_or((80, 24));
+        c.call("terminal.attach", json!({"block": block, "cols": cols, "rows": rows}))
+    };
     // terminal.exit and terminal.eof are bus events; without this, attach never ends.
     c.call("events.subscribe", json!({})).unwrap_or_else(|e| die(crate::exit_code(&e), e));
     let info = attach(c).unwrap_or_else(|e| die(crate::exit_code(&e), e));
@@ -117,6 +120,9 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
                     },
                     Incoming::Closed(r) => {
                         let _ = write!(out, "\r\n[hearth: {r}]\r\n");
+                        if !exit_seen {
+                            code2.store(7, Ordering::Relaxed);
+                        }
                         d.store(true, Ordering::Relaxed);
                     }
                     _ => {}
@@ -147,9 +153,10 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
             if unsafe { libc::poll(&mut pfd, 1, 100) } <= 0 {
                 continue;
             }
-            let n = match std::io::stdin().lock().read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => n,
+            // Not through std's stdin: what it reads ahead, poll does not see.
+            let n = match unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) } {
+                n if n > 0 => n as usize,
+                _ => break,
             };
             let chunk = &buf[..n];
             let (send, detach) = match chunk.iter().position(|b| *b == DETACH) {
@@ -169,7 +176,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
     drop(raw);
     let _ = c.call("terminal.detach", json!({"sub": sub.load(Ordering::Relaxed)}));
     // Leave our own terminal sane: main screen, cursor visible, modes off.
-    print!("\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[0m\r\n[detached from {block}]\r\n");
+    let _ = write!(std::io::stdout(), "\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[0m\r\n[detached from {block}]\r\n");
     let _ = std::io::stdout().flush();
     code.load(Ordering::Relaxed)
 }

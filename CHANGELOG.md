@@ -15,6 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a restart, a terminal whose shell does not report its directory opened in an old one.
 - A session was lost on restart when one of its directories could no longer be entered. It now opens in the home directory.
 - A layout is no longer overwritten when no shell can start, and a save that failed is tried again.
+- `hearth kill b5` ended the terminal it was typed in. Arguments and options a command does not know are now refused.
+- `hearth run -- make` ran in the home directory, not where it was typed. A directory given with `-c` that does not exist is an error.
+- The `hearth` command panicked when its reader left (`hearth api list | head`) or the disk was full.
+- `hearth action run` refused a number for a text argument.
+- `hearth run --wait --json` prints the ids too.
+- `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.
 
 ## [0.1.3] - 2026-12-09
 

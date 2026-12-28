@@ -1,6 +1,15 @@
 //! hearth: command-line control of a Hearth server. Works without the GUI.
 //! stdout carries results (JSON with --json); diagnostics go to stderr.
 
+/// println!, but a reader that left (`hearth api list | head`) or a full disk
+/// ends the command instead of panicking.
+macro_rules! outln {
+    ($($a:tt)*) => { $crate::put(format_args!("{}\n", format_args!($($a)*))) };
+}
+macro_rules! out {
+    ($($a:tt)*) => { $crate::put(format_args!($($a)*)) };
+}
+
 mod agent;
 mod attach;
 mod script;
@@ -8,6 +17,7 @@ mod script;
 use hearth_core::conn::{self, ApiError, Client, ConnectError, Target};
 use hearth_core::proto::code;
 use serde_json::{Value, json};
+use std::io::Write;
 use std::process::exit;
 use std::time::Duration;
 
@@ -50,7 +60,7 @@ server
 
 Targets default to $HEARTH_BLOCK / $HEARTH_SESSION when run inside Hearth.
 Exit codes: 0 ok, 1 failed, 2 usage, 3 not found, 4 ambiguous, 5 timeout,
-6 rejected, 7 no server.";
+6 rejected, 7 no server or connection lost.";
 
 pub struct Args {
     pub json: bool,
@@ -61,6 +71,17 @@ pub struct Args {
 pub fn die(code_: i32, msg: impl std::fmt::Display) -> ! {
     eprintln!("hearth: {msg}");
     exit(code_)
+}
+
+pub fn put(text: std::fmt::Arguments) {
+    let mut o = std::io::stdout().lock();
+    if let Err(e) = o.write_fmt(text).and_then(|()| o.flush()) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            // As other tools end: 128 + SIGPIPE.
+            exit(141);
+        }
+        die(1, format!("cannot write the output: {e}"));
+    }
 }
 
 pub fn exit_code(e: &ApiError) -> i32 {
@@ -75,11 +96,15 @@ pub fn exit_code(e: &ApiError) -> i32 {
     }
 }
 
-pub fn connect(host: &Option<String>, kind: &str) -> (Client, std::sync::mpsc::Receiver<conn::Incoming>) {
-    let target = match host.as_deref().or(std::env::var("HEARTH_HOST").ok().as_deref()) {
+fn target(host: &Option<String>) -> Target {
+    match host.as_deref().or(std::env::var("HEARTH_HOST").ok().as_deref()) {
         Some(h) => Target::parse(h).unwrap_or_else(|e| die(2, e)),
         None => Target::Unix(hearth_core::paths::socket_path()),
-    };
+    }
+}
+
+pub fn connect(host: &Option<String>, kind: &str) -> (Client, std::sync::mpsc::Receiver<conn::Incoming>) {
+    let target = target(host);
     let local_default = matches!(&target, Target::Unix(p) if *p == hearth_core::paths::socket_path());
     match Client::connect(&target, kind, "hearth-cli") {
         Ok(c) => c,
@@ -132,6 +157,16 @@ impl Flags {
         }
         std::mem::take(&mut self.v)
     }
+    /// The positional arguments, at most `n`. One too many is refused, not
+    /// ignored: `hearth kill b5` must not end the terminal it is typed in.
+    pub fn at_most(&mut self, n: usize) -> Vec<String> {
+        let pos = self.positional();
+        if let Some(extra) = pos.get(n) {
+            let hint = if n == 0 && extra.starts_with('b') { "; a terminal is given with -t" } else { "" };
+            die(2, format!("unexpected argument '{extra}'{hint}"));
+        }
+        pos
+    }
 }
 
 fn block_target(f: &mut Flags) -> String {
@@ -146,10 +181,22 @@ fn session_target(f: &mut Flags) -> String {
         .unwrap_or_else(|| die(2, "no target session: pass -t SESSION or run inside a Hearth terminal"))
 }
 
-fn spawn_params(f: &mut Flags, p: &mut Value) {
-    if let Some(c) = f.opt(&["-c", "--cwd"]) {
-        let abs = std::fs::canonicalize(&c).map(|p| p.display().to_string()).unwrap_or(c);
-        p["cwd"] = json!(abs);
+fn spawn_params(args: &Args, f: &mut Flags, p: &mut Value) {
+    let local = matches!(target(&args.host), Target::Unix(_));
+    match f.opt(&["-c", "--cwd"]) {
+        Some(c) if local => {
+            let abs = std::fs::canonicalize(&c).unwrap_or_else(|e| die(2, format!("{c}: {e}")));
+            p["cwd"] = json!(abs.display().to_string());
+        }
+        Some(c) if c.starts_with('/') => p["cwd"] = json!(c),
+        Some(c) => die(2, format!("-c {c}: a directory on another host is given in full, from /")),
+        // A command belongs to the directory it is typed in (`hearth run -- make`).
+        None if local && !f.tail.is_empty() => {
+            if let Ok(d) = std::env::current_dir() {
+                p["cwd"] = json!(d.display().to_string());
+            }
+        }
+        None => {}
     }
     if let Some(s) = f.opt(&["--shell"]) {
         p["shell"] = json!(s);
@@ -161,7 +208,7 @@ fn spawn_params(f: &mut Flags, p: &mut Value) {
 
 fn print(args: &Args, v: &Value, human: impl FnOnce(&Value)) {
     if args.json {
-        println!("{}", serde_json::to_string_pretty(v).unwrap());
+        outln!("{}", serde_json::to_string_pretty(v).unwrap());
     } else {
         human(v)
     }
@@ -176,24 +223,24 @@ fn print_ids(v: &Value) {
         .iter()
         .filter_map(|k| v[*k].as_str().map(|s| format!("{k}={s}")))
         .collect();
-    println!("{}", parts.join(" "));
+    outln!("{}", parts.join(" "));
 }
 
 fn ls(args: &Args, c: &Client) {
     let v = call(c, "session.bootstrap", json!({"subscribe": false}));
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&v["sessions"]).unwrap());
+        outln!("{}", serde_json::to_string_pretty(&v["sessions"]).unwrap());
         return;
     }
     let sessions = v["sessions"].as_array().cloned().unwrap_or_default();
     if sessions.is_empty() {
-        println!("no sessions");
+        outln!("no sessions");
     }
     for s in sessions {
-        println!("{} {}", s["id"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or(""));
+        outln!("{} {}", s["id"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or(""));
         for w in s["windows"].as_array().into_iter().flatten() {
             let active = if w["id"] == s["active_window"] { "*" } else { " " };
-            println!("  {active}{} {}", w["id"].as_str().unwrap_or(""), w["name"].as_str().unwrap_or(""));
+            outln!("  {active}{} {}", w["id"].as_str().unwrap_or(""), w["name"].as_str().unwrap_or(""));
             let mut leaves = vec![];
             collect_leaves(&w["layout"], &mut leaves);
             for b in leaves {
@@ -203,7 +250,7 @@ fn ls(args: &Args, c: &Client) {
                 let cwd = info["cwd"]["reported"].as_str().or(info["cwd"]["process"].as_str()).unwrap_or("");
                 let st = info["status_summary"].as_str().map(|s| format!(" [{s}]")).unwrap_or_default();
                 let ex = if info["exit"].is_null() { String::new() } else { format!(" (exited {})", info["exit"]["code"]) };
-                println!("    {focus}{b} {}x{} pid {} {name} {cwd}{st}{ex}", info["cols"], info["rows"], info["pid"]);
+                outln!("    {focus}{b} {}x{} pid {} {name} {cwd}{st}{ex}", info["cols"], info["rows"], info["pid"]);
             }
         }
     }
@@ -266,14 +313,14 @@ fn main() {
     }
     args.rest = raw;
     let Some(cmd) = args.rest.first().cloned() else {
-        println!("{HELP}");
+        outln!("{HELP}");
         return;
     };
     let rest: Vec<String> = args.rest[1..].to_vec();
     let mut f = Flags::new(&rest);
     match cmd.as_str() {
-        "help" | "-h" | "--help" => println!("{HELP}"),
-        "version" | "--version" => println!("hearth {}", env!("CARGO_PKG_VERSION")),
+        "help" | "-h" | "--help" => outln!("{HELP}"),
+        "version" | "--version" => outln!("hearth {}", env!("CARGO_PKG_VERSION")),
         "proxy" => attach::proxy(),
         "agent" => agent::main(&args, &rest),
         "lua" => {
@@ -283,15 +330,17 @@ fn main() {
         }
         "attach" => {
             let block = block_target(&mut f);
+            f.at_most(0);
             let (c, rx) = connect(&args.host, "cli");
             exit(attach::attach(&c, rx, &block));
         }
         "events" => {
+            f.at_most(0);
             let (c, rx) = connect(&args.host, "cli");
             call(&c, "events.subscribe", json!({}));
             for m in rx {
                 match m {
-                    conn::Incoming::Event(v) => println!("{}", serde_json::to_string(&v).unwrap()),
+                    conn::Incoming::Event(v) => outln!("{}", serde_json::to_string(&v).unwrap()),
                     conn::Incoming::Closed(r) => die(7, r),
                     _ => {}
                 }
@@ -299,28 +348,28 @@ fn main() {
         }
         "server" => {
             let force = f.has(&["--force"]);
-            let sub = f.positional();
+            let sub = f.at_most(1);
             match sub.first().map(|s| s.as_str()) {
                 Some("start") => match conn::ensure_local_server() {
-                    Ok(true) => println!("started"),
-                    Ok(false) => println!("already running"),
+                    Ok(true) => outln!("started"),
+                    Ok(false) => outln!("already running"),
                     Err(e) => die(7, e),
                 },
                 Some("status") | None => {
                     let (c, _rx) = connect(&args.host, "cli");
                     let v = call(&c, "server.status", json!({}));
                     print(&args, &v, |v| {
-                        println!("hearthd {} pid {} incarnation {}", v["version"].as_str().unwrap_or(""), v["pid"], v["incarnation"].as_str().unwrap_or(""));
-                        println!("socket {}", v["socket"].as_str().unwrap_or(""));
-                        println!("{} session(s), {} terminal(s), {} client(s)", v["sessions"], v["blocks"], v["clients"].as_array().map(|a| a.len()).unwrap_or(0));
+                        outln!("hearthd {} pid {} incarnation {}", v["version"].as_str().unwrap_or(""), v["pid"], v["incarnation"].as_str().unwrap_or(""));
+                        outln!("socket {}", v["socket"].as_str().unwrap_or(""));
+                        outln!("{} session(s), {} terminal(s), {} client(s)", v["sessions"], v["blocks"], v["clients"].as_array().map(|a| a.len()).unwrap_or(0));
                         if let Some(l) = v["listen"].as_array().filter(|l| !l.is_empty()) {
-                            println!("listening on {}", l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
+                            outln!("listening on {}", l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
                         }
                         for d in v["config"]["diagnostics"].as_array().into_iter().flatten() {
-                            println!("config: {}", d.as_str().unwrap_or(""));
+                            outln!("config: {}", d.as_str().unwrap_or(""));
                         }
                         if let Some(e) = v["config"]["error"].as_str() {
-                            println!("config error: {e}");
+                            outln!("config error: {e}");
                         }
                     });
                 }
@@ -340,14 +389,17 @@ fn main() {
 
 fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
     match cmd {
-        "ls" | "list" => ls(args, c),
+        "ls" | "list" => {
+            f.at_most(0);
+            ls(args, c)
+        }
         "new" | "new-session" => {
             let mut p = json!({});
             if let Some(n) = f.opt(&["-n", "--name"]) {
                 p["name"] = json!(n);
             }
-            spawn_params(f, &mut p);
-            f.positional();
+            spawn_params(args, f, &mut p);
+            f.at_most(0);
             let v = call(c, "session.create", p);
             print(args, &v, print_ids);
         }
@@ -356,8 +408,8 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             if let Some(n) = f.opt(&["-n", "--name"]) {
                 p["name"] = json!(n);
             }
-            spawn_params(f, &mut p);
-            f.positional();
+            spawn_params(args, f, &mut p);
+            f.at_most(0);
             let v = call(c, "window.create", p);
             print(args, &v, print_ids);
         }
@@ -366,8 +418,8 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             if let Some(r) = f.opt(&["--ratio"]) {
                 p["ratio"] = json!(r.parse::<f64>().unwrap_or_else(|_| die(2, "--ratio must be a number")));
             }
-            spawn_params(f, &mut p);
-            f.positional();
+            spawn_params(args, f, &mut p);
+            f.at_most(0);
             let v = call(c, "block.split", p);
             print(args, &v, print_ids);
         }
@@ -390,17 +442,15 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             if let Some(n) = f.opt(&["-n", "--name"]) {
                 p["name"] = json!(n);
             }
-            spawn_params(f, &mut p);
-            f.positional();
+            spawn_params(args, f, &mut p);
+            f.at_most(0);
             if p["command"].is_null() {
                 die(2, "run needs a command after --");
             }
             let v = call(c, "terminal.run", p);
             if wait {
                 let b = v["block"].as_str().unwrap_or("").to_string();
-                if !args.json {
-                    print_ids(&v);
-                }
+                print(args, &v, print_ids);
                 exit(wait_cmd(c, &b, None, None));
             }
             print(args, &v, print_ids);
@@ -424,36 +474,38 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             let fmt = f.opt(&["--format", "-f"]).unwrap_or("text".into());
             let history = f.has(&["--history"]);
             let join = f.has(&["--join", "-J"]);
-            f.positional();
+            f.at_most(0);
             let v = call(c, "terminal.capture", json!({"block": b, "format": fmt, "history": history, "join": join}));
-            print(args, &v, |v| print!("{}", v["content"].as_str().unwrap_or("")));
+            print(args, &v, |v| out!("{}", v["content"].as_str().unwrap_or("")));
         }
         "wait" => {
             let b = block_target(f);
             let timeout = f.opt(&["--timeout"]).map(|t| t.parse().unwrap_or_else(|_| die(2, "--timeout is milliseconds")));
             let text = f.opt(&["--text"]);
-            f.positional();
+            f.at_most(0);
             exit(wait_cmd(c, &b, timeout, text));
         }
         "info" => {
             let b = block_target(f);
+            f.at_most(0);
             let v = call(c, "block.info", json!({"block": b}));
-            print(args, &v, |v| println!("{}", serde_json::to_string_pretty(v).unwrap()));
+            print(args, &v, |v| outln!("{}", serde_json::to_string_pretty(v).unwrap()));
         }
         "status" => {
             let b = block_target(f);
+            f.at_most(0);
             let v = call(c, "terminal.status", json!({"block": b}));
             print(args, &v, |v| {
                 for r in v["records"].as_array().into_iter().flatten() {
                     let id = if r["id"] == "" { "(root)" } else { r["id"].as_str().unwrap_or("") };
                     let msg = r["msg"].as_str().map(hearth_core::osc7501::disarm).unwrap_or_default();
-                    println!("{id} {} {} {msg}", r["state"].as_str().unwrap_or(""), r["app"].as_str().unwrap_or(""));
+                    outln!("{id} {} {} {msg}", r["state"].as_str().unwrap_or(""), r["app"].as_str().unwrap_or(""));
                 }
             });
         }
         "size" => {
             let b = block_target(f);
-            let pos = f.positional();
+            let pos = f.at_most(2);
             let (cols, rows) = match (pos.first().and_then(|x| x.parse::<u64>().ok()), pos.get(1).and_then(|x| x.parse::<u64>().ok())) {
                 (Some(a), Some(b)) => (a, b),
                 _ => die(2, "usage: hearth size -t BLOCK COLS ROWS"),
@@ -474,14 +526,15 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
         }
         "kill" | "close" => {
             let b = block_target(f);
+            f.at_most(0);
             call(c, "block.close", json!({"block": b}));
         }
         "close-window" => {
-            let pos = f.positional();
+            let pos = f.at_most(1);
             call(c, "window.close", json!({"window": pos.first().unwrap_or_else(|| die(2, "close-window WINDOW"))}));
         }
         "close-session" => {
-            let pos = f.positional();
+            let pos = f.at_most(1);
             call(c, "session.close", json!({"session": pos.first().unwrap_or_else(|| die(2, "close-session SESSION"))}));
         }
         "focus" => {
@@ -490,22 +543,25 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             if let Some(d) = f.opt(&["-d", "--direction"]) {
                 p["direction"] = json!(d);
             }
+            f.at_most(0);
             let v = call(c, "block.focus", p);
             print(args, &v, print_ids);
         }
         "zoom" => {
             let b = block_target(f);
+            f.at_most(0);
             let v = call(c, "block.zoom", json!({"block": b}));
-            print(args, &v, |v| println!("zoom {}", v["zoom"]));
+            print(args, &v, |v| outln!("zoom {}", v["zoom"]));
         }
         "resize" => {
             let b = block_target(f);
             let d = f.opt(&["-d", "--direction"]).unwrap_or_else(|| die(2, "resize needs -d DIR"));
             let amount: f64 = f.opt(&["--amount"]).map(|a| a.parse().unwrap_or_else(|_| die(2, "--amount is a fraction"))).unwrap_or(0.05);
+            f.at_most(0);
             call(c, "block.resize", json!({"block": b, "direction": d, "amount": amount}));
         }
         "swap" => {
-            let pos = f.positional();
+            let pos = f.at_most(2);
             if pos.len() != 2 {
                 die(2, "usage: hearth swap BLOCK OTHER");
             }
@@ -514,16 +570,17 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
         "move" => {
             let to = f.opt(&["--to"]).unwrap_or_else(|| die(2, "move needs --to TARGET"));
             let d = f.opt(&["-d", "--direction"]).unwrap_or("right".into());
-            let pos = f.positional();
+            let pos = f.at_most(1);
             let b = pos.first().cloned().or_else(|| std::env::var("HEARTH_BLOCK").ok()).unwrap_or_else(|| die(2, "move BLOCK --to TARGET"));
             call(c, "block.move", json!({"block": b, "target": to, "direction": d}));
         }
         "balance" => {
             let w = f.opt(&["-w", "--window"]).unwrap_or_else(|| die(2, "balance -w WINDOW"));
+            f.at_most(0);
             call(c, "layout.balance", json!({"window": w}));
         }
         "move-window" => {
-            let pos = f.positional();
+            let pos = f.at_most(2);
             let (w, i) = match (pos.first(), pos.get(1).and_then(|x| x.parse::<u64>().ok())) {
                 (Some(w), Some(i)) => (w.clone(), i),
                 _ => die(2, "usage: hearth move-window WINDOW INDEX"),
@@ -531,24 +588,24 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             call(c, "window.move", json!({"window": w, "index": i}));
         }
         "select-window" => {
-            let pos = f.positional();
+            let pos = f.at_most(1);
             call(c, "window.select", json!({"window": pos.first().unwrap_or_else(|| die(2, "select-window WINDOW"))}));
         }
         "api" => {
-            let pos = f.positional();
+            let pos = f.at_most(3);
             match pos.first().map(|s| s.as_str()) {
                 Some("list") | None => {
                     let v = call(c, "api.list", json!({}));
                     print(args, &v, |v| {
                         for m in v.as_array().into_iter().flatten() {
-                            println!("{:<22} {}", m["name"].as_str().unwrap_or(""), m["summary"].as_str().unwrap_or(""));
+                            outln!("{:<22} {}", m["name"].as_str().unwrap_or(""), m["summary"].as_str().unwrap_or(""));
                         }
                     });
                 }
                 Some("describe") => {
                     let m = pos.get(1).unwrap_or_else(|| die(2, "api describe METHOD"));
                     let v = call(c, "api.describe", json!({"method": m}));
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    outln!("{}", serde_json::to_string_pretty(&v).unwrap());
                 }
                 Some("call") => {
                     let m = pos.get(1).unwrap_or_else(|| die(2, "api call METHOD [JSON]"));
@@ -557,7 +614,7 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
                         None => json!({}),
                     };
                     let v = call(c, m, p);
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    outln!("{}", serde_json::to_string_pretty(&v).unwrap());
                 }
                 Some(o) => die(2, format!("unknown api command '{o}'")),
             }
@@ -569,17 +626,23 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
                     let v = call(c, "action.list", json!({}));
                     print(args, &v, |v| {
                         for a in v.as_array().into_iter().flatten() {
-                            println!("{:<20} {}", a["name"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""));
+                            outln!("{:<20} {}", a["name"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""));
                         }
                     });
                 }
                 Some("run") => {
                     let name = pos.get(1).unwrap_or_else(|| die(2, "action run NAME [key=value...]"));
+                    let actions = call(c, "action.list", json!({}));
+                    let is_text = |k: &str| {
+                        let spec = actions.as_array().into_iter().flatten().find(|a| a["name"] == name.as_str());
+                        spec.is_some_and(|a| a["args"].as_array().into_iter().flatten().any(|x| x["name"] == k && x["type"] == "string"))
+                    };
                     let mut a = serde_json::Map::new();
                     for kv in &pos[2..] {
                         let (k, v) = kv.split_once('=').unwrap_or_else(|| die(2, format!("argument '{kv}' is not key=value")));
-                        // Numbers and booleans are typed; quote nothing.
-                        let val: Value = serde_json::from_str(v).ok().filter(|x: &Value| !x.is_object() && !x.is_array()).unwrap_or(json!(v));
+                        // Numbers and booleans are typed, unless the action wants text.
+                        let typed = serde_json::from_str(v).ok().filter(|x: &Value| !x.is_object() && !x.is_array() && !is_text(k));
+                        let val = typed.unwrap_or(json!(v));
                         a.insert(k.to_string(), val);
                     }
                     let v = c
@@ -587,7 +650,7 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
                         .unwrap_or_else(|e| die(exit_code(&e), e));
                     print(args, &v, |v| {
                         if !v["result"].is_null() {
-                            println!("{}", serde_json::to_string_pretty(&v["result"]).unwrap())
+                            outln!("{}", serde_json::to_string_pretty(&v["result"]).unwrap())
                         }
                     });
                 }
@@ -595,17 +658,17 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             }
         }
         "config" => {
-            let pos = f.positional();
+            let pos = f.at_most(1);
             match pos.first().map(|s| s.as_str()) {
                 Some("reload") => {
                     let v = call(c, "config.reload", json!({}));
                     print(args, &v, |v| {
                         match v["error"].as_str() {
-                            Some(e) => println!("reload failed, previous configuration kept:\n{e}"),
-                            None => println!("reloaded"),
+                            Some(e) => outln!("reload failed, previous configuration kept:\n{e}"),
+                            None => outln!("reloaded"),
                         }
                         for d in v["diagnostics"].as_array().into_iter().flatten() {
-                            println!("warning: {}", d.as_str().unwrap_or(""));
+                            outln!("warning: {}", d.as_str().unwrap_or(""));
                         }
                     });
                     if v["ok"] != true {
@@ -614,7 +677,7 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
                 }
                 Some("show") | None => {
                     let v = call(c, "config.get", json!({}));
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    outln!("{}", serde_json::to_string_pretty(&v).unwrap());
                 }
                 Some(o) => die(2, format!("unknown config command '{o}'")),
             }

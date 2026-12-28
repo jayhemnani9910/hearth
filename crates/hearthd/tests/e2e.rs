@@ -639,6 +639,95 @@ fn cli_send_keeps_a_space_before_the_words_after_dashes() {
 }
 
 #[test]
+fn cli_refuses_what_it_does_not_understand() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let (mine, other) = (new_session(&c, sh("sleep 600")), new_session(&c, sh("sleep 600")));
+    // Typed inside `mine`, the way people try it first.
+    let kill = Command::new(bin("hearth")).args(["kill", &other]).envs(Daemon::env_for(&d.dir)).env("HEARTH_BLOCK", &mine).output().unwrap();
+    assert_eq!(kill.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&kill.stderr).contains("-t"), "{kill:?}");
+    for b in [&mine, &other] {
+        assert_eq!(call(&c, "block.info", json!({"block": b}))["running"], true);
+    }
+    for args in [&["ls", "--nope"][..], &["ls", "extra"], &["zoom", "-t", &mine, "--nope"], &["new", "-c", "/no/such/dir"]] {
+        assert_eq!(d.cli(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn cli_commands_run_where_they_are_typed() {
+    let d = Daemon::new(None);
+    let work = d.dir.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(bin("hearth"));
+        cmd.args(args).env_remove("HEARTH_BLOCK").env_remove("HEARTH_SESSION").envs(Daemon::env_for(&d.dir));
+        cmd.current_dir(&work).output().unwrap()
+    };
+    let out = run(&["--json", "run", "--wait", "--", "sh", "-c", "pwd > here; exit 4"]);
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(std::fs::read_to_string(work.join("here")).unwrap().trim(), work.to_str().unwrap());
+    // With --wait the ids are printed too.
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["block"].is_string(), "{v}");
+}
+
+#[test]
+fn cli_ends_quietly_when_its_reader_leaves() {
+    let d = Daemon::new(None);
+    let run = |stdout: Stdio| {
+        let mut cmd = Command::new(bin("hearth"));
+        cmd.args(["api", "list"]).envs(Daemon::env_for(&d.dir)).stdout(stdout).stderr(Stdio::piped());
+        cmd.output().unwrap()
+    };
+    let (r, w) = std::io::pipe().unwrap();
+    drop(r);
+    let out = run(w.into());
+    assert_eq!((out.status.code(), out.stderr.len()), (Some(141), 0), "{out:?}");
+    let out = run(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap().into());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot write the output"), "{out:?}");
+}
+
+#[test]
+fn cli_action_arguments_follow_the_declared_type() {
+    let d = Daemon::new(Some(
+        r#"hearth.action{ name="kinds", args={{name="s",type="string"},{name="n",type="integer"}}, run=function(a) return type(a.s) .. " " .. type(a.n) .. " " .. a.s end }"#,
+    ));
+    let out = d.cli(&["action", "run", "kinds", "s=8080", "n=5"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "\"string number 8080\"", "{out:?}");
+}
+
+#[test]
+fn cli_attach_reports_a_lost_connection_and_takes_large_input() {
+    let mut d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("stty raw -echo; echo go; head -c 20000 | wc -c; sleep 600"));
+    wait_text(&c, &b, "go");
+    let mut cmd = Command::new(bin("hearth"));
+    cmd.args(["attach", "-t", &b]).envs(Daemon::env_for(&d.dir));
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    // One write, with stdin left open: all of it must arrive.
+    child.stdin.as_mut().unwrap().write_all(&[b'x'; 20000]).unwrap();
+    wait_text(&c, &b, "20000");
+    drop(c);
+    d.stop(libc::SIGKILL);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("attach did not end with its server");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(7));
+}
+
+#[test]
 fn p11_p13_cli_json_capture_wait_and_exit_codes() {
     let d = Daemon::new(None);
     let out = d.cli(&["--json", "run", "-p", "session", "--", "sh", "-c", "printf '\\033[1;31mbold red\\033[0m <tag>\\n'; exit 7"]);
@@ -1151,6 +1240,8 @@ fn a_failed_save_is_tried_again() {
         assert!(Instant::now() < deadline, "the save did not fail");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The new shell settles, so nothing else asks for a save.
+    std::thread::sleep(Duration::from_secs(3));
     std::fs::remove_file(dir.join("state")).unwrap();
     while !dir.join("state/state.json").exists() {
         assert!(Instant::now() < deadline, "not saved once it was possible again");

@@ -239,7 +239,7 @@ pub fn main(args: &Args, rest: &[String]) {
     if sub == "context" {
         // Run by agent session hooks: tell the agent where it is.
         if let (Ok(s), Ok(b)) = (std::env::var("HEARTH_SESSION"), std::env::var("HEARTH_BLOCK")) {
-            println!("You are running inside a Hearth terminal: session {s}, block {b}. `hearth` commands target this block and session by default. See `hearth help`.");
+            outln!("You are running inside a Hearth terminal: session {s}, block {b}. `hearth` commands target this block and session by default. See `hearth help`.");
         }
         return;
     }
@@ -282,16 +282,16 @@ pub fn main(args: &Args, rest: &[String]) {
     }
     if changes.is_empty() {
         if args.json {
-            println!("{}", json!({"changed": []}));
+            outln!("{}", json!({"changed": []}));
         } else {
-            println!("nothing to change");
+            outln!("nothing to change");
         }
         return;
     }
     for (path, content) in &changes {
         let what = if content.is_none() { "remove" } else if path.exists() { "update" } else { "create" };
         if !args.json {
-            println!("{}{what} {}", if dry { "would " } else { "" }, path.display());
+            outln!("{}{what} {}", if dry { "would " } else { "" }, path.display());
         }
         if dry {
             continue;
@@ -310,7 +310,7 @@ pub fn main(args: &Args, rest: &[String]) {
         }
     }
     if args.json {
-        println!("{}", json!({"dry_run": dry, "changed": changes.iter().map(|(p, c)| json!({"path": p, "action": if c.is_some() {"write"} else {"remove"}})).collect::<Vec<_>>()}));
+        outln!("{}", json!({"dry_run": dry, "changed": changes.iter().map(|(p, c)| json!({"path": p, "action": if c.is_some() {"write"} else {"remove"}})).collect::<Vec<_>>()}));
     }
 }
 
