@@ -373,6 +373,13 @@ fn gui_p04_p05_tabs_splits_zoom_and_divider_drag() {
     assert_eq!(focused, ids[2]);
     assert_eq!(w["focus"], ids[2].as_str());
 
+    // Columns of the left pane, once its PTY has the same size. Fonts differ
+    // between systems, so only compared with the width before.
+    let follows = |p: &Value| {
+        let pp = &p["panes"][&ids[0]];
+        (pp["pty"] == json!([pp["cols"], pp["rows"]])).then(|| pp["cols"].as_u64()).flatten()
+    };
+    let before = e.wait(&c, "left PTY at half width", follows);
     // Dragging the root divider is sent to the server as a ratio.
     let wid = w["id"].as_str().unwrap().to_string();
     e.act(&c, "test-drag", json!({"path": "", "ratio": 0.3}));
@@ -385,6 +392,7 @@ fn gui_p04_p05_tabs_splits_zoom_and_divider_drag() {
         assert!(Instant::now() < deadline, "server ratio is {r}, wanted ~0.3");
         std::thread::sleep(Duration::from_millis(50));
     }
+    e.wait(&c, "left PTY follows the narrower pane", |p| (follows(p)? < before).then_some(()));
     // A ratio set elsewhere moves our divider, and resizes the PTYs.
     call(&c, "layout.set_ratio", json!({"window": wid, "path": "", "ratio": 0.7}));
     e.wait(&c, "divider at 0.7", |p| {
@@ -392,10 +400,7 @@ fn gui_p04_p05_tabs_splits_zoom_and_divider_drag() {
         let pos = d["position"].as_f64()? / d["max"].as_f64()?;
         ((pos - 0.7).abs() < 0.02).then_some(())
     });
-    e.wait(&c, "left PTY follows the wider pane", |p| {
-        let pp = &p["panes"][&ids[0]];
-        (pp["pty"] == json!([pp["cols"], pp["rows"]]) && pp["cols"].as_u64()? > 70).then_some(())
-    });
+    e.wait(&c, "left PTY follows the wider pane", |p| (follows(p)? > before).then_some(()));
 
     // Zoom shows only the focused pane; unzoom restores the split.
     e.act(&c, "zoom", json!({}));
