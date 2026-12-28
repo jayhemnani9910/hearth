@@ -232,16 +232,11 @@ impl Server {
         }
     }
 
-    pub fn handle_notice(self: &Arc<Self>, n: Notice, activity: &mut HashMap<String, Instant>) {
+    pub fn handle_notice(self: &Arc<Self>, n: Notice) {
         match n {
             Notice::Output(id) => {
-                let now = Instant::now();
-                let due = activity.get(&id).is_none_or(|t| now.duration_since(*t) > Duration::from_secs(1));
-                if due {
-                    activity.insert(id.clone(), now);
-                    let mut core = self.core.lk();
-                    Self::emit(&mut core, "terminal.activity", json!({"block": id}));
-                }
+                let mut core = self.core.lk();
+                Self::emit(&mut core, "terminal.activity", json!({"block": id}));
             }
             Notice::Effects(id, fx) => {
                 let block = { self.core.lk().blocks.get(&id).cloned() };
@@ -270,7 +265,6 @@ impl Server {
                 }
             }
             Notice::Exit(id, info) => {
-                activity.remove(&id);
                 let mut core = self.core.lk();
                 let info: &ExitInfo = &info;
                 Self::emit(&mut core, "terminal.exit", json!({"block": id, "code": info.code, "signal": info.signal}));

@@ -181,6 +181,7 @@ impl Block {
 
     fn read_loop(self: Arc<Self>, mut reader: File, notify: Sender<Notice>) {
         let mut buf = vec![0u8; CHUNK];
+        let mut told: Option<Instant> = None;
         loop {
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
@@ -190,7 +191,11 @@ impl Block {
                 Err(_) => break,
             };
             let effects = self.ingest(&buf[..n]);
-            let _ = notify.send(Notice::Output(self.id.clone()));
+            // Others need to know that it prints, not how often.
+            if told.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                told = Some(Instant::now());
+                let _ = notify.send(Notice::Output(self.id.clone()));
+            }
             if !effects.is_empty() {
                 let mut replies = Vec::new();
                 let mut rest = Vec::new();

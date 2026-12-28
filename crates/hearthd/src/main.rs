@@ -5,7 +5,6 @@ use hearth_core::paths;
 use hearthd::server::{Options, Server};
 use hearthd::sync::Lock;
 use hearthd::{lua, persist, remote, scope};
-use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::sync::Mutex;
@@ -153,10 +152,9 @@ fn main() {
         std::thread::Builder::new()
             .name("notices".into())
             .spawn(move || {
-                let mut activity = HashMap::new();
                 for n in notices {
                     // A bug in one notice must not stop events for everyone.
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.handle_notice(n, &mut activity)));
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.handle_notice(n)));
                     if r.is_err() {
                         eprintln!("hearthd: an event failed to process; continuing");
                     }
