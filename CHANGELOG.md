@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A busy connection's byte count crept up until the server cut the link for no reason.
+- A viewer that was cut off for being too slow was not always told, and kept showing a frozen screen.
+- Servers started at the same moment could each replace the other's socket, leaving one running out of reach with its terminals.
+
 ## [0.1.3] - 2026-12-09
 
 ### Added

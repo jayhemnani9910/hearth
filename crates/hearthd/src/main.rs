@@ -21,6 +21,30 @@ fn peer_uid(fd: i32) -> Option<u32> {
     (r == 0).then_some(cred.uid)
 }
 
+/// Holds `<socket>.lock` while this server owns the socket. Two servers that
+/// start together would otherwise each remove the other's socket as stale, and
+/// leave one running, with its shells, where no client can reach it.
+fn lock_socket(socket: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::fd::AsRawFd;
+    let mut path = socket.as_os_str().to_owned();
+    path.push(".lock");
+    let path = std::path::PathBuf::from(path);
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(f);
+        }
+        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return Err(format!("a server is already running at {}", socket.display()));
+        }
+        if Instant::now() > deadline {
+            return Err(format!("another server holds {}", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn main() {
     // Each terminal has its own reader thread. With glibc's default of one
     // memory pool per thread, memory freed by closed terminals stays
@@ -69,6 +93,10 @@ fn main() {
             std::process::exit(1);
         }
     }
+    let lock = lock_socket(&socket).unwrap_or_else(|e| {
+        eprintln!("hearthd: {e}");
+        std::process::exit(1);
+    });
     if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
         eprintln!("hearthd: a server is already running at {}", socket.display());
         std::process::exit(1);
@@ -198,6 +226,8 @@ fn main() {
     // Programs ended below must not be saved as closed.
     server.opts.persist.store(false, Ordering::Relaxed);
     let _ = std::fs::remove_file(&socket);
+    // The next server may start while this one ends its programs.
+    drop(lock);
     // Exiting closes the PTY masters, which hangs up the programs; one that
     // ignores SIGHUP would outlive the server, so end each one here, waiting
     // out the SIGKILL that follows a SIGHUP (a stop has already sent it).

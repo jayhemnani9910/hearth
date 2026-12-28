@@ -1199,6 +1199,29 @@ fn a_crashing_terminal_leaves_the_others_running() {
     assert_eq!(call(&c2, "session.list", json!({})).as_array().unwrap().len(), 1);
 }
 
+/// Servers that start together must not each take the socket for a stale one.
+#[test]
+fn a_starting_server_waits_for_the_socket_lock() {
+    use std::os::fd::AsRawFd;
+    let dir = Daemon::dir();
+    let lock = std::fs::File::create(dir.join("s.sock.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut starting = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).arg("--no-persist").stderr(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let early = dir.join("s.sock").exists();
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::os::unix::net::UnixStream::connect(dir.join("s.sock")).is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let up = Client::connect(&Target::Unix(dir.join("s.sock")), "cli", "t").is_ok();
+    unsafe { libc::kill(starting.id() as i32, libc::SIGTERM) };
+    let _ = starting.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!early, "bound the socket while another server held the lock");
+    assert!(up, "never started once the lock was free");
+}
+
 #[test]
 fn closed_terminals_release_their_threads_and_files() {
     let d = Daemon::new(None);
