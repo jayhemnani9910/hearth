@@ -45,11 +45,26 @@ impl ConnOut {
     }
 
     pub fn close(&self, reason: &str) {
+        let mut why = self.close_reason.lk();
         if !self.closed.swap(true, Ordering::Relaxed) {
-            *self.close_reason.lk() = Some(reason.to_string());
-            // Wake the writer so it notices.
-            let _ = self.tx.try_send(Frame::Json(json!({"type": "close", "reason": reason})));
+            *why = Some(reason.to_string());
+            // Wake the writer. When the queue is full it is awake already, and
+            // says goodbye itself once the queue is empty (`run_writer`).
+            let _ = self.tx.try_send(Self::close_frame(reason));
         }
+    }
+
+    fn close_frame(reason: &str) -> Frame {
+        Frame::Json(json!({"type": "close", "reason": reason}))
+    }
+
+    /// Queues a frame of `n` counted bytes. Counted before sending: the writer
+    /// can take the frame, and subtract it, before `try_send` returns here.
+    fn queue(&self, frame: Frame, n: usize) -> Result<(), TrySendError<Frame>> {
+        self.queued.fetch_add(n, Ordering::Relaxed);
+        self.tx.try_send(frame).inspect_err(|_| {
+            self.queued.fetch_sub(n, Ordering::Relaxed);
+        })
     }
 
     /// Control/ordered frames. Overflow closes the connection.
@@ -63,10 +78,8 @@ impl ConnOut {
             self.close("outbound queue overflow (slow client)");
             return;
         }
-        match self.tx.try_send(frame) {
-            Ok(()) => {
-                self.queued.fetch_add(n, Ordering::Relaxed);
-            }
+        match self.queue(frame, n) {
+            Ok(()) => {}
             Err(TrySendError::Full(_)) => self.close("outbound queue overflow (slow client)"),
             Err(TrySendError::Disconnected(_)) => self.close("writer gone"),
         }
@@ -87,11 +100,8 @@ impl ConnOut {
             Frame::Data { offset, bytes, .. } => Frame::Data { sub, offset: *offset, bytes: bytes.clone() },
             other => other.clone(),
         };
-        match self.tx.try_send(f) {
-            Ok(()) => {
-                self.queued.fetch_add(n, Ordering::Relaxed);
-                true
-            }
+        match self.queue(f, n) {
+            Ok(()) => true,
             Err(TrySendError::Full(_)) => {
                 self.lost.lk().push(sub);
                 false
@@ -103,33 +113,89 @@ impl ConnOut {
     /// Writer loop: drains the queue to the stream until closed.
     pub fn run_writer(self: Arc<Self>, rx: Receiver<Frame>, mut w: impl Write) {
         let mut buf = std::io::BufWriter::with_capacity(1 << 16, &mut w);
-        loop {
-            let Ok(frame) = rx.recv() else { break };
-            let is_close = matches!(&frame, Frame::Json(v) if v["type"] == "close");
-            self.queued.fetch_sub(frame_len(&frame).min(self.queued.load(Ordering::Relaxed)), Ordering::Relaxed);
-            if buf.write_all(&proto::encode(&frame)).is_err() {
-                self.close("write failed");
-                break;
-            }
+        let mut next = rx.recv().ok();
+        while let Some(mut frame) = next {
+            let mut said_close = false;
             // Coalesce queued frames into one write.
-            while let Ok(f) = rx.try_recv() {
-                self.queued.fetch_sub(frame_len(&f).min(self.queued.load(Ordering::Relaxed)), Ordering::Relaxed);
-                if buf.write_all(&proto::encode(&f)).is_err() {
-                    break;
+            let written = loop {
+                if matches!(&frame, Frame::Json(v) if v["type"] == "close") {
+                    said_close = true;
+                } else {
+                    self.queued.fetch_sub(frame_len(&frame), Ordering::Relaxed);
                 }
-            }
+                if let Err(e) = buf.write_all(&proto::encode(&frame)) {
+                    break Err(e);
+                }
+                match rx.try_recv() {
+                    Ok(f) => frame = f,
+                    Err(_) => break Ok(()),
+                }
+            };
             let lost: Vec<u32> = std::mem::take(&mut *self.lost.lk());
             for sub in lost {
                 let ev = Frame::Json(json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "viewer queue overflow; re-attach for a fresh snapshot"}}));
                 let _ = buf.write_all(&proto::encode(&ev));
             }
-            if buf.flush().is_err() {
+            if written.and_then(|()| buf.flush()).is_err() {
                 self.close("write failed");
                 break;
             }
-            if is_close || (self.is_closed() && rx.try_recv().is_err()) {
-                break;
+            next = if said_close {
+                None
+            } else if self.is_closed() {
+                // The close message is still to come, or did not fit.
+                rx.try_recv().ok().or_else(|| Some(Self::close_frame(self.close_reason.lk().as_deref().unwrap_or("closed"))))
+            } else {
+                rx.recv().ok()
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The byte count must return to zero, or a long-lived busy connection
+    /// slowly runs out of budget and is closed.
+    #[test]
+    fn the_queued_byte_count_does_not_drift() {
+        let (out, rx) = ConnOut::new(1);
+        let o = out.clone();
+        let w = std::thread::spawn(move || o.run_writer(rx, std::io::sink()));
+        let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 1] };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Small bursts keep the writer caught up and waiting for the next frame.
+        for _ in 0..40_000 {
+            for _ in 0..5 {
+                assert!(out.send_data(1, &data));
+            }
+            while out.queued.load(Ordering::Relaxed) != 0 {
+                assert!(std::time::Instant::now() < end, "{} bytes counted with nothing queued", out.queued.load(Ordering::Relaxed));
+                std::hint::spin_loop();
             }
         }
+        out.close("done");
+        w.join().unwrap();
+    }
+
+    /// A viewer whose queue is full still has to hear that it was cut off.
+    #[test]
+    fn a_full_queue_still_ends_with_the_close_message() {
+        let (out, rx) = ConnOut::with_capacity(1, 2);
+        for i in 0..3 {
+            out.send_ordered(Frame::Json(json!({"n": i})));
+        }
+        assert!(out.is_closed());
+        let mut bytes = Vec::new();
+        out.run_writer(rx, &mut bytes);
+        let mut r = &bytes[..];
+        let mut last = None;
+        while let Ok(Some(f)) = proto::read_frame(&mut r) {
+            last = Some(f);
+        }
+        let Some(Frame::Json(v)) = last else { panic!("nothing written") };
+        assert_eq!(v["type"], "close");
+        assert!(v["reason"].as_str().unwrap().contains("overflow"), "{v}");
     }
 }
