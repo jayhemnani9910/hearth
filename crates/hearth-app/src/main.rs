@@ -25,13 +25,9 @@ const CSS: &str = "
 ";
 
 fn main() {
-    let mut opts = win::Options { host: std::env::var("HEARTH_HOST").unwrap_or_else(|_| "local".into()), session: None, remote_control: false, new_session: false, hosts: Vec::new(), keymap: keymap::Keymap::from_config(&serde_json::Value::Null) };
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
+    let mut args = vec![];
+    for a in std::env::args().skip(1) {
         match a.as_str() {
-            "--host" => opts.host = args.next().unwrap_or_else(|| usage()),
-            "--session" => opts.session = Some(args.next().unwrap_or_else(|| usage())),
-            "--remote-control" => opts.remote_control = true,
             "--version" => {
                 println!("hearth-app {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -40,15 +36,22 @@ fn main() {
                 println!("{HELP}");
                 return;
             }
-            _ => usage(),
+            _ => args.push(a),
         }
     }
+    let Some(opts) = parse(&args) else { usage() };
     if let Err(e) = win::target_for(&opts.host) {
         eprintln!("hearth-app: {e}");
         std::process::exit(2);
     }
-    let app = adw::Application::builder().application_id("dev.hearth.Hearth").flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    let opts = std::cell::RefCell::new(Some(opts));
+    // One process for all windows: it owns the name GNOME calls when a
+    // notification is clicked. A window on another server (tests, a build tried
+    // by hand) must not end up in it.
+    let mut flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;
+    if !hearth_core::paths::is_default_server() {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
+    let app = adw::Application::builder().application_id("dev.hearth.Hearth").flags(flags).build();
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
@@ -63,13 +66,33 @@ fn main() {
         }
     });
     app.add_action(&focus);
-    app.connect_activate(move |app| {
-        if let Some(o) = opts.borrow_mut().take() {
+    // Also called for each later `hearth-app`, with its arguments.
+    app.connect_command_line(|app, cl| {
+        let args: Vec<String> = cl.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        if let Some(o) = parse(&args) {
             win::Win::new(app, o);
         }
+        gtk::glib::ExitCode::SUCCESS
     });
-    // GTK must not see our own flags.
-    app.run_with_args::<&str>(&[]);
+    // The environment is this process's, not that of the one with the windows.
+    let mut argv = vec!["hearth-app".to_string(), "--host".into(), opts.host];
+    argv.extend(args);
+    app.run_with_args(&argv);
+}
+
+/// The options of one window, or None when they make no sense.
+fn parse(args: &[String]) -> Option<win::Options> {
+    let mut opts = win::Options { host: std::env::var("HEARTH_HOST").unwrap_or_else(|_| "local".into()), session: None, remote_control: false, new_session: false, hosts: Vec::new(), keymap: keymap::Keymap::from_config(&serde_json::Value::Null) };
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--host" => opts.host = args.next()?.clone(),
+            "--session" => opts.session = Some(args.next()?.clone()),
+            "--remote-control" => opts.remote_control = true,
+            _ => return None,
+        }
+    }
+    Some(opts)
 }
 
 fn usage() -> ! {

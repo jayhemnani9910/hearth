@@ -52,7 +52,7 @@ impl Seq {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
-    /// Plain bytes (text and C0 controls).
+    /// Text, C0 controls and color changes (SGR), which nobody here looks at.
     Text(Vec<u8>),
     /// A complete escape sequence and its raw bytes.
     Seq(Seq, Vec<u8>),
@@ -155,8 +155,19 @@ impl Segmenter {
     /// Process bytes; complete pieces are appended to `out`. Incomplete
     /// trailing data stays held until a later call (or `MAX_HELD`).
     pub fn push(&mut self, bytes: &[u8], out: &mut Vec<Piece>) {
-        for &b in bytes {
-            self.step(b, out);
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.st == St::Ground {
+                // Most output: copied whole, not byte by byte.
+                let n = plain_len(&bytes[i..]);
+                self.text.extend_from_slice(&bytes[i..i + n]);
+                i += n;
+                if i == bytes.len() {
+                    break;
+                }
+            }
+            self.step(bytes[i], out);
+            i += 1;
             if self.held.len() > MAX_HELD {
                 self.abort();
             }
@@ -257,6 +268,7 @@ impl Segmenter {
                         }
                     }
                     0x20..=0x2f => self.inter.push(b),
+                    b'm' if self.private.is_none() && self.inter.is_empty() => self.abort(),
                     0x40..=0x7e => {
                         let seq = Seq::Csi {
                             private: self.private,
@@ -340,6 +352,35 @@ impl Segmenter {
         self.held.push(b);
         self.st = St::Utf8 { left };
     }
+}
+
+/// Length of the start of `b` that is only text, C0 controls and complete
+/// color changes.
+fn plain_len(b: &[u8]) -> usize {
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            0x1b => {
+                if b.get(i + 1) != Some(&b'[') {
+                    return i;
+                }
+                let params = b[i + 2..].iter().take_while(|c| matches!(c, b'0'..=b'9' | b';' | b':')).count();
+                if b.get(i + 2 + params) != Some(&b'm') {
+                    return i;
+                }
+                i += params + 3;
+            }
+            c @ 0xc0..=0xf7 => {
+                let len = if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 };
+                if b.len() < i + len || !b[i + 1..i + len].iter().all(|c| (0x80..=0xbf).contains(c)) {
+                    return i;
+                }
+                i += len;
+            }
+            _ => i += 1,
+        }
+    }
+    i
 }
 
 /// True when a sequence asks the terminal to reply. Clients drop these so

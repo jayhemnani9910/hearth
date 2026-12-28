@@ -9,8 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Find in the scrollback with Ctrl+Shift+F.
 - Builds with VTE 0.76, so also on Ubuntu 24.04, Debian 13 and Fedora 45.
 
+### Changed
+
+- All windows are one process. Running `hearth-app` again opens a window in it.
+
 ### Fixed
 
+- Clicking a notification did nothing on GNOME. It now shows the terminal, also when that is in another session or tab.
+- A program that needs attention in a session no window shows now causes a notification.
 - Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
 - A remote server's config.lua no longer replaces the key bindings of this computer: it could bind a plain key to paste.
 - A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.
@@ -29,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth run -- make` ran in the home directory, not where it was typed. A directory given with `-c` that does not exist is an error.
 - The `hearth` command panicked when its reader left (`hearth api list | head`) or the disk was full.
 - `hearth action run` refused a number for a text argument.
+- Large colored output is processed about twice as fast.
 - `hearth run --wait --json` prints the ids too.
 - `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.
 - Lines with tabs in them (`git status`, `make`) were shifted to the right after reattaching, and in `hearth capture`.

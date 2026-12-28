@@ -53,7 +53,14 @@ pub fn focus_from_notification(target: &str) {
     if let Some(w) = win {
         w.ui.window.present();
         let block = block.to_string();
-        w.with(move |w, s| w.focus_pane(s, &block));
+        w.with(move |w, s| match s.session_of_block(&block) {
+            Some(sid) if s.session.as_ref() != Some(&sid) => {
+                s.select_window = s.window_in(&sid, &block);
+                s.focus_block = Some(block);
+                w.switch_session(s, sid);
+            }
+            _ => w.focus_pane(s, &block),
+        });
     }
 }
 
@@ -938,8 +945,7 @@ impl Win {
                     self.refresh_tabs(s);
                 }
             }
-            // Only the window showing this block's session; every window hears the bus.
-            "terminal.notify" if s.session.as_ref().and_then(|id| s.sessions.get(id)).is_some_and(|v| v["blocks"].get(&block).is_some()) => {
+            "terminal.notify" => {
                 let title = d["title"].as_str().filter(|t| !t.is_empty()).map(String::from);
                 let body = d["body"].as_str().filter(|b| !b.is_empty()).map(String::from);
                 self.notify(s, &block, "notify", title, body);
@@ -949,15 +955,15 @@ impl Win {
                     p.info["status"] = d["records"].clone();
                     p.info["status_summary"] = d["summary"].clone();
                     refresh_pane_header(p, &s.client_id);
-                    let summary = d["summary"].as_str().unwrap_or("").to_string();
-                    // The record behind the summary names the agent and says why.
-                    let rec = d["records"].as_array().and_then(|r| r.iter().find(|x| x["state"] == summary.as_str())).cloned().unwrap_or_default();
-                    let app = rec["app"].as_str().filter(|a| !a.is_empty()).map(String::from);
-                    let msg = rec["msg"].as_str().filter(|m| !m.is_empty()).map(String::from);
                     self.refresh_tabs(s);
-                    if matches!(summary.as_str(), "blocked" | "error" | "done") {
-                        self.notify(s, &block, &summary, app, msg);
-                    }
+                }
+                let summary = d["summary"].as_str().unwrap_or("").to_string();
+                // The record behind the summary names the agent and says why.
+                let rec = d["records"].as_array().and_then(|r| r.iter().find(|x| x["state"] == summary.as_str())).cloned().unwrap_or_default();
+                let app = rec["app"].as_str().filter(|a| !a.is_empty()).map(String::from);
+                let msg = rec["msg"].as_str().filter(|m| !m.is_empty()).map(String::from);
+                if matches!(summary.as_str(), "blocked" | "error" | "done") {
+                    self.notify(s, &block, &summary, app, msg);
                 }
             }
             "terminal.bell" => {
@@ -1025,10 +1031,13 @@ impl Win {
     }
 
     fn notify(self: &Rc<Win>, s: &mut State, block: &str, summary: &str, app: Option<String>, msg: Option<String>) {
-        if self.pane_visible_and_active(s, block) {
+        if self.pane_visible_and_active(s, block) || !self.speaks_for(s, block) {
             return;
         }
-        let title = app.unwrap_or_else(|| s.panes.get(block).map(|p| pane_title(&p.info, block)).unwrap_or_else(|| block.to_string()));
+        let title = app.unwrap_or_else(|| match s.panes.get(block) {
+            Some(p) => pane_title(&p.info, block),
+            None => s.session_of_block(block).map(|sid| pane_title(&s.sessions[&sid]["blocks"][block], block)).unwrap_or_else(|| block.to_string()),
+        });
         let head = match summary {
             "notify" => title,
             "blocked" => format!("{title} needs your attention"),
@@ -1044,6 +1053,21 @@ impl Win {
             app.send_notification(Some(&format!("hearth-{block}")), &n);
         }
         s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
+    }
+
+    /// Every window hears about every block. The one showing its session tells
+    /// the user, or else the oldest window on that host.
+    fn speaks_for(&self, s: &State, block: &str) -> bool {
+        let Some(sid) = s.session_of_block(block) else { return false };
+        if s.session.as_ref() == Some(&sid) {
+            return true;
+        }
+        WINDOWS.with(|ws| {
+            ws.borrow().iter().filter(|(id, _)| *id != self.id).all(|(id, w)| {
+                let Ok(o) = w.st.try_borrow() else { return true };
+                o.host != s.host || !matches!(o.conn, Conn::Up(..)) || (o.session.as_ref() != Some(&sid) && *id > self.id)
+            })
+        })
     }
 
     fn pane_visible_and_active(&self, s: &State, block: &str) -> bool {
@@ -1969,8 +1993,16 @@ impl State {
         v["windows"].as_array()?.iter().find(|w| w["id"] == wid)
     }
 
+    fn session_of_block(&self, block: &str) -> Option<String> {
+        self.sessions.iter().find(|(_, v)| v["blocks"].get(block).is_some()).map(|(id, _)| id.clone())
+    }
+
     fn window_of_block(&self, block: &str) -> Option<String> {
-        let v = self.sessions.get(self.session.as_ref()?)?;
+        self.window_in(self.session.as_ref()?, block)
+    }
+
+    fn window_in(&self, session: &str, block: &str) -> Option<String> {
+        let v = self.sessions.get(session)?;
         v["windows"].as_array()?.iter().find_map(|w| {
             let mut ids = vec![];
             leaves(&w["layout"], &mut ids);
