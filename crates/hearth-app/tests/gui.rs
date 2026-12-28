@@ -1996,3 +1996,70 @@ fn gui_closed_terminals_are_freed() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn gui_a_large_paste_arrives_whole() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let out = e.dir.join("pasted");
+    let script = format!("stty raw -echo; echo ready; head -c 300000 > {}; echo got-it; sleep 60", out.display());
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && pane_text(p, &b).contains("ready")).then_some(()));
+    // A program in the pane next to it puts the text in the clipboard.
+    let text: String = (0..50000).map(|i| format!("{i:05} ")).collect();
+    let src = e.dir.join("text");
+    std::fs::write(&src, &text).unwrap();
+    let cmd = format!("printf '\\033]52;c;%s\\007' \"$(base64 -w0 {})\"; sleep 60", src.display());
+    call(&c, "block.split", json!({"block": b, "direction": "right", "command": ["sh", "-c", cmd]}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        e.act(&c, "test-clipboard", json!({}));
+        std::thread::sleep(Duration::from_millis(100));
+        if e.probe(&c)["log"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().len() > 299_000) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never in the clipboard: {}", e.probe(&c)["clipboard_note"]);
+    }
+    let start = Instant::now();
+    e.act(&c, "paste", json!({"block": b}));
+    e.wait(&c, "all of it", |p| pane_text(p, &b).contains("got-it").then_some(()));
+    eprintln!("pasted in {:?}", start.elapsed());
+    assert!(std::fs::read_to_string(&out).unwrap() == text, "the pasted text is not what was copied");
+}
+
+#[test]
+fn gui_wide_text_and_hidden_output_keep_their_place() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "stty -echo; printf '1️⃣ ❤️ 👨‍👩‍👧 end-0'; exec cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    // The server and the widget agree on the width of each, restored and live.
+    // Ctrl-D has cat write a line that is not finished.
+    for (i, text) in ["", "🅱️🅱️⚠️", "一🇸🇬👨‍👩‍👧", "क्ता 1️⃣❤️"].iter().enumerate() {
+        let end = format!("end-{i}");
+        if i > 0 {
+            e.wait(&c, "input", |p| (p["panes"][&b]["input_enabled"] == true).then_some(()));
+            call(&c, "terminal.send_text", json!({"block": b, "text": format!("\r{text} {end}\u{4}")}));
+        }
+        wait_server_text(&c, &b, &end);
+        let column = call(&c, "terminal.capture", json!({"block": b}))["cursor"][1].clone();
+        e.wait(&c, &format!("column {column} after {text}"), |p| (pane_text(p, &b).contains(&end) && p["panes"][&b]["cursor"][1] == column).then_some(()));
+    }
+    // Output in a hidden tab: shown at its end afterwards.
+    e.act(&c, "new-tab", json!({}));
+    let t = e.wait(&c, "second tab", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    send(&c, &t, "sleep 0.5; seq 1 5000; echo done-$((1+1))");
+    e.act(&c, "prev-tab", json!({}));
+    e.wait(&c, "hidden", |p| (p["tabs"][0]["selected"] == true).then_some(()));
+    wait_server_text(&c, &t, "done-2");
+    e.act(&c, "next-tab", json!({}));
+    e.wait(&c, "at its end", |p| {
+        let v = &p["panes"][&t];
+        (p["tabs"][1]["selected"] == true && pane_text(p, &t).contains("done-2") && v["scroll"].as_f64()? > 4900.0).then_some(())
+    });
+}
