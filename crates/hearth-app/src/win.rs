@@ -499,7 +499,18 @@ impl Win {
                 }
             }
         };
-        entry.connect_search_changed(find(true));
+        let w = Rc::downgrade(self);
+        entry.connect_search_changed(move |_| {
+            let Some(w) = w.upgrade() else { return };
+            w.with(|w, s| {
+                // From what is in view: the selected match would be passed over
+                // while its text is still being typed.
+                if let Some(p) = w.focused_block(s).and_then(|b| s.panes.get(&b)) {
+                    p.term.unselect_all();
+                }
+                w.find(s, true);
+            });
+        });
         entry.connect_activate(find(true));
         entry.connect_previous_match(find(true));
         entry.connect_next_match(find(false));
@@ -549,10 +560,14 @@ impl Win {
         let Ok(re) = vte::Regex::for_search(&glib::Regex::escape_string(&text), MULTILINE | UTF | caseless) else { return };
         p.term.search_set_regex(Some(&re), 0);
         p.term.search_set_wrap_around(true);
-        let found = if older { p.term.search_find_previous() } else { p.term.search_find_next() };
-        if !found {
+        let search = || if older { p.term.search_find_previous() } else { p.term.search_find_next() };
+        if !search() {
+            // VTE does not come back to the match that is selected, when it is
+            // the only one: look again without it.
             p.term.unselect_all();
-            self.ui.search_entry.add_css_class("error");
+            if !search() {
+                self.ui.search_entry.add_css_class("error");
+            }
         }
     }
 
@@ -2032,6 +2047,11 @@ impl Win {
                 }
             }
             "test-find" if probe_path().is_some() => {
+                if let Some(more) = args["type"].as_str() {
+                    let mut at = self.ui.search_entry.text().chars().count() as i32;
+                    self.ui.search_entry.insert_text(more, &mut at);
+                    return;
+                }
                 // The signals Enter, Shift+Enter and Escape emit.
                 let (e, signal) = (self.ui.search_entry.clone(), args["signal"].as_str().unwrap_or("activate").to_string());
                 glib::idle_add_local_once(move || e.emit_by_name::<()>(&signal, &[]));

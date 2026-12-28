@@ -683,23 +683,33 @@ fn gui_find_searches_the_whole_scrollback() {
     wait_server_text(&c, &b, "END");
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    let end = e.wait(&c, "at the end", |p| pane_text(p, &b).contains("END").then(|| p["panes"][&b]["scroll"].as_f64()).flatten());
+    e.wait(&c, "at the end", |p| pane_text(p, &b).contains("END").then_some(()));
     let selection = |p: &Value| p["panes"][&b]["selection"].as_str().map(|s| s.trim_end().to_string());
     // The key opens the bar; text is searched as typed, not as a pattern.
     e.act(&c, "test-key", json!({"keys": "ctrl+shift+f"}));
     e.wait(&c, "bar open and focused", |p| (p["find"]["open"] == true && p["find"]["focused"] == true).then_some(()));
-    e.act(&c, "find", json!({"text": "needle ("}));
-    // Selected and scrolled to, further up than `than`.
-    let shown = |p: &Value, text: &str, than: f64| (selection(p)? == text).then(|| p["panes"][&b]["scroll"].as_f64()).flatten().filter(|at| *at < than);
-    let near = e.wait(&c, "newest match", |p| shown(p, "needle (", end));
+    // Selected and scrolled to: the newer one is on line 252, the older on 51.
+    let shown = |p: &Value, text: &str, lines: std::ops::Range<f64>| (selection(p)? == text && lines.contains(&p["panes"][&b]["scroll"].as_f64()?)).then_some(());
+    e.act(&c, "test-find", json!({"type": "need"}));
+    e.wait(&c, "newest match", |p| shown(p, "need", 200.0..252.0));
+    // Typing on stays at that match.
+    e.act(&c, "test-find", json!({"type": "le ("}));
+    e.wait(&c, "the same match", |p| shown(p, "needle (", 200.0..252.0));
     // Enter goes on to the older one, Shift+Enter comes back.
     e.act(&c, "test-find", json!({}));
-    e.wait(&c, "older match", |p| shown(p, "Needle (", near));
+    e.wait(&c, "older match", |p| shown(p, "Needle (", 0.0..51.0));
     e.act(&c, "test-find", json!({"signal": "next-match"}));
     e.wait(&c, "newer match", |p| (selection(p)? == "needle (").then_some(()));
     // A capital makes case count; a text that is not there says so.
     e.act(&c, "find", json!({"text": "Needle"}));
     e.wait(&c, "exact case", |p| (selection(p)? == "Needle").then_some(()));
+    // The only match stays found.
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(200));
+        e.act(&c, "test-find", json!({}));
+        let p = e.probe(&c);
+        assert_eq!((selection(&p).as_deref(), &p["find"]["missing"]), (Some("Needle"), &json!(false)));
+    }
     e.act(&c, "find", json!({"text": "NEEDLE"}));
     e.wait(&c, "no match", |p| (p["find"]["missing"] == true).then_some(()));
     // Escape closes it and typing goes to the terminal again.
