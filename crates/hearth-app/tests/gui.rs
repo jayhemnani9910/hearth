@@ -2252,3 +2252,30 @@ fn gui_the_header_by_mouse() {
     screen.key(0xff0d, 0);
     e.wait(&c, "the other session", |p| (p["session"] == two).then_some(()));
 }
+
+#[test]
+fn gui_narrow_splits_come_to_rest() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true).then_some(()));
+    for n in 2..9 {
+        call(&c, "block.split", json!({"block": b, "direction": "right"}));
+        e.wait(&c, "the panes", |p| p["panes"].as_object().filter(|o| o.len() == n && o.values().all(|v| v["sub"].is_u64())).map(|_| ()));
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    // A pixel is much of a narrow pane: rounding is not a moved divider.
+    let before = first_session(&c)["revision"].clone();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(first_session(&c)["revision"], before, "the layout keeps changing");
+    // One moved by the server is not sent back either.
+    let w = first_session(&c)["windows"][0]["id"].clone();
+    call(&c, "layout.set_ratio", json!({"window": w, "path": "", "ratio": 0.7}));
+    std::thread::sleep(Duration::from_millis(1000));
+    let ratio = first_session(&c)["windows"][0]["layout"]["ratio"].as_f64().unwrap();
+    assert!((ratio - 0.7).abs() < 0.0001, "{ratio}");
+}

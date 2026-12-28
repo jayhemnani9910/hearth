@@ -80,6 +80,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
 - Ctrl+Home and Ctrl+End changed the tab instead of reaching the program.
 - Escape did not close the command palette.
+- With many narrow panes the app moved a divider back and forth for ever, and the server saved the layout each time.
 - The session menu could not be used from the keyboard.
 - Shortcuts acted on the terminal behind an open menu.
 - Renaming a tab or session needed a click into the box first, and Enter did not submit an action's form.

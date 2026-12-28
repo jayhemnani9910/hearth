@@ -1492,17 +1492,17 @@ impl Win {
                 let timer: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
                 let weak = Rc::downgrade(self);
                 let (wid, p2) = (wid.to_string(), path.clone());
+                let size = Cell::new(0);
                 paned.connect_position_notify(move |p| {
                     if let Some(w) = weak.upgrade() {
                         w.check_sizes_soon();
                     }
-                    if prog.get() || p.max_position() <= 0 || !p.is_mapped() {
+                    // A new size moves it too; the ratio is applied again after.
+                    let resized = size.replace(p.max_position()) != p.max_position();
+                    if prog.get() || resized || p.max_position() <= 0 || !p.is_mapped() || p.position() == position_at(p, r.get()) {
                         return;
                     }
                     let ratio = p.position() as f64 / p.max_position() as f64;
-                    if (ratio - r.get()).abs() < 0.002 {
-                        return;
-                    }
                     r.set(ratio);
                     if let Some(t) = timer.take() {
                         t.remove();
@@ -2460,10 +2460,15 @@ fn ratio_at(node: &Value, path: &str) -> Option<f64> {
     n["ratio"].as_f64().map(|r| r.clamp(0.0, 1.0))
 }
 
-fn apply_ratio(p: &gtk::Paned, ratio: f64) {
+/// Where a ratio puts the divider: on a pixel, and leaving both sides room.
+fn position_at(p: &gtk::Paned, ratio: f64) -> i32 {
     let max = p.max_position();
-    if max > 0 {
-        p.set_position((max as f64 * ratio).round() as i32);
+    ((max as f64 * ratio).round() as i32).max(p.min_position()).min(max)
+}
+
+fn apply_ratio(p: &gtk::Paned, ratio: f64) {
+    if p.max_position() > 0 {
+        p.set_position(position_at(p, ratio));
     }
 }
 
