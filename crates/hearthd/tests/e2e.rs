@@ -1072,6 +1072,92 @@ fn layout_restores_after_server_stop_with_new_processes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Starts a session, stops the server after `then`, and returns the directory.
+fn saved_layout(then: impl Fn(&Client, &str, &Path)) -> PathBuf {
+    let dir = Daemon::dir();
+    let mut d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let b = call(&c, "session.create", json!({"name": "keep", "cwd": work, "command": ["sh"]}))["block"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.join("state/state.json").exists() {
+        assert!(Instant::now() < deadline, "never saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    then(&c, &b, &work);
+    drop(c);
+    d.stop(libc::SIGTERM);
+    // Dropping it would remove the directory.
+    std::mem::forget(d);
+    dir
+}
+
+#[test]
+fn a_directory_change_the_shell_does_not_report_is_saved() {
+    let dir = saved_layout(|c, b, work| {
+        std::fs::create_dir(work.join("deeper")).unwrap();
+        call(c, "terminal.send_text", json!({"block": b, "text": "cd deeper && echo mo''ved\r"}));
+        wait_text(c, b, "moved");
+    });
+    let saved = std::fs::read_to_string(dir.join("state/state.json")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(saved.contains("/work/deeper\""), "{saved}");
+}
+
+#[test]
+fn a_directory_that_cannot_be_entered_does_not_lose_the_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = saved_layout(|_, _, _| {});
+    let mode = |m| std::fs::set_permissions(dir.join("work"), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let d = Daemon::start(dir.clone(), None, &[]);
+    mode(0o700);
+    let (c, _rx) = d.client();
+    let view = call(&c, "session.view", json!({"session": "keep"}));
+    assert_eq!(view["blocks"].as_object().unwrap().len(), 1);
+    assert_eq!(call(&c, "server.status", json!({}))["blocks"], 1);
+}
+
+#[test]
+fn a_layout_is_not_overwritten_when_no_shell_starts() {
+    let dir = saved_layout(|_, _, _| {});
+    let before = std::fs::read_to_string(dir.join("state/state.json")).unwrap();
+    let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).env("SHELL", dir.join("no-such-shell")).stderr(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let _ = child.wait();
+    let after = std::fs::read_to_string(dir.join("state/state.json")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_failed_save_is_tried_again() {
+    let dir = Daemon::dir();
+    let d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    let log = || std::fs::read_to_string(dir.join("daemon.log")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !dir.join("state/state.json").exists() {
+        assert!(Instant::now() < deadline, "never saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A file where the state directory belongs.
+    std::fs::rename(dir.join("state"), dir.join("aside")).unwrap();
+    std::fs::write(dir.join("state"), "").unwrap();
+    call(&c, "session.create", json!({"name": "later"}));
+    while !log().contains("cannot save state") {
+        assert!(Instant::now() < deadline, "the save did not fail");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(dir.join("state")).unwrap();
+    while !dir.join("state/state.json").exists() {
+        assert!(Instant::now() < deadline, "not saved once it was possible again");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn newer_state_schema_is_left_untouched() {
     let dir = Daemon::dir();

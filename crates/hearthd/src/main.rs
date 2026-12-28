@@ -129,10 +129,13 @@ fn main() {
     let mut persist_ok = persist;
     if persist && restore && settings.restore {
         match persist::load() {
-            Ok(Some(saved)) => {
-                let n = persist::restore(&server, saved);
-                eprintln!("hearthd: restored layout with {n} new shell(s)");
-            }
+            Ok(Some(saved)) => match persist::restore(&server, saved) {
+                Ok(n) => eprintln!("hearthd: restored layout with {n} new shell(s)"),
+                Err(e) => {
+                    eprintln!("hearthd: {e}; persistence disabled for this run");
+                    persist_ok = false;
+                }
+            },
             Ok(None) => {}
             Err(e) => {
                 eprintln!("hearthd: {e}; persistence disabled for this run");
@@ -202,8 +205,13 @@ fn main() {
     eprintln!("hearthd {} listening on {}", env!("CARGO_PKG_VERSION"), socket.display());
 
     let mut idle_since: Option<Instant> = None;
+    let mut looked = Instant::now();
     while !server.stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(200));
+        if looked.elapsed() > Duration::from_secs(5) {
+            server.check_saved();
+            looked = Instant::now();
+        }
         server.persist_now();
         if std::mem::take(&mut server.core.lk().trim_due) {
             // glibc keeps freed memory in per-thread pools; each terminal had
@@ -222,6 +230,7 @@ fn main() {
             }
         }
     }
+    server.check_saved();
     server.persist_now();
     // Programs ended below must not be saved as closed.
     server.opts.persist.store(false, Ordering::Relaxed);

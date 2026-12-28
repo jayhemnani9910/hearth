@@ -44,6 +44,10 @@ pub struct Core {
     pub event_seq: u64,
     pub subscribers: Vec<Arc<ConnOut>>,
     pub dirty: bool,
+    /// The last write failed; `check_saved` tries again.
+    pub unsaved: bool,
+    /// block id -> directory, as last saved
+    pub saved_dirs: HashMap<String, String>,
     /// Terminals were freed: return the memory to the OS (main loop).
     pub trim_due: bool,
     /// new block id -> block id it replaced at restore
@@ -105,6 +109,8 @@ impl Server {
                 event_seq: 0,
                 subscribers: Vec::new(),
                 dirty: false,
+                unsaved: false,
+                saved_dirs: HashMap::new(),
                 trim_due: false,
                 restored_from: HashMap::new(),
             }),
@@ -421,6 +427,15 @@ impl Server {
         }
     }
 
+    /// Not every change is announced: a shell without OSC 7 just changes its
+    /// directory. Looked at now and then, and before stopping.
+    pub fn check_saved(&self) {
+        let mut core = self.core.lk();
+        if core.unsaved || persist::dirs(&core) != core.saved_dirs {
+            core.dirty = true;
+        }
+    }
+
     pub fn persist_now(&self) {
         if !self.opts.persist.load(Ordering::Relaxed) {
             return;
@@ -431,10 +446,13 @@ impl Server {
                 return;
             }
             core.dirty = false;
+            core.saved_dirs = persist::dirs(&core);
             persist::capture(&core)
         };
-        if let Err(e) = persist::write(&snapshot) {
-            eprintln!("hearthd: cannot save state: {e}");
+        let r = persist::write(&snapshot);
+        let failed_before = std::mem::replace(&mut self.core.lk().unsaved, r.is_err());
+        if let (Err(e), false) = (r, failed_before) {
+            eprintln!("hearthd: cannot save state: {e} (will keep trying)");
         }
     }
 

@@ -33,12 +33,24 @@ pub struct Saved {
     pub blocks: HashMap<String, SavedBlock>,
 }
 
+/// Where each terminal is now. A program that is already gone (the whole
+/// service is being stopped) keeps the directory last seen.
+pub fn dirs(core: &Core) -> HashMap<String, String> {
+    let ids = core.s.all_blocks().into_iter();
+    ids.filter_map(|id| {
+        let b = core.blocks.get(&id)?;
+        let reported = b.inner.lk().model.cwd.clone();
+        let dir = reported.or_else(|| crate::pty::proc_cwd(b.foreground_pgrp().unwrap_or(b.pid))).or_else(|| core.saved_dirs.get(&id).cloned())?;
+        Some((id, dir))
+    })
+    .collect()
+}
+
 pub fn capture(core: &Core) -> Saved {
     let mut blocks = HashMap::new();
     for id in core.s.all_blocks() {
-        if let Some(b) = core.blocks.get(&id) {
-            let inner = b.inner.lk();
-            let cwd = inner.model.cwd.clone().or_else(|| crate::pty::proc_cwd(b.foreground_pgrp().unwrap_or(b.pid)));
+        if core.blocks.contains_key(&id) {
+            let cwd = core.saved_dirs.get(&id).cloned();
             // Restore only needs the cwd. argv and title can hold secrets (a
             // token passed as an argument), so they are written empty; the keys
             // stay because older versions require argv when reading.
@@ -105,11 +117,14 @@ fn rename_leaves(n: &mut Node, map: &HashMap<String, String>) {
 }
 
 /// Recreates saved sessions/windows/layouts with new shells. Saved commands
-/// are not re-run; their panes get a shell in the same directory.
-pub fn restore(server: &Arc<Server>, saved: Saved) -> usize {
+/// are not re-run; their panes get a shell in the same directory. A pane whose
+/// shell cannot start is left out. Err: none could, so nothing was restored
+/// and the caller must not overwrite the saved layout.
+pub fn restore(server: &Arc<Server>, saved: Saved) -> Result<usize, String> {
     let mut core = server.core.lk();
     core.s.next_id = core.s.next_id.max(saved.next_id);
     let mut count = 0;
+    let mut failed = vec![];
     for mut sess in saved.sessions {
         let mut map = HashMap::new();
         let mut ids = vec![];
@@ -119,31 +134,36 @@ pub fn restore(server: &Arc<Server>, saved: Saved) -> usize {
         for old in ids {
             let sb = saved.blocks.get(&old);
             let p = json!({"cwd": sb.and_then(|b| b.cwd.clone())});
-            match server.create_block(&mut core, &sess.id, &p) {
+            // The home directory when the saved one can no longer be entered.
+            let made = server.create_block(&mut core, &sess.id, &p).or_else(|_| server.create_block(&mut core, &sess.id, &json!({})));
+            match made {
                 Ok(b) => {
                     core.restored_from.insert(b.id.clone(), old.clone());
                     map.insert(old, b.id.clone());
                     count += 1;
                 }
-                Err(e) => eprintln!("hearthd: restore {old}: {}", e.message),
+                Err(e) => {
+                    eprintln!("hearthd: restore {old}: {}", e.message);
+                    failed.push((old, e.message));
+                }
             }
         }
-        let mut ok = true;
         for w in &mut sess.windows {
             rename_leaves(&mut w.layout, &map);
             if let Some(f) = map.get(&w.focus) {
                 w.focus = f.clone();
             }
             w.zoom = w.zoom.as_ref().and_then(|z| map.get(z).cloned());
-            let mut l = vec![];
-            w.layout.leaves(&mut l);
-            ok &= l.iter().all(|b| core.blocks.contains_key(b));
         }
-        if ok {
-            sess.revision += 1;
-            core.s.sessions.push(sess);
-        }
+        sess.revision += 1;
+        core.s.sessions.push(sess);
+    }
+    for (old, _) in &failed {
+        core.s.remove_block(old);
+    }
+    if let (0, Some((_, why))) = (count, failed.first()) {
+        return Err(format!("no saved terminal could be started ({why})"));
     }
     core.dirty = true;
-    count
+    Ok(count)
 }

@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Waiting for a terminal's text or exit kept a server thread busy after the waiting client had left.
 - `hearth wait --text` missed text that wraps onto the next line.
 - A very large size asked for through the API could turn into a tiny one.
+- After a restart, a terminal whose shell does not report its directory opened in an old one.
+- A session was lost on restart when one of its directories could no longer be entered. It now opens in the home directory.
+- A layout is no longer overwritten when no shell can start, and a save that failed is tried again.
 
 ## [0.1.3] - 2026-12-09
 
