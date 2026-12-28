@@ -8,7 +8,7 @@ pub mod model;
 pub mod persist;
 pub mod pty;
 pub mod remote;
-mod scope;
+pub mod scope;
 pub mod server;
 pub mod state;
 pub mod sync;

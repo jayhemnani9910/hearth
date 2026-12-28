@@ -44,6 +44,8 @@ pub struct Inner {
     pub subs: Vec<Sub>,
     pub owner: Option<String>,
     pub exit: Option<ExitInfo>,
+    /// The process is gone and its id may be another's by now.
+    reaped: bool,
     pub eof: bool,
     pub last_output: Option<Instant>,
     pub killed: bool,
@@ -93,13 +95,15 @@ pub fn now_ms() -> u64 {
 }
 
 impl Block {
-    pub fn spawn(id: String, generation: String, spec: SpawnSpec, history: usize, notify: Sender<Notice>) -> std::io::Result<Arc<Block>> {
+    pub fn spawn(id: String, generation: String, mut spec: SpawnSpec, history: usize, notify: Sender<Notice>) -> std::io::Result<Arc<Block>> {
         let mut scope = None;
         let sp = pty::spawn(&spec, |pid| scope = Scope::enter(pid, &generation, &id)).inspect_err(|_| {
             if let Some(s) = &scope {
                 s.close();
             }
         })?;
+        // Not kept with the block: it can be megabytes.
+        let before = std::mem::take(&mut spec.before);
         let reader = File::from(sp.master.try_clone()?);
         let mut writer = File::from(sp.master.try_clone()?);
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -121,6 +125,7 @@ impl Block {
                 subs: Vec::new(),
                 owner: None,
                 exit: None,
+                reaped: false,
                 eof: false,
                 last_output: None,
                 killed: false,
@@ -128,8 +133,8 @@ impl Block {
             exited: Condvar::new(),
             spec,
         });
-        if !block.spec.before.is_empty() {
-            block.ingest(&block.spec.before);
+        if !before.is_empty() {
+            block.ingest(&before);
         }
         // Writer: the only place that writes to the PTY, so client input and
         // model replies keep one order and never block the reader.
@@ -154,6 +159,7 @@ impl Block {
         let b = block.clone();
         std::thread::Builder::new().name(format!("wait-{id}")).spawn(move || {
             let (code, signal) = pty::wait(b.pid);
+            b.inner.lk().reaped = true;
             let info = ExitInfo { code, signal, at_ms: now_ms() };
             // Before anyone hears of the exit: the server may end then.
             if let Some(s) = scope {
@@ -397,7 +403,7 @@ impl Block {
     pub fn kill(self: &Arc<Self>) {
         {
             let mut inner = self.inner.lk();
-            if inner.exit.is_some() {
+            if inner.reaped {
                 return;
             }
             inner.killed = true;
@@ -410,7 +416,7 @@ impl Block {
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut inner = b.inner.lk();
-            while inner.exit.is_none() {
+            while !inner.reaped {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     unsafe {

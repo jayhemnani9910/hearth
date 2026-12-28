@@ -4,7 +4,7 @@
 use hearth_core::paths;
 use hearthd::server::{Options, Server};
 use hearthd::sync::Lock;
-use hearthd::{lua, persist, remote};
+use hearthd::{lua, persist, remote, scope};
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
@@ -251,4 +251,5 @@ fn main() {
     for b in &blocks {
         b.wait_exit(Some(deadline.saturating_duration_since(Instant::now())));
     }
+    scope::end_bound();
 }

@@ -248,6 +248,60 @@ fn each_terminal_has_a_systemd_scope() {
     }
 }
 
+/// As installed: a program that ignores the hangup ends with the service,
+/// however that ends.
+#[test]
+fn programs_end_with_the_service() {
+    let systemctl = |args: &[&str]| Command::new("systemctl").arg("--user").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if !systemctl(&["show-environment"]) {
+        eprintln!("skipped: no systemd user manager");
+        return;
+    }
+    struct Unit(String);
+    impl Drop for Unit {
+        fn drop(&mut self) {
+            let _ = Command::new("systemctl").args(["--user", "stop", &self.0]).stderr(Stdio::null()).status();
+        }
+    }
+    // Its directory, and a server that is not used.
+    let d = Daemon::new(None);
+    let sock = d.dir.join("service.sock");
+    let unit = Unit(format!("hearth-test-{}", std::process::id()));
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(["--user", "--quiet", "--collect", "--property=Restart=on-failure", "--property=RestartSec=100ms", "--unit", &unit.0]);
+    for (k, v) in [("HEARTH_RUNTIME_DIR", d.dir.clone()), ("HEARTH_SOCKET", sock.clone()), ("HEARTH_STATE_DIR", d.dir.join("service")), ("HEARTH_CONFIG_DIR", d.dir.join("none"))] {
+        cmd.arg(format!("--setenv={k}={}", v.display()));
+    }
+    assert!(cmd.arg(env!("CARGO_BIN_EXE_hearthd")).status().unwrap().success());
+    let mut last = Value::Null;
+    for how in [vec!["restart"], vec!["kill", "--signal=KILL"], vec!["stop"]] {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let c = loop {
+            assert!(Instant::now() < deadline, "no server after {last}");
+            if let Ok((c, _)) = Client::connect(&Target::Unix(sock.clone()), "cli", "t")
+                && let Ok(st) = c.call("server.status", json!({}))
+                && st["incarnation"] != last {
+                    last = st["incarnation"].clone();
+                    break c;
+                }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let b = new_session(&c, sh("nohup sleep 600 >/dev/null 2>&1 & echo pid-$!-; exec sleep 600"));
+        wait_text(&c, &b, "-");
+        let shown = call(&c, "terminal.capture", json!({"block": b}))["content"].as_str().unwrap().to_string();
+        let pid = shown.split('-').nth(1).unwrap().to_string();
+        assert!(Path::new("/proc").join(&pid).exists());
+        let mut args = how.clone();
+        args.push(&unit.0);
+        assert!(systemctl(&args), "{how:?}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")) {
+            assert!(Instant::now() < deadline, "{pid} still runs after {how:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 // ---- P03: exact terminal state on attach ----------------------------------
 
 #[test]

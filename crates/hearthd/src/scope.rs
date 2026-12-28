@@ -3,6 +3,8 @@
 //! and every other terminal with it.
 
 use std::process::{Command, Stdio};
+use crate::sync::Lock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The cgroup path of a process ("/user.slice/.../hearth.service").
@@ -11,12 +13,44 @@ fn cgroup(pid: impl std::fmt::Display) -> Option<String> {
     s.lines().find_map(|l| l.strip_prefix("0::")).map(String::from)
 }
 
-/// Calls a method of the user manager; true when it worked.
+/// Calls a method of the user manager; true when it worked. The timeout of
+/// `busctl` does not cover connecting to the bus.
 fn manager(method: &[&str]) -> bool {
     let mut cmd = Command::new("busctl");
     cmd.args(["--user", "--quiet", "--timeout=1", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"]);
     cmd.args(method).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    cmd.status().is_ok_and(|s| s.success())
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(1)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+/// When the manager last did not do it. A broken one costs seconds each time,
+/// so it is left alone for a while.
+static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The scopes bound to the service this server runs as: names and paths.
+static BOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn in_use(path: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cgroup.procs")).is_ok_and(|p| !p.is_empty())
+}
+
+/// Ends what still runs in the service's scopes, such as programs under
+/// `nohup`. The manager does it when the service stops, not when it restarts.
+pub fn end_bound() {
+    for (name, _) in BOUND.lk().drain(..).filter(|(_, path)| in_use(path)) {
+        manager(&["StopUnit", "ss", &name, "replace"]);
+    }
 }
 
 pub struct Scope {
@@ -28,6 +62,15 @@ pub struct Scope {
 impl Scope {
     /// Moves `pid` to a new scope. Without a user manager it stays where it is.
     pub fn enter(pid: i32, generation: &str, block: &str) -> Option<Scope> {
+        if FAILED.lk().is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return None;
+        }
+        let scope = Scope::start(pid, generation, block);
+        *FAILED.lk() = scope.is_none().then(Instant::now);
+        scope
+    }
+
+    fn start(pid: i32, generation: &str, block: &str) -> Option<Scope> {
         let name = format!("hearth-{generation}.scope");
         let mut props = vec![
             vec!["Description", "s", block],
@@ -40,7 +83,8 @@ impl Scope {
         props.push(vec!["PIDs", "au", "1", &pid_text]);
         // Programs do not outlive the service, as without scopes. It stops first:
         // it has to save the layout while the shells still run.
-        let own = cgroup("self").and_then(|c| Some(c.rsplit_once('/')?.1.to_string())).filter(|u| u.ends_with(".service"));
+        // A system service is not known to the user's manager.
+        let own = cgroup("self").filter(|c| c.contains("/user@")).and_then(|c| Some(c.rsplit_once('/')?.1.to_string())).filter(|u| u.ends_with(".service"));
         if let Some(service) = &own {
             props.push(vec!["BindsTo", "as", "1", service]);
             props.push(vec!["Before", "as", "1", service]);
@@ -54,6 +98,11 @@ impl Scope {
         let end = Instant::now() + Duration::from_millis(500);
         while Instant::now() < end {
             if let Some(path) = cgroup(pid).filter(|c| c.ends_with(&name)) {
+                if own.is_some() {
+                    let mut bound = BOUND.lk();
+                    bound.retain(|(_, path)| in_use(path));
+                    bound.push((name.clone(), path.clone()));
+                }
                 return Some(Scope { name, path });
             }
             std::thread::sleep(Duration::from_millis(1));

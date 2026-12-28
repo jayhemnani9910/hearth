@@ -183,7 +183,8 @@ attached client can never send a second answer.
   while the new process waits, so nothing it starts is left behind. Without a
   user manager, or when it does not answer in a second, nothing changes.
 - In a service, the scopes are bound to it: stopping `hearth.service` ends the
-  programs as before, after the server has saved the layout.
+  programs as before, after the server has saved the layout. A restart does not
+  reach bound scopes, so the server ends them itself when it stops.
 - The server stops a scope itself when its last program has ended. The manager
   would, but not when the user's inotify watches have run out.
 
