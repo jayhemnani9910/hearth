@@ -870,8 +870,16 @@ fn gui_font_and_colors_come_from_the_config() {
     e.wait_app(&c);
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
     let ask = |n: &str, want: &str| {
-        send(&c, &b, &format!(r"clear; printf '\033]{n};?\033\\'; IFS= read -rs -d '\' x; echo is-${{x#*rgb:}}"));
-        wait_server_text(&c, &b, want);
+        // Asked again until then: the app tells the server on a connection of
+        // its own, maybe just after the question.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            send(&c, &b, &format!(r"clear; printf '\033]{n};?\033\\'; IFS= read -rs -d '\' x; echo is-${{x#*rgb:}}"));
+            if c.call("terminal.wait_text", json!({"block": b, "text": want, "timeout_ms": 1000})).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "OSC {n}: not {want}: {}", server_text(&c, &b));
+        }
     };
     // Unset: what VTE itself draws.
     ask("4;1", "is-c0c0/0000/0000");
