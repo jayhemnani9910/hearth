@@ -8,12 +8,15 @@
 //! from a socket owned by our own uid (looked up in /proc/net/tcp).
 
 use crate::server::Server;
+use crate::sync::Lock;
 use hearth_core::proto::{self, Frame};
 use serde_json::json;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Peers being identified at one time. More are turned away, so that nobody
@@ -118,7 +121,7 @@ pub fn authorize(server: &Server, peer: SocketAddr, me: SocketAddr) -> Result<St
         }
     }
     let s = server.lua.settings();
-    let login = whois(&s.whois, &peer.to_string(), WHOIS_TIMEOUT)?;
+    let login = whois(&s.whois, &SocketAddr::new(peer.ip().to_canonical(), peer.port()).to_string(), WHOIS_TIMEOUT)?;
     if s.allow.iter().any(|a| a == &login) {
         Ok(login)
     } else {
@@ -134,12 +137,73 @@ fn reject(mut stream: TcpStream, reason: String) {
     let _ = proto::write_frame(&mut stream, &Frame::Json(json!({"type": "reject", "code": "identity", "reason": reason})));
 }
 
-pub fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<()> {
+/// How long to wait before trying an address again: at login the tailnet may
+/// not be up yet.
+const RETRY: Duration = Duration::from_secs(3);
+
+/// The open TCP listeners, kept in step with the configuration.
+pub struct Listeners {
+    /// From the command line, in addition to config.lua.
+    fixed: Vec<String>,
+    open: HashMap<String, (TcpListener, Arc<AtomicBool>)>,
+    failed: HashMap<String, Instant>,
+}
+
+impl Listeners {
+    pub fn new(fixed: Vec<String>) -> Listeners {
+        Listeners { fixed, open: HashMap::new(), failed: HashMap::new() }
+    }
+
+    pub fn update(&mut self, server: &Arc<Server>) {
+        let mut wanted = server.lua.settings().listen;
+        wanted.extend(self.fixed.iter().cloned());
+        let before = self.open.len();
+        self.failed.retain(|a, _| wanted.contains(a));
+        self.open.retain(|a, (l, closed)| {
+            let keep = wanted.contains(a);
+            if !keep {
+                eprintln!("hearthd: no longer listening on {a}");
+                closed.store(true, Ordering::Relaxed);
+                // Ends the accept in the listener's thread.
+                unsafe { libc::shutdown(l.as_raw_fd(), libc::SHUT_RDWR) };
+            }
+            keep
+        });
+        let mut changed = self.open.len() != before;
+        for addr in wanted {
+            if self.open.contains_key(&addr) || self.failed.get(&addr).is_some_and(|t| t.elapsed() < RETRY) {
+                continue;
+            }
+            match listen(server.clone(), addr.strip_prefix("tcp:").unwrap_or(&addr)) {
+                Ok(l) => {
+                    self.failed.remove(&addr);
+                    self.open.insert(addr, l);
+                    changed = true;
+                }
+                Err(e) => {
+                    if self.failed.insert(addr.clone(), Instant::now()).is_none() {
+                        eprintln!("hearthd: listen {addr}: {e}; trying again");
+                    }
+                }
+            }
+        }
+        if changed {
+            *server.opts.listen.lk() = self.open.keys().cloned().collect();
+        }
+    }
+}
+
+fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<AtomicBool>)> {
     let l = TcpListener::bind(addr)?;
+    let closed = Arc::new(AtomicBool::new(false));
+    let open = (l.try_clone()?, closed.clone());
     eprintln!("hearthd: listening on tcp:{} (tailnet identity required)", l.local_addr()?);
     std::thread::Builder::new().name(format!("tcp-{addr}")).spawn(move || {
         let unknown = Arc::new(AtomicUsize::new(0));
         for s in l.incoming() {
+            if closed.load(Ordering::Relaxed) {
+                break;
+            }
             let Ok(s) = s else {
                 // Out of file descriptors, most likely: do not spin.
                 std::thread::sleep(Duration::from_millis(100));
@@ -171,7 +235,7 @@ pub fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<()> {
             });
         }
     })?;
-    Ok(())
+    Ok(open)
 }
 
 #[cfg(test)]

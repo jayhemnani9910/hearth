@@ -1101,7 +1101,8 @@ fn p09_tcp_identity_policy_with_stub_whois() {
     let who = fake_whois(&dir, "alice@example.com");
     let port = free_port();
     let cfg = format!("hearth.set{{ listen = {{ 'tcp:127.0.0.1:{port}' }}, allow = {{ 'alice@example.com' }}, whois = '{}' }}", who.display());
-    let d = Daemon::start(dir, Some(&cfg), &["--no-persist"]);
+    // Given here too: the configs below have no `listen`, which closes it.
+    let d = Daemon::start(dir, Some(&cfg), &["--no-persist", "--listen", &format!("tcp:127.0.0.1:{port}")]);
     // The daemon opens the TCP listener after the Unix socket Daemon::start waits for.
     let deadline = Instant::now() + Duration::from_secs(5);
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -1149,6 +1150,49 @@ fn p08_two_servers_route_to_the_right_host_via_proxy_transport() {
     assert_eq!(la.as_array().unwrap().len(), 1);
     assert_eq!(la[0]["name"], "on-a");
     assert_eq!(lb[0]["name"], "on-b");
+}
+
+#[test]
+fn new_terminals_get_the_desktop_of_the_client_not_of_the_server() {
+    let d = Daemon::new(None);
+    let mut cmd = Command::new(bin("hearth"));
+    cmd.args(["--json", "new", "--", "sh", "-c", "echo on-$WAYLAND_DISPLAY; echo agent-$SSH_AUTH_SOCK; sleep 60"]).envs(Daemon::env_for(&d.dir));
+    let out = cmd.env("WAYLAND_DISPLAY", "wayland-now").env("SSH_AUTH_SOCK", "/run/now").output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let (c, _rx) = d.client();
+    let b = v["block"].as_str().unwrap();
+    wait_text(&c, b, "on-wayland-now");
+    wait_text(&c, b, "agent-/run/now");
+}
+
+#[test]
+fn p09_tcp_listeners_follow_the_config_and_wait_for_their_address() {
+    let dir = Daemon::dir();
+    let who = fake_whois(&dir, "alice@example.com");
+    let (first, second) = (free_port(), free_port());
+    // Taken when the server starts, as a tailnet address that is not up yet.
+    let taken = std::net::TcpListener::bind(("127.0.0.1", first)).unwrap();
+    let cfg = |port: u16| format!("hearth.set{{ listen = {{ 'tcp:127.0.0.1:{port}' }}, allow = {{ 'alice@example.com' }}, whois = '{}' }}", who.display());
+    let d = Daemon::start(dir, Some(&cfg(first)), &["--no-persist"]);
+    let (c, _rx) = d.client();
+    let open = |port: u16| call(&c, "server.status", json!({}))["listen"] == json!([format!("tcp:127.0.0.1:{port}")]);
+    let wait = |port: u16| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !open(port) {
+            assert!(Instant::now() < deadline, "not listening on {port}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Client::connect(&Target::Tcp(format!("127.0.0.1:{port}")), "app", "t").unwrap()
+    };
+    assert!(!open(first));
+    drop(taken);
+    let kept = wait(first);
+    // Another address in the config: the old one closes, its clients stay.
+    std::fs::write(d.dir.join("cfg/config.lua"), cfg(second)).unwrap();
+    assert_eq!(call(&c, "config.reload", json!({}))["ok"], true);
+    wait(second);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", first)).is_err(), "the old address is still open");
+    call(&kept.0, "server.status", json!({}));
 }
 
 // ---- Persistence / recovery ------------------------------------------------------

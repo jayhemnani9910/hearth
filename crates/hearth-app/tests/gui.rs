@@ -960,7 +960,7 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     std::os::unix::fs::symlink(real.join(&name), e.dir.join(&name)).unwrap();
     let start = |e: &Env| {
         let mut cmd = Command::new(bin("hearth-app"));
-        cmd.args(["--remote-control", "--session", "s1"]).envs(e.envs()).env("XDG_RUNTIME_DIR", &e.dir);
+        cmd.args(["--remote-control", "--session", "s1"]).envs(e.envs()).env("SSH_AUTH_SOCK", "/run/now").env("XDG_RUNTIME_DIR", &e.dir);
         for k in ["HEARTH_RUNTIME_DIR", "HEARTH_SOCKET", "HEARTH_SERVER"] {
             cmd.env_remove(k);
         }
@@ -983,6 +983,11 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     let none = std::collections::HashMap::<String, gtk::glib::Variant>::new();
     conn.call_sync(Some("dev.hearth.Hearth"), "/dev/hearth/Hearth", "org.freedesktop.Application", "ActivateAction", Some(&("focus-block", target, none).to_variant()), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE).unwrap();
     e.wait(&c, "the terminal that asked", |p| (p["session"] == s2.as_str() && p["focused"] == b2.as_str()).then_some(()));
+    // New terminals get the login's variables from the app, not the server's.
+    e.act(&c, "new-tab", json!({}));
+    let b = e.wait(&c, "new tab", |p| p["focused"].as_str().filter(|b| *b != b2).map(String::from));
+    send(&c, &b, "echo agent$SSH_AUTH_SOCK");
+    wait_server_text(&c, &b, "agent/run/now");
     // Started again: a second window of the same process.
     let mut second = start(&e);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1078,13 +1083,14 @@ fn gui_p03_recorded_programs_match_in_vte_live_and_after_reopening() {
         assert!(f.exists(), "{} missing", f.display());
         // Reset the character set and colors so the marker prints as text.
         // The recordings ask the terminal questions; the server's answers
-        // arrive as input, so swallow them before the next command.
-        send(&c, &b, &format!("clear; cat '{}'; read -rs -t 1 -d '' _; printf '\\033(B\\033[0m\\n'; echo END-$(({i}+100))", f.display()));
+        // arrive as input, so swallow them before the next command, and do not
+        // echo them, which would write on the screen at a random moment.
+        send(&c, &b, &format!("clear; stty -echo; cat '{}'; read -rs -t 1 -d '' _; printf '\\033(B\\033[0m\\n'; echo END-$(({i}+100))", f.display()));
         wait_server_text(&c, &b, &format!("END-{}", i + 100));
         assert_same_screen(&mut e, &c, &b);
     }
     // Leave it inside vim's alternate screen, then reopen the app.
-    send(&c, &b, &format!("clear; head -c 20000 '{}'; sleep 600", corpus.join("vim.vt").display()));
+    send(&c, &b, &format!("clear; stty -echo; head -c 20000 '{}'; sleep 600", corpus.join("vim.vt").display()));
     std::thread::sleep(Duration::from_millis(500));
     assert_same_screen(&mut e, &c, &b);
     e.stop_app();

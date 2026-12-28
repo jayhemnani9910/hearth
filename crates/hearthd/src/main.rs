@@ -123,8 +123,6 @@ fn main() {
         eprintln!("hearthd: config: {e} (continuing with defaults)");
     }
     let settings = server.lua.settings();
-    let mut all_listen = settings.listen.clone();
-    all_listen.extend(listen);
 
     let mut persist_ok = persist;
     if persist && restore && settings.restore {
@@ -144,7 +142,6 @@ fn main() {
         }
     }
     server.opts.persist.store(persist_ok, Ordering::Relaxed);
-    *server.opts.listen.lk() = all_listen.clone();
     server.core.lk().dirty = true;
 
     {
@@ -189,12 +186,7 @@ fn main() {
             })
             .unwrap();
     }
-    for addr in &all_listen {
-        let a = addr.strip_prefix("tcp:").unwrap_or(addr);
-        if let Err(e) = remote::listen(server.clone(), a) {
-            eprintln!("hearthd: listen {addr}: {e}");
-        }
-    }
+    let mut listeners = remote::Listeners::new(listen);
     {
         let s = server.clone();
         std::thread::Builder::new()
@@ -212,6 +204,7 @@ fn main() {
     let mut idle_since: Option<Instant> = None;
     let mut looked = Instant::now();
     while !server.stop.load(Ordering::Relaxed) {
+        listeners.update(&server);
         std::thread::sleep(Duration::from_millis(200));
         if looked.elapsed() > Duration::from_secs(5) {
             server.check_saved();

@@ -61,6 +61,14 @@ pub fn state_dir() -> PathBuf {
     env_dir("XDG_STATE_HOME", ".local/state").join("hearth")
 }
 
+/// The variables that belong to the desktop session. The server may have been
+/// started before it (over ssh, or before the last login), so new terminals get
+/// them from the client on the same computer.
+pub fn session_env() -> serde_json::Value {
+    let vars = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"];
+    vars.iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?.into()))).collect::<serde_json::Map<_, _>>().into()
+}
+
 /// Creates (if needed) and validates a directory that only we may use:
 /// owned by our uid, not a symlink, mode 0700.
 pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
