@@ -1476,6 +1476,22 @@ fn text_comes_back_after_a_restart_when_asked_for() {
 }
 
 #[test]
+fn a_stopping_server_answers_and_says_goodbye() {
+    let mut d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let (_other, rx) = d.client();
+    assert!(c.call("server.stop", json!({"force": true})).is_ok());
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("no goodbye") {
+            Incoming::Closed(why) => break assert_eq!(why, "the server stopped"),
+            _ => continue,
+        }
+    }
+    d.stop(0);
+}
+
+#[test]
 fn saved_state_holds_no_command_arguments() {
     let dir = Daemon::dir();
     let mut d = Daemon::start(dir.clone(), None, &[]);

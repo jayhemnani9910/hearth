@@ -1071,6 +1071,7 @@ fn gui_p03_a_flood_ends_with_the_right_screen() {
     e.wait_app(&c);
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
     send(&c, &b, "yes 0123456789012345678901234567890123456789 | head -c 40000000; echo flood-$((40+2))");
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "flood-42", "timeout_ms": 60000}));
     e.wait(&c, "the end of it", |p| p["panes"][&b]["text"].as_str()?.contains("flood-42").then_some(()));
     send(&c, &b, "clear; echo still-$((40+2))");
     e.wait(&c, "goes on", |p| (p["panes"][&b]["text"].as_str()?.contains("still-42") && p["panes"][&b]["input_enabled"] == true).then_some(()));

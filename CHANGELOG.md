@@ -57,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The `hearth` command panicked when its reader left (`hearth api list | head`) or the disk was full.
 - `hearth action run` refused a number for a text argument.
 - Large colored output is processed about twice as fast.
+- `hearth server stop` could report a lost connection although it worked.
 - Closed terminals keep less than half the memory they did.
 - `hearth run --wait --json` prints the ids too.
 - `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.

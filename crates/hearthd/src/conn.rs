@@ -31,6 +31,8 @@ pub struct ConnOut {
     queued: AtomicUsize,
     catching_up: AtomicUsize,
     pub close_reason: Mutex<Option<String>>,
+    /// Everything was written, the goodbye too, or never will be.
+    pub finished: AtomicBool,
 }
 
 fn frame_len(f: &Frame) -> usize {
@@ -47,7 +49,7 @@ impl ConnOut {
 
     pub fn with_capacity(id: u64, cap: usize) -> (Arc<ConnOut>, Receiver<Queued>) {
         let (tx, rx) = mpsc::sync_channel(cap);
-        (Arc::new(ConnOut { id, tx, closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None) }), rx)
+        (Arc::new(ConnOut { id, tx, closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -173,6 +175,8 @@ impl ConnOut {
                 rx.recv().ok()
             };
         }
+        drop(buf);
+        self.finished.store(true, Ordering::Relaxed);
     }
 }
 
