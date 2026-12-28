@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Find in the scrollback with Ctrl+Shift+F.
+- `hearth attach --detach KEY` sets the key that detaches, for programs that need Ctrl-].
 
 ### Changed
 
@@ -21,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.
 - `listen` in config.lua follows a reload, and an address that is not there yet when the server starts (a tailnet at login) is tried again.
 - New terminals get the display, D-Bus and ssh agent of the current login, not those from when the server started.
+- A tailnet connection whose other end vanished (sleep, another network) is noticed after about 30 seconds.
 - An unreachable host was tried again about twice a second for as long as the window was open.
 - A pane could stay frozen when it fell behind just as it was attached.
 - A busy connection's byte count crept up until the server cut the link for no reason.

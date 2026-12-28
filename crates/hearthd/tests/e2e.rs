@@ -750,6 +750,23 @@ fn cli_action_arguments_follow_the_declared_type() {
 }
 
 #[test]
+fn cli_attach_can_use_another_detach_key() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("stty raw -echo; echo go; head -c 3 | od -An -tx1; sleep 600"));
+    wait_text(&c, &b, "go");
+    let mut cmd = Command::new(bin("hearth"));
+    cmd.args(["attach", "-t", &b, "--detach", "ctrl-a"]).envs(Daemon::env_for(&d.dir));
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    // Ctrl-] is for the program now; Ctrl-A ends.
+    child.stdin.as_mut().unwrap().write_all(b"x\x1dy").unwrap();
+    wait_text(&c, &b, "78 1d 79");
+    child.stdin.as_mut().unwrap().write_all(b"\x01").unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(d.cli(&["attach", "-t", &b, "--detach", "x"]).status.code(), Some(2));
+}
+
+#[test]
 fn cli_attach_reports_a_lost_connection_and_takes_large_input() {
     let mut d = Daemon::new(None);
     let (c, _rx) = d.client();

@@ -215,7 +215,7 @@ fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<
             unknown.fetch_add(1, Ordering::Relaxed);
             let (server, unknown) = (server.clone(), unknown.clone());
             std::thread::spawn(move || {
-                let _ = s.set_nodelay(true);
+                hearth_core::conn::tune(&s);
                 let who = match (s.peer_addr(), s.local_addr()) {
                     (Ok(peer), Ok(me)) => Some((peer, authorize(&server, peer, me))),
                     _ => None,

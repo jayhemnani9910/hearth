@@ -11,7 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-const DETACH: u8 = 0x1d; // Ctrl-]
+/// The byte of a key given as "ctrl-a" or "C-a". None if it is no such key.
+pub fn ctrl_key(s: &str) -> Option<u8> {
+    let c = ["ctrl-", "ctrl+", "Ctrl-", "Ctrl+", "C-"].iter().find_map(|p| s.strip_prefix(p))?;
+    match c.as_bytes() {
+        [c @ (b'a'..=b'z' | b'A'..=b'Z' | b'[' | b'\\' | b']' | b'^' | b'_')] => Some(c & 0x1f),
+        _ => None,
+    }
+}
 
 fn winsize() -> Option<(u16, u16)> {
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
@@ -52,7 +59,7 @@ fn status(exit: &serde_json::Value) -> i32 {
     }
 }
 
-pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
+pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Option<u8>) -> i32 {
     // Asked again when resynchronizing: the window may have changed since.
     let attach = |c: &Client| {
         let (cols, rows) = winsize().unwrap_or((80, 24));
@@ -159,7 +166,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str) -> i32 {
                 _ => break,
             };
             let chunk = &buf[..n];
-            let (send, detach) = match chunk.iter().position(|b| *b == DETACH) {
+            let (send, detach) = match chunk.iter().position(|b| Some(*b) == detach_key) {
                 Some(i) => (&chunk[..i], true),
                 None => (chunk, false),
             };
