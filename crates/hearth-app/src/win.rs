@@ -412,7 +412,9 @@ impl Win {
         let w = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, code, mods| {
             let Some(w) = w.upgrade() else { return glib::Propagation::Proceed };
-            if w.ui.window.visible_dialog().is_some() {
+            // An open dialog or menu has the keyboard.
+            let in_menu = gtk::prelude::GtkWindowExt::focus(&w.ui.window).is_some_and(|f| f.ancestor(gtk::Popover::static_type()).is_some());
+            if in_menu || w.ui.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
             let Some(chord) = chord_from(key, mods) else { return glib::Propagation::Proceed };
@@ -516,16 +518,19 @@ impl Win {
         });
         self.wire_search();
         let w = Rc::downgrade(self);
-        adw::StyleManager::default().connect_dark_notify(move |_| {
+        let dark = Cell::new(Some(adw::StyleManager::default().connect_dark_notify(move |_| {
             if let Some(w) = w.upgrade() {
                 w.with(|w, s| {
                     s.panes.values().for_each(|p| s.style(&p.term));
                     w.send_theme(s);
                 });
             }
-        });
+        })));
         let w = Rc::downgrade(self);
         ui.window.connect_close_request(move |_| {
+            if let Some(id) = dark.take() {
+                adw::StyleManager::default().disconnect(id);
+            }
             if let Some(w) = w.upgrade() {
                 for id in w.timers.take() {
                     id.remove();
@@ -568,10 +573,11 @@ impl Win {
         entry.connect_next_match(find(false));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let e = entry.clone();
-        keys.connect_key_pressed(move |_, key, _, mods| {
+        keys.connect_key_pressed(move |k, key, _, mods| {
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && mods.contains(gdk::ModifierType::SHIFT_MASK) {
-                e.emit_by_name::<()>("next-match", &[]);
+                if let Some(e) = k.widget() {
+                    e.emit_by_name::<()>("next-match", &[]);
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -669,10 +675,7 @@ impl Win {
     }
 
     pub fn toast(self: &Rc<Win>, s: &mut State, text: &str) {
-        s.log.push(text.to_string());
-        if s.log.len() > 50 {
-            s.log.remove(0);
-        }
+        s.note(text.to_string());
         self.ui.toasts.add_toast(adw::Toast::new(text));
     }
 
@@ -874,7 +877,7 @@ impl Win {
         self.ui.banner.set_button_label(Some(if s.stopped && s.host == "local" { "Start it" } else { "Reconnect now" }));
         self.ui.banner.set_revealed(true);
         if was_up {
-            s.log.push(text);
+            s.note(text);
         }
         self.refresh_title(s);
     }
@@ -887,7 +890,7 @@ impl Win {
         s.client_id = welcome["client_id"].as_str().unwrap_or("").into();
         let inc = welcome["server"]["incarnation"].as_str().unwrap_or("").to_string();
         if !s.incarnation.is_empty() && s.incarnation != inc {
-            s.log.push("server restarted: terminals start from a fresh snapshot".into());
+            s.note("server restarted: terminals start from a fresh snapshot".into());
         }
         s.incarnation = inc;
         s.reason.clear();
@@ -1041,7 +1044,8 @@ impl Win {
                 let Some(p) = s.panes.get_mut(&b) else { return };
                 if offset != p.offset {
                     // Never guess across a gap: start over from a snapshot.
-                    s.log.push(format!("{b}: stream gap at {} (got {offset}); re-attaching", p.offset));
+                    let at = p.offset;
+                    s.note(format!("{b}: stream gap at {at} (got {offset}); re-attaching"));
                     self.attach(s, &b, false);
                     return;
                 }
@@ -1072,7 +1076,7 @@ impl Win {
                 return;
             }
             if seq != s.seq + 1 {
-                s.log.push(format!("event gap ({} -> {seq}); bootstrapping again", s.seq));
+                s.note(format!("event gap ({} -> {seq}); bootstrapping again", s.seq));
                 self.call(s, "session.bootstrap", json!({"subscribe": true}), |w, s, r| {
                     if let Ok(v) = r {
                         w.on_bootstrap(s, v);
@@ -1173,7 +1177,7 @@ impl Win {
                     return;
                 }
                 if let Some(b) = s.subs.remove(&sub) {
-                    s.log.push(format!("{b}: viewer fell behind; re-attaching"));
+                    s.note(format!("{b}: viewer fell behind; re-attaching"));
                     self.attach(s, &b, false);
                 }
             }
@@ -1183,7 +1187,7 @@ impl Win {
                 }
             }
             // The server checks this too, but another host's may not.
-            "client.action" if !s.remote_control => s.log.push("refused an action: remote control is off".into()),
+            "client.action" if !s.remote_control => s.note("refused an action: remote control is off".into()),
             "client.action" => {
                 let action = d["action"].as_str().unwrap_or("").to_string();
                 let args = if d["args"].is_object() { d["args"].clone() } else { json!({}) };
@@ -1225,7 +1229,9 @@ impl Win {
         if let Some(app) = self.ui.window.application() {
             app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
-        s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
+        if probe_path().is_some() {
+            s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
+        }
     }
 
     /// Every window hears about every block. The one showing its session tells
@@ -1614,7 +1620,7 @@ impl Win {
                 }
                 if probe_path().is_some() {
                     // Tests must not open a browser.
-                    return w.with(move |_, s| s.log.push(format!("open {uri}")));
+                    return w.with(move |_, s| s.note(format!("open {uri}")));
                 }
                 gtk::UriLauncher::new(&uri).launch(t.root().and_downcast_ref::<gtk::Window>(), gio::Cancellable::NONE, |_| {});
             }
@@ -1675,7 +1681,7 @@ impl Win {
             let v = match r {
                 Ok(v) => v,
                 Err(e) => {
-                    s.log.push(format!("{id}: attach failed: {}", e.message));
+                    s.note(format!("{id}: attach failed: {}", e.message));
                     return;
                 }
             };
@@ -2133,7 +2139,7 @@ impl Win {
                 let w = self.clone();
                 self.ui.window.clipboard().read_text_async(gio::Cancellable::NONE, move |r| {
                     let text = r.ok().flatten().map(|t| t.to_string()).unwrap_or_default();
-                    w.with(move |_, s| s.log.push(format!("clipboard={text}")));
+                    w.with(move |_, s| s.note(format!("clipboard={text}")));
                 });
             }
             "test-type" if probe_path().is_some() => {
@@ -2172,7 +2178,7 @@ impl Win {
                 if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
                     let at = |k: &str, size: i64| (args[k].as_f64().unwrap_or(0.0) + 0.5) * size as f64;
                     let link = link_at(&p.term, at("col", p.term.char_width()), at("row", p.term.char_height()));
-                    s.log.push(format!("link {}", link.as_deref().unwrap_or("none")));
+                    s.note(format!("link {}", link.as_deref().unwrap_or("none")));
                 }
             }
             "test-drop" if probe_path().is_some() => {
@@ -2282,6 +2288,14 @@ impl Win {
 }
 
 impl State {
+    /// Keeps the last few things worth knowing.
+    fn note(&mut self, text: String) {
+        self.log.push(text);
+        if self.log.len() > 50 {
+            self.log.remove(0);
+        }
+    }
+
     /// Drops what belongs to one connection: calls without an answer, and
     /// the numbers of its terminal streams.
     fn forget_connection(&mut self) {

@@ -106,9 +106,11 @@ pub fn open(w: &Rc<Win>, s: &mut State, query: &str, sessions_only: bool) {
     let f = fill.clone();
     entry.connect_search_changed(move |e| f(&e.text()));
     let activate = {
-        let (w, shown, dialog) = (w.clone(), shown.clone(), dialog.clone());
+        // Weak: this belongs to widgets inside that dialog and window.
+        let (w, shown, dialog) = (Rc::downgrade(w), shown.clone(), dialog.downgrade());
         move |i: usize| {
             let Some(it) = shown.borrow().get(i).cloned() else { return };
+            let (Some(w), Some(dialog)) = (w.upgrade(), dialog.upgrade()) else { return };
             dialog.close();
             w.with(move |w, s| run_item(w, s, it));
         }
@@ -117,6 +119,13 @@ pub fn open(w: &Rc<Win>, s: &mut State, query: &str, sessions_only: bool) {
     list.connect_row_activated(move |_, row| a(row.index() as usize));
     let (a, l) = (activate.clone(), list.clone());
     entry.connect_activate(move |_| a(l.selected_row().map_or(0, |r| r.index() as usize)));
+    // The entry takes Escape for itself.
+    let d = dialog.downgrade();
+    entry.connect_stop_search(move |_| {
+        if let Some(d) = d.upgrade() {
+            d.close();
+        }
+    });
     let l = list.clone();
     entry.connect_next_match(move |_| move_sel(&l, 1));
     let l = list.clone();
@@ -272,7 +281,8 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
         rows.push((n, ty, row));
     }
     d.set_extra_child(Some(&form));
-    d.set_focus(rows.first().map(|(_, _, row)| row));
+    // The first one still to fill in.
+    d.set_focus(rows.iter().find(|(_, _, row)| row.text().is_empty()).or(rows.first()).map(|(_, _, row)| row));
     d.add_responses(&[("cancel", "Cancel"), ("run", "Run")]);
     d.set_response_appearance("run", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("run"));

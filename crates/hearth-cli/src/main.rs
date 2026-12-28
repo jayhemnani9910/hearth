@@ -413,11 +413,24 @@ fn main() {
                 }
                 Some("stop") => {
                     let (c, rx) = connect(&args.host, "cli");
+                    let pid = call(&c, "server.status", json!({}))["pid"].as_u64().unwrap_or(0);
                     call(&c, "server.stop", json!({"force": force}));
                     // Until its programs have ended and it is gone: a command
                     // right after this must not reach it any more.
-                    let end = Instant::now() + Duration::from_secs(6);
-                    while !matches!(rx.recv_timeout(end.saturating_duration_since(Instant::now())), Ok(Incoming::Closed(_)) | Err(_)) {}
+                    let end = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                            Ok(Incoming::Closed(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => die(5, "the server is still stopping"),
+                            Ok(_) => {}
+                        }
+                    }
+                    // It may still be saying goodbye to others. systemd would
+                    // not start a new one before it has ended.
+                    let end = Instant::now() + Duration::from_secs(2);
+                    while matches!(target(&args.host), Target::Unix(_)) && Instant::now() < end && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                 }
                 Some(o) => die(2, format!("unknown server command '{o}'")),
             }

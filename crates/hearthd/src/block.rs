@@ -404,6 +404,7 @@ impl Block {
         let mut inner = self.inner.lk();
         inner.ring_start += inner.ring.len() as u64;
         inner.ring = VecDeque::new();
+        inner.subs.clear();
         inner.model.drop_history();
     }
 

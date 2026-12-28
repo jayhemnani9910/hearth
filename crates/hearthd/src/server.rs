@@ -270,6 +270,7 @@ impl Server {
                 }
             }
             Notice::Exit(id, info) => {
+                activity.remove(&id);
                 let mut core = self.core.lk();
                 let info: &ExitInfo = &info;
                 Self::emit(&mut core, "terminal.exit", json!({"block": id, "code": info.code, "signal": info.signal}));

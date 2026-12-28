@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- The app never freed the memory and scrollback files of closed terminals.
+- The app never freed the memory and scrollback files of closed terminals, nor a closed window in which the command palette had been used.
 - Clicking a notification did nothing on GNOME. It now shows the terminal, also when that is in another session or tab.
 - A program that needs attention in a session no window shows now causes a notification.
 - Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
@@ -78,6 +78,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
+- Escape did not close the command palette.
+- Shortcuts acted on the terminal behind an open menu.
 - Renaming a tab or session needed a click into the box first, and Enter did not submit an action's form.
 - Backspace sent Ctrl-H: programs without line editing (`cat`, password prompts) and emacs did not take it as Backspace.
 - Ctrl+Space sent nothing.

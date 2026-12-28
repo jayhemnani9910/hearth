@@ -1860,9 +1860,14 @@ fn gui_the_window_by_hand() {
     // The palette by keyboard, and back in the terminal.
     let panes = |p: &Value| p["panes"].as_object().unwrap().len();
     screen.key('P' as u32, CTRL | SHIFT);
+    e.wait(&c, "palette to leave", |p| p["palette"].is_array().then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    screen.key(0xff1b, 0);
+    e.wait(&c, "palette closed by Escape", |p| (p["dialog"] == false && p["panes"][&b]["focused"] == true).then_some(()));
+    screen.key('P' as u32, CTRL | SHIFT);
     e.wait(&c, "palette", |p| p["palette"].is_array().then_some(()));
     screen.text("split right");
-    std::thread::sleep(Duration::from_millis(300));
+    e.wait(&c, "only that one", |p| (p["palette"].as_array()?.len() == 1).then_some(()));
     screen.text("\n");
     let right = e.wait(&c, "split", |p| if panes(p) == 2 { p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()) } else { None });
     screen.text("echo typed-$((40+2))\n");
@@ -1908,14 +1913,21 @@ fn gui_dialogs_tabs_and_menus_by_hand() {
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_millis(500));
+    // The menu has the keyboard: no shortcut acts on the terminal behind it.
+    screen.key('T' as u32, CTRL | SHIFT);
     (0..5).for_each(|_| screen.key(0xff54, 0));
     screen.key(0xff0d, 0);
     let two = e.wait(&c, "split from the menu", |p| (p["panes"].as_object()?.len() == 2).then(|| p.clone()));
+    assert_eq!(two["tabs"].as_array().unwrap().len(), 1);
     let right = two["panes"].as_object().unwrap().keys().find(|k| **k != b).unwrap().clone();
     e.wait(&c, "its prompt", |p| (p["panes"][&right]["focused"] == true && pane_text(p, &right).contains('$')).then_some(()));
-    // A program runs in it: closing asks. Escape keeps it, the button closes.
+    // A program runs in it: closing asks, and Escape keeps it.
     screen.text("sleep 100\n");
-    std::thread::sleep(Duration::from_millis(500));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while call(&c, "block.info", json!({"block": right}))["process"]["name"] != "sleep" {
+        assert!(Instant::now() < deadline, "sleep did not start");
+        std::thread::sleep(Duration::from_millis(30));
+    }
     screen.key('W' as u32, CTRL | SHIFT);
     e.wait(&c, "question", |p| (p["dialog"] == true).then_some(()));
     // It takes keys once it is laid out.
@@ -2083,23 +2095,40 @@ fn gui_a_closed_window_is_freed() {
             std::thread::sleep(Duration::from_millis(30));
         }
     };
-    let mut first = (0, 0);
+    let held = || std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten().filter(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.to_string_lossy().ends_with("(deleted)"))).count();
+    let before = held();
     let main = screen.shown()[0].0;
-    for round in 0..2 {
+    for _ in 0..2 {
         // This display gives a window the keyboard on a click.
         screen.click(main, (300, 400), 1, 0);
         std::thread::sleep(Duration::from_millis(100));
         screen.key('N' as u32, CTRL | SHIFT);
         wait_for("a second window", &|| screen.shown().len() == 2);
-        std::thread::sleep(Duration::from_millis(1500));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let t = loop {
+            let mut all = vec![];
+            for v in view(&c).as_array().unwrap() {
+                let v = call(&c, "session.view", json!({"session": v["id"]}));
+                v["windows"].as_array().unwrap().iter().for_each(|w| leaves(&w["layout"], &mut all));
+            }
+            if let Some(t) = all.into_iter().find(|t| *t != b) {
+                break t;
+            }
+            assert!(Instant::now() < deadline, "no session of its own");
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        send(&c, &t, "seq 1 20000");
+        wait_for("its scrollback", &|| held() > before);
         let (id, [_, _, w, _]) = screen.shown()[1];
+        // The palette held its window once.
+        screen.key('P' as u32, CTRL | SHIFT);
+        std::thread::sleep(Duration::from_millis(1500));
+        screen.key(0xff1b, 0);
+        std::thread::sleep(Duration::from_millis(500));
         // Its close button. The surface has a shadow around the window.
         screen.click(id, (w - 49, 48), 1, 0);
         wait_for("closed", &|| screen.shown().len() == 1);
-        std::thread::sleep(Duration::from_millis(1500));
-        if round == 0 {
-            first = (count("fd"), count("task"));
-        }
+        wait_for("its files freed", &|| held() <= before);
+        call(&c, "block.close", json!({"block": t}));
     }
-    assert!(count("fd") <= first.0 && count("task") <= first.1);
 }
