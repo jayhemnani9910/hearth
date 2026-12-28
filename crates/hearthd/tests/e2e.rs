@@ -254,11 +254,15 @@ fn each_terminal_has_a_systemd_scope() {
 fn p03_repeated_attach_during_output_is_exact() {
     let d = Daemon::new(None);
     let (c, rx) = d.client();
-    let b = new_session(&c, sh("i=0; while [ $i -lt 4000 ]; do i=$((i+1)); printf '\\033[3%dm%05d \\303\\251 \\346\\227\\245\\346\\234\\254\\033[0m\\n' $((i%8)) $i; done; printf END; sleep 2"));
+    let b = new_session(&c, sh("read go; i=0; while [ $i -lt 4000 ]; do i=$((i+1)); printf '\\033[3%dm%05d \\303\\251 \\346\\227\\245\\346\\234\\254\\033[0m\\n' $((i%8)) $i; done; printf END; sleep 2"));
     let mut streams = vec![];
-    for _ in 0..12 {
+    for n in 0..12 {
         let v = call(&c, "terminal.attach", json!({"block": b}));
         streams.push(Stream::new(v["sub"].as_u64().unwrap() as u32));
+        if n == 0 {
+            // Only now, so that it prints while the others attach.
+            call(&c, "terminal.send_keys", json!({"block": b, "keys": ["Enter"]}));
+        }
         std::thread::sleep(Duration::from_millis(15));
     }
     wait_text(&c, &b, "END");

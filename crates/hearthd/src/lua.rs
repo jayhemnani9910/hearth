@@ -576,3 +576,35 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOC: &str = include_str!("../../../docs/CONFIG.md");
+
+    #[test]
+    fn the_examples_in_the_config_reference_load() {
+        let file = std::env::temp_dir().join(format!("hearth-doc-{}.lua", std::process::id()));
+        let blocks: Vec<&str> = DOC.split("```lua\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+        assert!(blocks.len() >= 5);
+        std::fs::write(&file, blocks.concat()).unwrap();
+        let r = load(&file);
+        let _ = std::fs::remove_file(&file);
+        let l = r.map(|(_, l)| l).unwrap();
+        assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
+        assert_eq!((l.actions.len(), l.hosts.len(), l.modes.len()), (1, 1, 1));
+    }
+
+    #[test]
+    fn every_setting_is_in_the_config_reference() {
+        // The names in the match of `hearth.set`.
+        let code = include_str!("lua.rs").split("let res: Result<(), String> = match").nth(1).unwrap().split("_ => Err(").next().unwrap();
+        let arms = code.lines().map(str::trim).filter(|l| l.starts_with("(\"")).map(|l| l.split(", LV::").next().unwrap());
+        let names: Vec<&str> = arms.flat_map(|a| a.split('"').skip(1).step_by(2)).collect();
+        assert!(names.len() >= 11, "{names:?}");
+        for n in names {
+            assert!(DOC.lines().any(|l| l.starts_with('|') && l.split('|').nth(1).unwrap().contains(&format!("`{n}`"))), "{n} is not in docs/CONFIG.md");
+        }
+    }
+}

@@ -97,6 +97,9 @@ hearth capture -t b2 --history
 hearth --host ssh:me@box ls   # another machine (needs hearth installed there)
 ```
 
+`hearth agent setup` lets Claude Code and Codex use these commands and show on
+their tab when they work, finish or need you.
+
 Inside a Hearth terminal, `$HEARTH_SESSION` and `$HEARTH_BLOCK` are set and
 commands target them by default.
 
@@ -115,6 +118,9 @@ hearth.action{ name = "dev", title = "Dev layout",
 -- opt-in tailnet listener; identity via `tailscale whois`
 -- hearth.set{ listen = { "tcp:100.64.0.1:7701" }, allow = { "me@example.com" } }
 ```
+
+More settings, all actions, modes, and how scripts and agents report what
+they do: [docs/CONFIG.md](docs/CONFIG.md).
 
 Further reading:
 

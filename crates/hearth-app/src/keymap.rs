@@ -238,6 +238,18 @@ mod tests {
     }
 
     #[test]
+    fn every_action_and_key_is_in_the_config_reference() {
+        let doc = include_str!("../../../docs/CONFIG.md");
+        let rows: Vec<&str> = doc.lines().filter(|l| l.starts_with('|')).collect();
+        for (action, _) in crate::actions::BUILTIN {
+            assert!(rows.iter().any(|l| l.contains(&format!("`{action}`"))), "{action} is not in docs/CONFIG.md");
+        }
+        for (keys, action) in DEFAULTS {
+            assert!(rows.iter().any(|l| l.contains(&format!("`{action}`")) && l.contains(&format!("`{keys}`"))), "{action}: {keys}");
+        }
+    }
+
+    #[test]
     fn exclusive_mode_swallows_and_escape_exits() {
         let mut k = Keymap::from_config(&cfg());
         assert!(k.enter_mode("resize"));
