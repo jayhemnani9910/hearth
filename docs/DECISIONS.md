@@ -130,6 +130,12 @@ attached client can never send a second answer.
 
 ## D11. Desktop client
 
+- All windows of a user are one process, which owns the D-Bus name GNOME calls
+  when a notification is clicked. Starting `hearth-app` again opens a window
+  in it. With another server in the environment (tests) it stands alone.
+- Keys, hosts, font and colors come from this computer's config, also in a
+  window on another host. That server is not trusted: it cannot set keys, name
+  commands to run or, unless remote control is on, drive the window.
 - One app window holds one connection to one host and shows one session.
   Tabs are server windows; splits are `GtkPaned`s built from the layout tree.
   Pane widgets are kept and reparented when the layout changes.

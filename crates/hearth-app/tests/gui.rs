@@ -849,9 +849,7 @@ fn gui_font_and_colors_come_from_the_config() {
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
     let ask = |n: &str, want: &str| {
         send(&c, &b, &format!(r"clear; printf '\033]{n};?\033\\'; IFS= read -rs -d '\' x; echo is-${{x#*rgb:}}"));
-        wait_server_text(&c, &b, "is-");
-        let text = server_text(&c, &b);
-        assert!(text.contains(want), "OSC {n}: {text}");
+        wait_server_text(&c, &b, want);
     };
     // Unset: what VTE itself draws.
     ask("4;1", "is-c0c0/0000/0000");
@@ -989,6 +987,30 @@ fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
     e.wait(&c, "tab from the default key", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     e.wait(&c, "still two tabs", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+}
+
+/// A server is asked not to send actions to a window that is not remote
+/// controlled. Another host's may do it anyway.
+#[test]
+fn gui_p08_a_server_cannot_drive_a_window_that_did_not_allow_it() {
+    use hearth_core::proto::{self, Frame};
+    for allowed in [true, false] {
+        let mut e = Env::new(None);
+        let listener = std::os::unix::net::UnixListener::bind(e.sock()).unwrap();
+        e.start_app(if allowed { &["--remote-control"] } else { &[] });
+        let (mut s, _) = listener.accept().unwrap();
+        proto::read_frame(&mut s).unwrap();
+        let mut send = |v: Value| proto::write_frame(&mut s, &Frame::Json(v)).unwrap();
+        send(json!({"type": "welcome", "protocol": proto::PROTOCOL, "version": proto::PROTOCOL_VERSION, "client_id": "c1", "server": {"incarnation": "x"}}));
+        send(json!({"type": "event", "event": "client.action", "data": {"action": "reload-config", "args": {}}}));
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut asked = vec![];
+        while let Ok(Some(Frame::Json(v))) = proto::read_frame(&mut s) {
+            asked.push(v["method"].as_str().unwrap_or("").to_string());
+        }
+        assert!(asked.iter().any(|m| m == "config.get"), "{asked:?}");
+        assert_eq!(asked.iter().any(|m| m == "config.reload"), allowed, "{asked:?}");
+    }
 }
 
 #[test]

@@ -1012,6 +1012,8 @@ impl Win {
                     s.unacked.remove(&seq);
                 }
             }
+            // The server checks this too, but another host's may not.
+            "client.action" if !s.remote_control => s.log.push("refused an action: remote control is off".into()),
             "client.action" => {
                 let action = d["action"].as_str().unwrap_or("").to_string();
                 let args = if d["args"].is_object() { d["args"].clone() } else { json!({}) };

@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A program that needs attention in a session no window shows now causes a notification.
 - Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
 - A remote server's config.lua no longer replaces the key bindings of this computer: it could bind a plain key to paste.
+- A window obeyed actions sent by a remote server also when remote control was off, so a hostile one could have it paste the clipboard.
 - A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.
 - `listen` in config.lua follows a reload, and an address that is not there yet when the server starts (a tailnet at login) is tried again.
 - Programs that ask for one of the 16 base colors get the one the app shows.
