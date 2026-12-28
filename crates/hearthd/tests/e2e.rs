@@ -1223,6 +1223,39 @@ fn a_starting_server_waits_for_the_socket_lock() {
 }
 
 #[test]
+fn a_wait_ends_when_its_client_leaves() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("sleep 3600"));
+    let pid = d.child.as_ref().unwrap().id();
+    let threads = || std::fs::read_dir(format!("/proc/{pid}/task")).unwrap().count();
+    let before = threads();
+    let (gone, _rx2) = d.client();
+    let _a = gone.call_async("terminal.wait_text", json!({"block": b, "text": "never shown"}));
+    let _b = gone.call_async("terminal.wait", json!({"block": b}));
+    // Answered in order after the two waits were started.
+    call(&gone, "server.version", json!({}));
+    assert!(threads() >= before + 2);
+    drop(gone);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while threads() > before {
+        assert!(Instant::now() < deadline, "{} threads, was {before}: still waiting for a client that left", threads());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn wait_text_finds_a_line_that_wraps_and_huge_sizes_are_capped() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("printf '%055d-wrapped-words' 0; sleep 60"));
+    wait_text(&c, &b, "0-wrapped-words");
+    call(&c, "terminal.set_size", json!({"block": b, "cols": 65616, "rows": 65560}));
+    let i = call(&c, "block.info", json!({"block": b}));
+    assert_eq!((i["cols"].as_u64(), i["rows"].as_u64()), (Some(1000), Some(500)));
+}
+
+#[test]
 fn closed_terminals_release_their_threads_and_files() {
     let d = Daemon::new(None);
     let (c, _rx) = d.client();

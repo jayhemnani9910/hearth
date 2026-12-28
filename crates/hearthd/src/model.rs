@@ -483,6 +483,11 @@ impl Model {
         out
     }
 
+    /// True when `text` is on the screen, also where a long line wraps.
+    pub fn shows(&self, text: &str) -> bool {
+        self.capture_text(false, false).contains(text) || self.capture_text(false, true).contains(text)
+    }
+
     pub fn capture_html(&self, history: bool) -> String {
         let grid = self.term.grid();
         let mut out = String::from("<pre class=\"hearth-capture\">");

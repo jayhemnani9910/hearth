@@ -9,7 +9,7 @@ use hearth_core::conn::ApiError;
 use hearth_core::proto::code;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Method {
     pub name: &'static str,
@@ -112,6 +112,16 @@ pub fn is_blocking(method: &str) -> bool {
 
 fn s<'a>(p: &'a Value, k: &str) -> Result<&'a str, ApiError> {
     p[k].as_str().ok_or_else(|| ApiError::new(code::INVALID, format!("missing string parameter '{k}'")))
+}
+
+/// A size parameter. Capped before it is narrowed: 65616 is huge, not 80.
+fn dim(p: &Value, k: &str, default: u16) -> u16 {
+    p[k].as_u64().map_or(default, |v| v.min(u16::MAX as u64) as u16)
+}
+
+/// The client that asked is gone, so nobody waits for the answer.
+fn abandoned(ctx: &Ctx) -> bool {
+    ctx.conn.as_ref().is_some_and(|c| c.is_closed())
 }
 
 fn ok() -> Result<Value, ApiError> {
@@ -509,20 +519,26 @@ impl Server {
             }
             "terminal.wait" => {
                 let b = self.block(p)?;
-                let timeout = p["timeout_ms"].as_u64().map(Duration::from_millis);
-                match b.wait_exit(timeout) {
-                    Some(e) => Ok(json!({"code": e.code, "signal": e.signal})),
-                    None => Err(ApiError::new(code::TIMEOUT, "process still running")),
+                let deadline = p["timeout_ms"].as_u64().map(|t| Instant::now() + Duration::from_millis(t));
+                loop {
+                    // In steps, to notice a client that left.
+                    let left = deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
+                    if let Some(e) = b.wait_exit(Some(left.min(Duration::from_secs(1)))) {
+                        return Ok(json!({"code": e.code, "signal": e.signal}));
+                    }
+                    if left <= Duration::from_secs(1) || abandoned(ctx) {
+                        return Err(ApiError::new(code::TIMEOUT, "process still running"));
+                    }
                 }
             }
             "terminal.wait_text" => {
                 let b = self.block(p)?;
                 let text = s(p, "text")?;
-                let deadline = p["timeout_ms"].as_u64().map(|t| std::time::Instant::now() + Duration::from_millis(t));
+                let deadline = p["timeout_ms"].as_u64().map(|t| Instant::now() + Duration::from_millis(t));
                 loop {
                     let (found, exited) = {
                         let inner = b.inner.lk();
-                        (inner.model.capture_text(false, false).contains(text), inner.exit.is_some() && inner.eof)
+                        (inner.model.shows(text), inner.exit.is_some() && inner.eof)
                     };
                     if found {
                         return ok();
@@ -530,7 +546,7 @@ impl Server {
                     if exited {
                         return Err(ApiError::new(code::FAILED, "process exited before the text appeared"));
                     }
-                    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    if deadline.is_some_and(|d| Instant::now() >= d) || abandoned(ctx) {
                         return Err(ApiError::new(code::TIMEOUT, format!("'{text}' did not appear")));
                     }
                     std::thread::sleep(Duration::from_millis(50));
@@ -546,10 +562,8 @@ impl Server {
                     c.subs.insert(c.next_sub, b.id.clone());
                     (c.next_sub, c.id.clone())
                 };
-                let pref = match (p["cols"].as_u64(), p["rows"].as_u64()) {
-                    (Some(c), Some(r)) => Some((c as u16, r as u16, p["cell_w"].as_u64().unwrap_or(8) as u16, p["cell_h"].as_u64().unwrap_or(16) as u16)),
-                    _ => None,
-                };
+                let sized = p["cols"].is_u64() && p["rows"].is_u64();
+                let pref = sized.then(|| (dim(p, "cols", 80), dim(p, "rows", 24), dim(p, "cell_w", 8), dim(p, "cell_h", 16)));
                 let resume = p["resume"]["generation"].as_str().zip(p["resume"]["offset"].as_u64());
                 let info = b.attach(&conn, sub, &client, resume, pref);
                 Ok(info)
@@ -582,18 +596,13 @@ impl Server {
                     let bid = c.subs.get(&sub).ok_or_else(|| ApiError::new(code::NOT_FOUND, format!("no subscription {sub}")))?;
                     Server::find_block(&core, bid)?
                 };
-                let pref = (
-                    p["cols"].as_u64().unwrap_or(80) as u16,
-                    p["rows"].as_u64().unwrap_or(24) as u16,
-                    p["cell_w"].as_u64().unwrap_or(8) as u16,
-                    p["cell_h"].as_u64().unwrap_or(16) as u16,
-                );
+                let pref = (dim(p, "cols", 80), dim(p, "rows", 24), dim(p, "cell_w", 8), dim(p, "cell_h", 16));
                 let (applied, owner) = block.set_pref(ctx.conn_id, sub, pref);
                 Ok(json!({"applied": applied, "owner": owner}))
             }
             "terminal.set_size" => {
                 let b = self.block(p)?;
-                b.resize_direct(p["cols"].as_u64().unwrap_or(80) as u16, p["rows"].as_u64().unwrap_or(24) as u16);
+                b.resize_direct(dim(p, "cols", 80), dim(p, "rows", 24));
                 ok()
             }
             "terminal.status" => {
