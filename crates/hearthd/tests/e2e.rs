@@ -1993,3 +1993,21 @@ fn agent_remove_takes_away_a_file_it_made() {
         assert_eq!(home.join("codex/AGENTS.md").exists(), there, "{args}");
     }
 }
+
+#[test]
+fn an_action_knows_where_it_was_run() {
+    let d = Daemon::new(Some("hearth.action{ name = 'where', run = function(a, ctx) return { block = ctx.block, window = ctx.window, session = ctx.session, none = ctx.block == nil } end }"));
+    let (c, _rx) = d.client();
+    let ids = call(&c, "session.create", json!({"command": sh("sleep 60")}));
+    let run = |block: Option<&str>| {
+        let mut cmd = Command::new(bin("hearth"));
+        cmd.args(["--json", "action", "run", "where"]).envs(Daemon::env_for(&d.dir)).env_remove("HEARTH_BLOCK");
+        let out = cmd.envs(block.map(|b| ("HEARTH_BLOCK", b))).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"].clone()
+    };
+    let at = run(ids["block"].as_str());
+    assert_eq!((&at["block"], &at["session"], &at["none"]), (&ids["block"], &ids["session"], &json!(false)));
+    assert!(at["window"].is_string());
+    assert_eq!(run(None), json!({"none": true}));
+    assert_eq!(run(Some("b999")), json!({"none": true}));
+}

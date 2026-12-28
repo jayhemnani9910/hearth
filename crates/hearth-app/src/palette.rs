@@ -313,7 +313,7 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
 
 fn call_action(w: &Rc<Win>, s: &mut State, name: String, args: Value) {
     let n = name.clone();
-    w.call(s, "action.run", json!({"name": name, "args": args}), move |w, s, r| {
+    w.call(s, "action.run", json!({"name": name, "args": args, "block": w.focused_block(s)}), move |w, s, r| {
         if let Err(e) = r {
             w.toast(s, &format!("{n}: {}", e.message));
         }

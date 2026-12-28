@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `font`, `foreground`, `background` and `palette` settings in config.lua.
 - `restore_text = true` in config.lua brings back what terminals showed after the server is restarted.
 - The package completes `hearth` commands, options and terminal ids in bash.
+- Ctrl+click opens web addresses in plain text too, not only links a program marked.
+- Files dropped on a terminal are typed as their paths.
+- Actions in config.lua are told which terminal, tab and session they were run in (`ctx.block`, `ctx.window`, `ctx.session`).
 - `hearth attach --detach KEY` sets the key that detaches, for programs that need Ctrl-].
 
 ### Changed
@@ -75,6 +78,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
 - `hearth capture --history` of a very long scrollback cut the connection. It now leaves out the oldest lines and says so.
 - `hearth send` and `hearth keys` said nothing when the program had already ended. They now fail with 1.
+- Output no longer moves the view of someone reading further up in the scrollback.
 - Find went on to an older match with every letter typed after a pause, and searching again for a text that is there only once said it was not found.
 - `hearth keys` ignored Shift and Ctrl on Tab, Space, Delete, the function keys and others.
 - `hearth attach` left things the program had set in the terminal around it: focus reports, scroll region, cursor shape, colors.

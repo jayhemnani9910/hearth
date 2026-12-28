@@ -116,6 +116,16 @@ hearth.action{ name = "dev", title = "Dev layout",
 hearth.bind("ctrl+shift+m", "dev")
 ```
 
+The second argument of `run` says where it was asked for: `ctx.block`,
+`ctx.window` and `ctx.session` are the terminal in use in the app, or the one
+`hearth action run` was typed in. They are `nil` when there is none.
+
+```lua
+hearth.action{ name = "htop-here", title = "htop below", run = function(_, ctx)
+  hearth.api.block_split{ block = ctx.block, direction = "down", command = { "htop" } }
+end }
+```
+
 - Argument types: `string`, `number`, `integer`, `boolean`.
 - `hearth.api.session_create{...}` is `hearth.call("session.create", {...})`.
   `hearth api list` and `hearth api describe METHOD` show them all.

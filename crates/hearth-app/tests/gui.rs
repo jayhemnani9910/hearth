@@ -1567,3 +1567,45 @@ fn gui_p03_recorded_programs_match_in_vte_live_and_after_reopening() {
     e.wait_app(&c);
     assert_same_screen(&mut e, &c, &b);
 }
+
+#[test]
+fn gui_reading_further_up_is_not_disturbed_by_output() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 300; echo top-done; while read x; do echo got-$x; done"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    wait_server_text(&c, &b, "top-done");
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| pane_text(p, &b).contains("top-done").then_some(()));
+    e.act(&c, "find", json!({"text": "120"}));
+    let at = |p: &Value| p["panes"][&b]["scroll"].as_f64().filter(|s| *s < 125.0);
+    let before = e.wait(&c, "scrolled up", at);
+    send(&c, &b, "one");
+    wait_server_text(&c, &b, "got-one");
+    let bytes = |p: &Value| p["panes"][&b]["offset"].as_u64();
+    let end = call(&c, "terminal.capture", json!({"block": b}))["offset"].as_u64();
+    let p = e.wait(&c, "output shown", |p| (bytes(p) >= end).then(|| p.clone()));
+    assert_eq!(at(&p), Some(before));
+}
+
+#[test]
+fn gui_plain_addresses_are_links_and_dropped_files_become_paths() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let script = r"printf 'see https://example.com/a_(b)?q=1. or\n(http://localhost:3000/x)\n\033]8;;https://marked.example\033\\here\033]8;;\033\\ plain\n'; exec cat";
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", script]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (pane_text(p, &b).contains("here") && p["panes"][&b]["input_enabled"] == true).then_some(()));
+    for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none")] {
+        e.act(&c, "test-link-at", json!({"row": row, "col": col}));
+        let p = e.probe(&c);
+        assert_eq!(p["log"].as_array().unwrap().last().unwrap(), &json!(format!("link {want}")), "row {row} col {col}");
+    }
+    e.act(&c, "test-drop", json!({"files": ["/tmp/a b", "/tmp/it's"]}));
+    wait_server_text(&c, &b, r"'/tmp/a b' '/tmp/it'\''s'");
+}

@@ -238,6 +238,29 @@ fn connect_blocking(host: String) -> Connected {
     }
 }
 
+/// A web address in plain text, without the punctuation or bracket after it.
+const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?:\([^\s()<>"'`]*\)|[^\s()<>"'`])*(?:\([^\s()<>"'`]*\)|[^\s()<>"'`\[\]{}.,;:!?])"#;
+
+/// The link under a point: one the program marked (OSC 8), or plain text.
+fn link_at(term: &vte::Terminal, x: f64, y: f64) -> Option<glib::GString> {
+    term.check_hyperlink_at(x, y).or_else(|| term.check_match_at(x, y).0)
+}
+
+fn dropped(term: &vte::Terminal, value: &glib::Value) -> bool {
+    // Paths as arguments for a shell, each followed by a space.
+    let quoted = |f: &gio::File| f.path().map(|p| format!("'{}' ", p.to_string_lossy().replace('\'', r"'\''")));
+    let text = match value.get::<gdk::FileList>() {
+        Ok(files) => files.files().iter().filter_map(quoted).collect(),
+        Err(_) => value.get::<String>().unwrap_or_default(),
+    };
+    if text.is_empty() || !term.is_input_enabled() {
+        return false;
+    }
+    term.paste_text(&text);
+    term.grab_focus();
+    true
+}
+
 impl Win {
     pub fn new(app: &adw::Application, opts: Options) -> Rc<Win> {
         let ui = build_ui(app);
@@ -1441,6 +1464,14 @@ impl Win {
         term.set_vexpand(true);
         term.set_scrollback_lines(s.history());
         term.set_allow_hyperlink(true);
+        // Output does not move the view of someone reading further up; typing
+        // goes back to the prompt.
+        term.set_scroll_on_output(false);
+        term.set_scroll_on_keystroke(true);
+        if let Ok(re) = vte::Regex::for_match(PLAIN_LINK, 0x400 | 0x80000) {
+            let tag = term.match_add_regex(&re, 0);
+            term.match_set_cursor_name(tag, "pointer");
+        }
         term.set_font_scale(s.font_scale);
         term.set_input_enabled(false);
         term.set_context_menu_model(Some(&context_menu()));
@@ -1507,14 +1538,20 @@ impl Win {
             });
         });
         term.add_controller(focus);
-        // Ctrl+click opens hyperlinks (OSC 8).
+        // Files dropped on it are typed as their paths, text is pasted.
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
+        drop.set_types(&[gdk::FileList::static_type(), glib::Type::STRING]);
+        let t = term.clone();
+        drop.connect_drop(move |_, value, _, _| dropped(&t, value));
+        term.add_controller(drop);
+        // Ctrl+click opens links.
         let click = gtk::GestureClick::new();
         let t = term.clone();
         click.connect_released(move |g, _, x, y| {
             if !g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
                 return;
             }
-            if let Some(uri) = t.check_hyperlink_at(x, y) {
+            if let Some(uri) = link_at(&t, x, y) {
                 gtk::UriLauncher::new(&uri).launch(t.root().and_downcast_ref::<gtk::Window>(), gio::Cancellable::NONE, |_| {});
             }
         });
@@ -2044,6 +2081,23 @@ impl Win {
                 // As the wheel and the scrollbar do.
                 if let Some(a) = block.and_then(|b| s.panes.get(&b)).and_then(|p| p.term.vadjustment()) {
                     a.set_value(a.value() + args["by"].as_f64().unwrap_or(0.0));
+                }
+            }
+            // What a Ctrl+click on a cell of the focused terminal opens.
+            "test-link-at" if probe_path().is_some() => {
+                if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
+                    let at = |k: &str, size: i64| (args[k].as_f64().unwrap_or(0.0) + 0.5) * size as f64;
+                    let link = link_at(&p.term, at("col", p.term.char_width()), at("row", p.term.char_height()));
+                    s.log.push(format!("link {}", link.as_deref().unwrap_or("none")));
+                }
+            }
+            "test-drop" if probe_path().is_some() => {
+                let files: Vec<gio::File> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(gio::File::for_path)).collect();
+                if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
+                    let term = p.term.clone();
+                    glib::idle_add_local_once(move || {
+                        dropped(&term, &gdk::FileList::from_array(&files).to_value());
+                    });
                 }
             }
             "test-find" if probe_path().is_some() => {

@@ -102,7 +102,7 @@ pub fn methods() -> Vec<Method> {
         Method { name: "config.get", summary: "Loaded configuration: bindings, modes, actions, hosts, settings, diagnostics", params: obj(json!({}), &[]), result: obj(json!({"bindings": t("array", ""), "modes": t("array", ""), "actions": t("array", ""), "hosts": t("array", ""), "diagnostics": t("array", "")}), &["bindings", "modes", "actions", "hosts", "diagnostics"]), example: json!({}) },
         Method { name: "config.reload", summary: "Re-evaluate config.lua; a failed load keeps the previous configuration", params: obj(json!({}), &[]), result: obj(json!({"ok": t("boolean", ""), "error": t(S, ""), "diagnostics": t("array", "")}), &["ok", "diagnostics"]), example: json!(null) },
         Method { name: "action.list", summary: "Custom actions defined in config.lua", params: obj(json!({}), &[]), result: t("array", ""), example: json!({}) },
-        Method { name: "action.run", summary: "Run a custom action's callback with typed arguments", params: obj(json!({"name": t(S, ""), "args": t("object", "")}), &["name"]), result: obj(json!({"result": t("any", "")}), &[]), example: json!(null) },
+        Method { name: "action.run", summary: "Run a custom action's callback with typed arguments", params: obj(json!({"name": t(S, ""), "args": t("object", ""), "block": t(S, "the terminal it is run for: ctx.block, ctx.window and ctx.session")}), &["name"]), result: obj(json!({"result": t("any", "")}), &[]), example: json!(null) },
     ]
 }
 
@@ -717,7 +717,19 @@ impl Server {
             "action.run" => {
                 let name = s(p, "name")?;
                 let args = if p["args"].is_null() { json!({}) } else { p["args"].clone() };
-                self.lua.run_action(name, args, ctx.client.clone()).map(|r| json!({"result": r}))
+                // Where it was asked for. Absent, not null: null is not nil to Lua.
+                let mut context = json!({});
+                if let Some(c) = &ctx.client {
+                    context["client"] = json!(c);
+                }
+                if let Some(b) = p["block"].as_str()
+                    && let Some((session, window)) = self.core.lk().s.locate(b)
+                {
+                    context["session"] = json!(session);
+                    context["window"] = json!(window);
+                    context["block"] = json!(b);
+                }
+                self.lua.run_action(name, args, context).map(|r| json!({"result": r}))
             }
             _ => Err(ApiError::new(code::UNKNOWN_METHOD, format!("method '{method}' is described but not implemented"))),
         }

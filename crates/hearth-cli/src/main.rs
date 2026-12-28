@@ -687,7 +687,7 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
                         a.insert(k.to_string(), val);
                     }
                     let v = c
-                        .call_timeout("action.run", json!({"name": name, "args": a}), Duration::from_secs(600))
+                        .call_timeout("action.run", json!({"name": name, "args": a, "block": std::env::var("HEARTH_BLOCK").ok()}), Duration::from_secs(600))
                         .unwrap_or_else(|e| die(exit_code(&e), e));
                     print(args, &v, |v| {
                         if !v["result"].is_null() {

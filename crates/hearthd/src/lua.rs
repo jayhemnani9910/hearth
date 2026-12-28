@@ -93,7 +93,7 @@ impl Loaded {
 
 enum Req {
     Load(PathBuf, Sender<Result<(), String>>),
-    Run(String, Value, Option<String>, Sender<Result<Value, ApiError>>),
+    Run(String, Value, Value, Sender<Result<Value, ApiError>>),
 }
 
 pub struct Engine {
@@ -136,11 +136,11 @@ impl Engine {
                             };
                             let _ = reply.send(res);
                         }
-                        Req::Run(name, args, client, reply) => {
+                        Req::Run(name, args, context, reply) => {
                             let timeout = l2.lk().settings.action_timeout_ms;
                             c2.store(false, Ordering::Relaxed);
                             let r = match &current {
-                                Some(lua) => run(lua, &name, args, client, Duration::from_millis(timeout), &c2),
+                                Some(lua) => run(lua, &name, args, context, Duration::from_millis(timeout), &c2),
                                 None => Err(ApiError::new(code::NOT_FOUND, "no configuration loaded")),
                             };
                             let _ = reply.send(r);
@@ -171,9 +171,9 @@ impl Engine {
         self.load_file(path)
     }
 
-    pub fn run_action(&self, name: &str, args: Value, client: Option<String>) -> Result<Value, ApiError> {
+    pub fn run_action(&self, name: &str, args: Value, context: Value) -> Result<Value, ApiError> {
         let (tx, rx) = mpsc::channel();
-        let _ = self.tx.lk().send(Req::Run(name.into(), args, client, tx));
+        let _ = self.tx.lk().send(Req::Run(name.into(), args, context, tx));
         rx.recv().unwrap_or(Err(ApiError::new(code::FAILED, "lua thread gone")))
     }
 
@@ -550,7 +550,7 @@ fn end_script(lua: &Lua, why: &'static str) -> mlua::Result<VmState> {
     Err(lerr(why))
 }
 
-fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, ApiError> {
+fn run(lua: &Lua, name: &str, args: Value, context: Value, timeout: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, ApiError> {
     let spec = {
         let server = SERVER.get().and_then(|w| w.upgrade());
         let actions = server.map(|s| s.lua.loaded().actions).unwrap_or_default();
@@ -572,8 +572,7 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
         Ok(VmState::Continue)
     });
     let largs = lua.to_value(&args).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
-    let ctx = lua.create_table().map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
-    let _ = ctx.set("client", client);
+    let ctx = lua.to_value(&context).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     lua.set_app_data(ActionDeadline(deadline));
     let r = f.call::<LV>((largs, ctx));
     lua.remove_hook();
@@ -604,7 +603,7 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let l = r.map(|(_, l)| l).unwrap();
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
-        assert_eq!((l.actions.len(), l.hosts.len(), l.modes.len()), (1, 1, 1));
+        assert_eq!((l.actions.len(), l.hosts.len(), l.modes.len()), (2, 1, 1));
     }
 
     #[test]
