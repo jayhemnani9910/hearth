@@ -199,6 +199,28 @@ pub fn visible_items() -> Option<Vec<String>> {
     })
 }
 
+/// Tests: fills the entry rows of a form (by the start of their title) and
+/// clicks a button (by its label), as a person would.
+pub fn test_form(top: &gtk::Widget, values: &Value, button: &str) {
+    if let Some(row) = top.downcast_ref::<adw::EntryRow>() {
+        let title = row.title();
+        for (k, v) in values.as_object().into_iter().flatten() {
+            if title.starts_with(k.as_str()) {
+                row.set_text(v.as_str().unwrap_or(""));
+            }
+        }
+    }
+    let mut child = top.first_child();
+    while let Some(c) = child {
+        child = c.next_sibling();
+        test_form(&c, values, button);
+    }
+    if let Some(b) = top.downcast_ref::<gtk::Button>()
+        && b.label().is_some_and(|l| l == button) {
+            b.emit_clicked();
+        }
+}
+
 /// Asks for one line of text.
 pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, title: &str, initial: &str, done: F) {
     let d = adw::AlertDialog::new(Some(title), None);
@@ -240,7 +262,7 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
         let n = a["name"].as_str().unwrap_or("").to_string();
         let ty = a["type"].as_str().unwrap_or("string").to_string();
         let req = a["required"].as_bool().unwrap_or(false);
-        let row = adw::EntryRow::builder().title(format!("{n} ({ty}{})", if req { ", required" } else { "" })).build();
+        let row = adw::EntryRow::builder().title(format!("{n} ({ty}{})", if req { ", required" } else { "" })).use_markup(false).build();
         if let Some(v) = args.get(&n) {
             row.set_text(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string()));
         }

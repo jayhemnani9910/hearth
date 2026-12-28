@@ -689,6 +689,9 @@ impl Win {
                     w.toast(s, &format!("config error: {e}"));
                 }
                 s.config = cfg;
+                for p in s.panes.values() {
+                    p.term.set_scrollback_lines(s.history());
+                }
                 w.refresh_title(s);
             }
         });
@@ -710,7 +713,7 @@ impl Win {
             want.as_deref()
                 .and_then(|w| s.resolve_session(w))
                 .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
-                .or_else(|| s.sessions.keys().next().cloned())
+                .or_else(|| s.first_session())
         };
         match chosen {
             Some(id) => {
@@ -820,7 +823,7 @@ impl Win {
                 let Some(id) = d["session"].as_str() else { return };
                 s.sessions.remove(id);
                 if s.session.as_deref() == Some(id) {
-                    let next = s.sessions.keys().next().cloned();
+                    let next = s.first_session();
                     s.session = None;
                     match next {
                         Some(n) => self.switch_session(s, n),
@@ -873,12 +876,7 @@ impl Win {
             }
             "terminal.exit" => {
                 if let Some(p) = s.panes.get_mut(&block) {
-                    let how = match (d["code"].as_i64(), d["signal"].as_i64()) {
-                        (Some(c), _) => format!("exited with code {c}"),
-                        (_, Some(sig)) => format!("killed by signal {sig}"),
-                        _ => "exited".into(),
-                    };
-                    p.exited = Some(how);
+                    p.exited = Some(how_it_ended(d));
                     refresh_pane_header(p, &s.client_id);
                 }
             }
@@ -1032,7 +1030,7 @@ impl Win {
         }
         for (id, info) in &blocks {
             if !s.panes.contains_key(id) {
-                let p = self.make_pane(id, s.font_scale);
+                let p = self.make_pane(id, s.font_scale, s.history());
                 s.panes.insert(id.clone(), p);
             }
             let p = s.panes.get_mut(id).unwrap();
@@ -1042,8 +1040,8 @@ impl Win {
                 p.want_attach = true;
             }
             p.info = info.clone();
-            if info["exit"].is_object() && p.exited.is_none() {
-                p.exited = Some("exited".into());
+            if info["exit"].is_object() {
+                p.exited = Some(how_it_ended(&info["exit"]));
             }
             refresh_pane_header(p, &s.client_id);
         }
@@ -1187,11 +1185,11 @@ impl Win {
         }
     }
 
-    fn make_pane(self: &Rc<Win>, block: &str, font_scale: f64) -> Pane {
+    fn make_pane(self: &Rc<Win>, block: &str, font_scale: f64, history: i64) -> Pane {
         let term = vte::Terminal::new();
         term.set_hexpand(true);
         term.set_vexpand(true);
-        term.set_scrollback_lines(10_000);
+        term.set_scrollback_lines(history);
         term.set_allow_hyperlink(true);
         term.set_font_scale(font_scale);
         term.set_input_enabled(false);
@@ -1467,11 +1465,11 @@ impl Win {
             list.remove(&c);
         }
         let row = |name: &str, label: &str, sub: &str| {
-            let r = adw::ActionRow::builder().title(label).subtitle(sub).activatable(true).build();
+            let r = adw::ActionRow::builder().title(label).subtitle(sub).use_markup(false).activatable(true).build();
             r.set_widget_name(name);
             list.append(&r);
         };
-        for (id, v) in &s.sessions {
+        for (id, v) in s.sessions() {
             let n = v["windows"].as_array().map_or(0, |w| w.len());
             let mark = if s.session.as_deref() == Some(id.as_str()) { " (current)" } else { "" };
             row(&format!("session:{id}"), &format!("{}{mark}", v["name"].as_str().unwrap_or(id)), &format!("{id} · {n} tab(s)"));
@@ -1523,25 +1521,26 @@ impl Win {
         s.window_of_holder(&page)
     }
 
-    fn cwd_of(&self, s: &State, block: &Option<String>) -> Option<String> {
-        let info = &s.panes.get(block.as_ref()?)?.info;
-        info["cwd"]["reported"].as_str().or(info["cwd"]["process"].as_str()).map(String::from)
+    /// Calls `method`, which starts a terminal, for the directory `block` is
+    /// in. The server is asked first: a shell changes directory without notice.
+    fn call_in_dir_of<F: FnOnce(&Rc<Win>, &mut State, Result<Value, ApiError>) + 'static>(self: &Rc<Win>, s: &mut State, block: Option<String>, method: &'static str, mut params: Value, cb: F) {
+        let Some(b) = block else { return self.call(s, method, params, cb) };
+        let known = s.panes.get(&b).and_then(|p| dir_of(&p.info));
+        self.call(s, "block.info", json!({"block": b}), move |w, s, r| {
+            if let Some(d) = r.ok().and_then(|i| dir_of(&i)).or(known) {
+                params["cwd"] = json!(d);
+            }
+            w.call(s, method, params, cb);
+        });
     }
 
     pub fn run_action(self: &Rc<Win>, s: &mut State, name: &str, args: Value) {
         let block = self.focused_block(s);
         let window = self.focused_window(s);
-        let cwd = self.cwd_of(s, &block);
-        let with_cwd = |mut v: Value| {
-            if let Some(c) = &cwd {
-                v["cwd"] = json!(c);
-            }
-            v
-        };
         match name {
             "new-tab" => {
                 let Some(sid) = s.session.clone() else { return self.run_action(s, "new-session", args) };
-                self.call(s, "window.create", with_cwd(json!({"session": sid})), |w, s, r| match r {
+                self.call_in_dir_of(s, block, "window.create", json!({"session": sid}), |w, s, r| match r {
                     Ok(ids) => {
                         s.select_window = ids["window"].as_str().map(String::from);
                         s.focus_block = ids["block"].as_str().map(String::from);
@@ -1551,7 +1550,7 @@ impl Win {
                 });
             }
             "new-session" => {
-                self.call(s, "session.create", with_cwd(json!({})), |w, s, r| match r {
+                self.call_in_dir_of(s, block, "session.create", json!({}), |w, s, r| match r {
                     Ok(ids) => {
                         if let Some(sid) = ids["session"].as_str() {
                             w.switch_session(s, sid.into());
@@ -1574,7 +1573,7 @@ impl Win {
             "split-right" | "split-left" | "split-up" | "split-down" => {
                 let Some(b) = block else { return };
                 let dir = &name["split-".len()..];
-                self.call(s, "block.split", with_cwd(json!({"block": b, "direction": dir})), |w, s, r| match r {
+                self.call_in_dir_of(s, Some(b.clone()), "block.split", json!({"block": b, "direction": dir}), |w, s, r| match r {
                     Ok(ids) => {
                         s.focus_block = ids["block"].as_str().map(String::from);
                         w.sync(s);
@@ -1760,6 +1759,19 @@ impl Win {
                     d.paned.set_position(pos);
                 }
             }
+            "test-scroll" if probe_path().is_some() => {
+                // As the wheel and the scrollbar do.
+                if let Some(a) = block.and_then(|b| s.panes.get(&b)).and_then(|p| p.term.vadjustment()) {
+                    a.set_value(a.value() + args["by"].as_f64().unwrap_or(0.0));
+                }
+            }
+            "test-session-menu" if probe_path().is_some() => self.ui.session_button.popup(),
+            "test-form" if probe_path().is_some() => {
+                if let Some(d) = self.ui.window.visible_dialog() {
+                    let (values, button) = (args["values"].clone(), args["button"].as_str().unwrap_or("").to_string());
+                    glib::idle_add_local_once(move || palette::test_form(d.upcast_ref(), &values, &button));
+                }
+            }
             "test-palette-move" if probe_path().is_some() => palette::test_move(args["by"].as_i64().unwrap_or(1) as i32),
             "test-palette" if probe_path().is_some() => palette::run_query(self, s, args["query"].as_str().unwrap_or("")),
             "test-close-dialog" if probe_path().is_some() => {
@@ -1791,6 +1803,7 @@ impl Win {
                     "cursor": [cr, cc], "text": text, "mapped": p.term.is_mapped(),
                     "focused": p.term.has_focus(), "input_enabled": p.term.is_input_enabled(),
                     "title": p.title.text().to_string(), "status": p.status.text().to_string(), "note": p.note.text().to_string(),
+                    "scrollback": p.term.scrollback_lines(), "scroll": p.term.vadjustment().map(|a| a.value()), "selected": p.term.has_selection(),
                     "font_scale": p.term.font_scale(), "fed": [p.fed.0, p.fed.1],
                 }),
             );
@@ -1812,11 +1825,11 @@ impl Win {
             "written_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
             "connected": matches!(s.conn, Conn::Up(..)),
             "host": s.host, "client_id": s.client_id, "session": s.session,
-            "sessions": s.sessions.keys().collect::<Vec<_>>(),
+            "sessions": s.sessions().iter().map(|(id, _)| id).collect::<Vec<_>>(),
             "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
-            "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
+            "dialog": self.ui.window.visible_dialog().is_some(), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
@@ -1855,12 +1868,24 @@ impl State {
         (m.len() == 1).then(|| m[0].clone())
     }
 
-    pub fn sessions(&self) -> &BTreeMap<String, Value> {
-        &self.sessions
+    /// The sessions, oldest first (by number: s10 comes after s2).
+    pub fn sessions(&self) -> Vec<(&String, &Value)> {
+        let mut v: Vec<_> = self.sessions.iter().collect();
+        v.sort_by_key(|(id, _)| (id.len(), *id));
+        v
+    }
+
+    fn first_session(&self) -> Option<String> {
+        self.sessions().first().map(|(id, _)| id.to_string())
     }
 
     pub fn session_id(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// Lines of scrollback, as the server keeps them (`history` in config.lua).
+    fn history(&self) -> i64 {
+        self.config["settings"]["history"].as_i64().unwrap_or(10_000)
     }
 
     pub fn config(&self) -> &Value {
@@ -1938,6 +1963,19 @@ fn clear_tree(w: &gtk::Widget) {
         p.set_start_child(gtk::Widget::NONE);
         p.set_end_child(gtk::Widget::NONE);
     }
+}
+
+fn how_it_ended(exit: &Value) -> String {
+    match (exit["code"].as_i64(), exit["signal"].as_i64()) {
+        (Some(c), _) => format!("exited with code {c}"),
+        (_, Some(sig)) => format!("killed by signal {sig}"),
+        _ => "exited".into(),
+    }
+}
+
+/// A terminal's directory, from its `block.info`.
+fn dir_of(info: &Value) -> Option<String> {
+    info["cwd"]["reported"].as_str().or(info["cwd"]["process"].as_str()).map(String::from)
 }
 
 fn pane_title(info: &Value, block: &str) -> String {

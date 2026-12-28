@@ -523,6 +523,173 @@ hearth.action{ name = "needs-arg", title = "Needs An Argument",
   run = function(a) hearth.api.session_rename{ session = "s1", name = "n-" .. a.n } end }
 "#;
 
+/// Scrolling and selecting in one app must not show in another.
+#[test]
+fn gui_p06_two_apps_scroll_and_select_on_their_own() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"name": "shared", "command": ["sh", "-c", "seq 1 300; echo E''ND; exec sleep 600"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    wait_server_text(&c, &b, "END");
+    // One after the other, to know which client is which.
+    let mut ids = vec![];
+    let mut second = None;
+    for probe in ["probe.json", "probe2.json"] {
+        if ids.is_empty() {
+            e.start_app(&["--remote-control", "--session", "shared"]);
+        } else {
+            let mut cmd = Command::new(bin("hearth-app"));
+            cmd.args(["--remote-control", "--session", "shared"]).envs(e.envs()).env("HEARTH_APP_PROBE", e.dir.join(probe));
+            second = Some(KillOnDrop(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()));
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let id = loop {
+            let list = call(&c, "client.list", json!({}));
+            let new = list.as_array().unwrap().iter().find(|x| x["kind"] == "app" && x["remote_control"] == true && !ids.contains(&x["id"]));
+            if let Some(x) = new {
+                break x["id"].clone();
+            }
+            assert!(Instant::now() < deadline, "app {} did not connect", ids.len() + 1);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        ids.push(id);
+    }
+    let act = |i: usize, action: &str, args: Value| {
+        let r = call(&c, "client.action", json!({"action": action, "args": args, "client": ids[i]}));
+        assert_eq!(r["delivered"], 1);
+    };
+    let nonce = std::cell::Cell::new(1000);
+    let pane = |i: usize| -> Value {
+        nonce.set(nonce.get() + 1);
+        act(i, "probe", json!({"nonce": nonce.get()}));
+        let path = e.dir.join(["probe.json", "probe2.json"][i]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = std::fs::read(&path).ok().and_then(|x| serde_json::from_slice::<Value>(&x).ok()).unwrap_or_default();
+            if v["nonce"] == nonce.get() {
+                return v["panes"][&b].clone();
+            }
+            assert!(Instant::now() < deadline, "no probe answer from app {i}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let until = |i: usize, what: &str, f: &dyn Fn(&Value) -> bool| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = pane(i);
+            if f(&v) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "app {i}: {what}: {v}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let bottom = |v: &Value| v["scroll"].as_f64().unwrap_or(0.0) > 100.0 && v["text"].as_str().unwrap_or("").contains("END");
+    let start: Vec<Value> = (0..2).map(|i| until(i, "shows the end of the output", &bottom)).collect();
+    // Scroll the first app only.
+    act(0, "test-scroll", json!({"by": -100}));
+    until(0, "scrolled up", &|v| v["scroll"].as_f64().unwrap() < start[0]["scroll"].as_f64().unwrap() - 50.0);
+    assert_eq!(pane(1)["scroll"], start[1]["scroll"], "the other app moved");
+    // Select in the second app only.
+    act(1, "select-all", json!({}));
+    until(1, "selected", &|v| v["selected"] == true);
+    let first = pane(0);
+    assert_eq!(first["selected"], false, "the other app shows the selection");
+    assert!(first["scroll"].as_f64().unwrap() < start[0]["scroll"].as_f64().unwrap() - 50.0, "the other app jumped back");
+    drop(second);
+}
+
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        kill(&mut self.0);
+    }
+}
+
+#[test]
+fn gui_p14_the_argument_form_asks_and_runs_the_action() {
+    let mut e = Env::new(Some(
+        r#"
+        hearth.action{ name="dev", title="Start dev server", args={{name="port", type="string", required=true}, {name="count", type="integer"}},
+          run=function(a) hearth.call("session.rename", {session="s1", name=a.port .. "/" .. type(a.count) .. "/" .. tostring(a.count)}) end }
+    "#,
+    ));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "first session", |p| p["session"].as_str().map(String::from));
+    let before = first_session(&c)["name"].clone();
+    // Cancelled: nothing runs.
+    e.act(&c, "test-palette", json!({"query": "start dev server"}));
+    e.wait(&c, "form open", |p| (p["dialog"] == true).then_some(()));
+    e.act(&c, "test-form", json!({"values": {"port": "1"}, "button": "Cancel"}));
+    e.wait(&c, "form closed", |p| (p["dialog"] == false).then_some(()));
+    assert_eq!(first_session(&c)["name"], before);
+    // Filled in: the action gets the values with their declared types.
+    e.act(&c, "test-palette", json!({"query": "start dev server"}));
+    e.wait(&c, "form open", |p| (p["dialog"] == true).then_some(()));
+    e.act(&c, "test-form", json!({"values": {"port": "8080", "count": "3"}, "button": "Run"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while first_session(&c)["name"] != "8080/number/3" {
+        assert!(Instant::now() < deadline, "the action did not run: {}", first_session(&c)["name"]);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn gui_p04_new_terminals_open_where_the_shell_is_now() {
+    let mut e = Env::new(Some("hearth.set{ history = 20000 }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let deep = e.dir.join("home/deep");
+    std::fs::create_dir(&deep).unwrap();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    // A plain shell does not report the change.
+    send(&c, &b, "cd ~/deep; echo in-$PWD");
+    wait_server_text(&c, &b, "/deep");
+    for (action, n) in [("split-right", 2), ("new-tab", 3)] {
+        e.act(&c, action, json!({}));
+        let panes = e.wait(&c, action, |p| p["panes"].as_object().filter(|o| o.len() == n).cloned());
+        for id in panes.keys() {
+            let dir = call(&c, "block.info", json!({"block": id}))["cwd"]["process"].clone();
+            assert_eq!(dir.as_str(), deep.to_str(), "{action}: {id}");
+        }
+    }
+    // The app keeps as much scrollback as the server.
+    let p = e.probe(&c);
+    assert!(p["panes"].as_object().unwrap().values().all(|v| v["scrollback"] == 20000), "{}", p["panes"]);
+}
+
+#[test]
+fn gui_sessions_are_in_order_and_ended_terminals_say_how() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let mut made = vec![];
+    for i in 0..5 {
+        // Names are text, not markup.
+        let v = call(&c, "session.create", json!({"name": format!("a & <b> {i}"), "command": ["sh", "-c", "exit 3"]}));
+        made.push(v["session"].clone());
+        call(&c, "terminal.wait", json!({"block": v["block"]}));
+    }
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then(|| p.clone()));
+    assert_eq!(p["sessions"], json!(made));
+    assert_eq!(p["session"], made[0]);
+    let note = p["panes"].as_object().unwrap().values().next().unwrap()["note"].clone();
+    assert_eq!(note, "exited with code 3");
+    e.act(&c, "test-session-menu", json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    e.probe(&c);
+    assert!(!e.app_log().contains("markup"), "{}", e.app_log());
+}
+
 #[test]
 fn gui_p04_new_window_opens_with_a_new_session() {
     let mut e = Env::new(None);

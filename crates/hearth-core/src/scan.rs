@@ -353,6 +353,12 @@ pub fn is_query(seq: &Seq) -> bool {
             (None | Some(b'?'), [], b'n') => true,
             // DECRQM
             (_, [b'$'], b'p') => true,
+            // DECREQTPARM
+            (None, [], b'x') => true,
+            // DECRQTSR, DECRQPSR, DECRQCRA
+            (None, [b'$'], b'u' | b'w') | (None, [b'*'], b'y') => true,
+            // XTSMGRAPHICS
+            (Some(b'?'), [], b'S') => true,
             // XTVERSION
             (Some(b'>'), [], b'q') => true,
             // kitty keyboard query
@@ -372,13 +378,15 @@ pub fn is_query(seq: &Seq) -> bool {
             let num = it.next().unwrap_or(&[]);
             let rest = it.next().unwrap_or(&[]);
             match num {
-                b"4" => rest.ends_with(b"?"),
-                b"10" | b"11" | b"12" | b"17" | b"19" => rest == b"?",
+                // One sequence can ask for several colors.
+                b"4" | b"5" | b"10" | b"11" | b"12" | b"17" | b"19" => rest.split(|b| *b == b';').any(|p| p == b"?"),
                 b"52" => rest.ends_with(b";?"),
                 b"7501" => rest == b"?",
                 _ => false,
             }
         }
+        // DECID
+        Seq::Esc { inter, fin: b'Z' } => inter.is_empty(),
         // DECRQSS and XTGETTCAP
         Seq::Str { kind: b'P', body, .. } => body.starts_with(b"$q") || body.starts_with(b"+q"),
         _ => false,
@@ -507,6 +515,17 @@ mod tests {
         assert!(is_query(seqs[1]));
         assert!(is_query(seqs[2]));
         assert!(!is_query(seqs[3]));
+    }
+
+    #[test]
+    fn every_kind_of_query_is_dropped_and_nothing_else() {
+        let mut f = QueryFilter::new();
+        for q in ["\x1bZ", "\x1b[c", "\x1b[>q", "\x1b[1x", "\x1b[?1;1;0S", "\x1b[1$w", "\x1b[1;1;1;1;2;2*y", "\x1b]10;?;?\x07", "\x1b]4;1;?;2;?\x07", "\x1b]4;1;?;2;#fff\x07"] {
+            assert_eq!(f.push(q.as_bytes()), b"", "{q:?}");
+        }
+        for s in ["\x1b[2S", "\x1b[s", "\x1b[u", "\x1b(Z", "\x1b]10;#ffffff\x07", "\x1b]4;1;#fff\x07", "\x1b[1;1;2;2$z", "\x1b[1;1H"] {
+            assert_eq!(f.push(s.as_bytes()), s.as_bytes(), "{s:?}");
+        }
     }
 
     #[test]

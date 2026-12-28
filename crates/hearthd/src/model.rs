@@ -101,10 +101,16 @@ pub struct Model {
     /// Stream bytes consumed by the segmenter (applied + held).
     consumed: u64,
     scroll_region: Option<(u16, u16)>,
+    /// Tab stops by column once a program changed them (the emulator keeps
+    /// its own copy private); None while they are the usual every 8.
+    tabs: Option<Vec<bool>>,
     /// Primary screen serialized at the moment the alternate screen was
     /// entered (the primary cannot change while the alternate is active).
     primary_cache: Option<String>,
     pub cwd: Option<String>,
+    /// This computer's name. A directory reported from another host (a shell
+    /// inside ssh) means nothing here and is ignored.
+    pub hostname: Option<String>,
     pub title: Option<String>,
     pub status: Store,
     stop_9_4: bool,
@@ -129,8 +135,10 @@ impl Model {
             pieces: Vec::new(),
             consumed: 0,
             scroll_region: None,
+            tabs: None,
             primary_cache: None,
             cwd: None,
+            hostname: None,
             title: None,
             status: Store::default(),
             stop_9_4: false,
@@ -173,6 +181,10 @@ impl Model {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(size(cols, rows));
         self.scroll_region = None;
+        if let Some(t) = &mut self.tabs {
+            t.truncate(self.term.columns());
+            t.extend((t.len()..self.term.columns()).map(|c| c % 8 == 0));
+        }
         let mut s = self.shared.lk();
         s.cols = cols;
         s.rows = rows;
@@ -226,6 +238,12 @@ impl Model {
                 let bot = p.get(1).copied().filter(|v| *v > 0).unwrap_or(rows as u32) as u16;
                 self.scroll_region = if top == 1 && bot >= rows || top >= bot { None } else { Some((top, bot.min(rows))) };
             }
+            Seq::Csi { private: None, inter, fin: b'g', .. } if inter.is_empty() => match seq.csi_params()[0] {
+                0 => self.set_tab(false),
+                3 => self.tabs = Some(vec![false; self.term.columns()]),
+                _ => {}
+            },
+            Seq::Esc { inter, fin: b'H' } if inter.is_empty() => self.set_tab(true),
             Seq::Csi { private: Some(b'?'), params, fin: b'h' | b'l', .. } if params.as_slice() == b"2026" => {
                 // Synchronized output only affects rendering timing; the
                 // model applies updates immediately so snapshots stay exact.
@@ -256,7 +274,7 @@ impl Model {
                         return;
                     }
                     b"7" => {
-                        if let Some(p) = parse_osc7(rest) {
+                        if let Some(p) = parse_osc7(rest).filter(|_| self.is_local(rest)) {
                             self.cwd = Some(p.clone());
                             self.push_effect(Effect::Cwd(p));
                         }
@@ -293,6 +311,7 @@ impl Model {
             }
             Seq::Esc { inter, fin: b'c' } if inter.is_empty() => {
                 self.scroll_region = None;
+                self.tabs = None;
                 self.primary_cache = None;
                 self.stop_9_4 = false;
                 if self.status.reset() {
@@ -308,13 +327,40 @@ impl Model {
         }
     }
 
+    /// Whether an OSC 7 URL names this computer (or none).
+    fn is_local(&self, url: &[u8]) -> bool {
+        let Some(me) = &self.hostname else { return true };
+        let host = url.strip_prefix(b"file://").and_then(|r| r.split(|b| *b == b'/').next()).unwrap_or(&[]);
+        host.is_empty() || host.eq_ignore_ascii_case(b"localhost") || host.eq_ignore_ascii_case(me.as_bytes())
+    }
+
+    /// Sets or clears the tab stop in the cursor's column.
+    fn set_tab(&mut self, on: bool) {
+        let col = self.term.grid().cursor.point.column.0;
+        let cols = self.term.columns();
+        self.tabs.get_or_insert_with(|| (0..cols).map(|c| c % 8 == 0).collect())[col] = on;
+    }
+
+    /// Tab stops first, since setting them moves the cursor.
+    fn tab_bytes(&self) -> String {
+        let mut out = String::new();
+        if let Some(t) = &self.tabs {
+            out.push_str("\x1b[3g");
+            for (c, _) in t.iter().enumerate().filter(|(_, on)| **on) {
+                let _ = write!(out, "\x1b[{}G\x1bH", c + 1);
+            }
+            out.push_str("\x1b[H");
+        }
+        out
+    }
+
     pub fn on_child_exit(&mut self) -> bool {
         self.status.on_prompt_or_exit()
     }
 
     /// Terminal state as bytes, valid at `applied()`. Feeding these bytes to
     /// a fresh emulator of the same size reproduces screen contents (both
-    /// screens), history, cursor, saved cursor, modes and title.
+    /// screens), history, cursor, saved cursor, tab stops, modes and title.
     pub fn snapshot(&self) -> Vec<u8> {
         self.snapshot_within(usize::MAX)
     }
@@ -331,7 +377,7 @@ impl Model {
         }
         let mut keep = self.term.grid().history_size();
         loop {
-            let mut out = self.screen_state(keep);
+            let mut out = self.tab_bytes() + &self.screen_state(keep);
             self.modes(&mut out);
             if out.len() <= max || keep == 0 {
                 return out.into_bytes();
@@ -341,7 +387,7 @@ impl Model {
     }
 
     fn snapshot_from(&self, primary: Option<&str>) -> Vec<u8> {
-        let mut out = String::new();
+        let mut out = self.tab_bytes();
         out.push_str(primary.unwrap_or(""));
         out.push_str("\x1b[?1049h");
         out.push_str(&self.screen_state(0));
@@ -602,7 +648,7 @@ fn parse_osc7(rest: &[u8]) -> Option<String> {
 }
 
 fn is_blank(cell: &Cell) -> bool {
-    cell.c == ' '
+    matches!(cell.c, ' ' | '\t')
         && cell.bg == Color::Named(NamedColor::Background)
         && cell.fg == Color::Named(NamedColor::Foreground)
         && (cell.flags - Flags::WRAPLINE).is_empty()
@@ -613,7 +659,9 @@ fn is_blank(cell: &Cell) -> bool {
 
 fn pen_cell_text(cell: &Cell) -> String {
     let mut s = String::new();
-    s.push(if cell.c == '\0' { ' ' } else { cell.c });
+    // The emulator marks where a tab was typed and leaves the cells it skipped
+    // blank: written out as a tab, the blanks after it would come on top.
+    s.push(if matches!(cell.c, '\0' | '\t') { ' ' } else { cell.c });
     if let Some(z) = cell.zerowidth() {
         s.extend(z.iter());
     }

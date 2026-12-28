@@ -97,6 +97,8 @@ impl Block {
         let reader = File::from(sp.master.try_clone()?);
         let mut writer = File::from(sp.master.try_clone()?);
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let mut model = Model::new(spec.cols, spec.rows, history);
+        model.hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string());
         let block = Arc::new(Block {
             id: id.clone(),
             generation,
@@ -106,7 +108,7 @@ impl Block {
             master: Mutex::new(Some(sp.master)),
             input: Mutex::new(Some(tx)),
             inner: Mutex::new(Inner {
-                model: Model::new(spec.cols, spec.rows, history),
+                model,
                 ring: VecDeque::new(),
                 ring_start: 0,
                 total: 0,

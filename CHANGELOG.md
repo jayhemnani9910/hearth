@@ -21,6 +21,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth action run` refused a number for a text argument.
 - `hearth run --wait --json` prints the ids too.
 - `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.
+- Lines with tabs in them (`git status`, `make`) were shifted to the right after reattaching, and in `hearth capture`.
+- Tab stops set by a program are restored on attach.
+- The app could answer some terminal queries that only the server should answer.
+- A directory reported by a shell on another host (inside ssh) is no longer taken for one on this computer.
+- New tabs, splits and sessions open where the shell is now, also when it does not report its directory.
+- The app keeps as many lines of scrollback as `history` in config.lua says, not always 10,000.
+- A terminal that ended before the app opened shows how it ended.
+- Sessions are listed oldest first (s10 after s2), and names with `&` or `<` show in the session menu.
 
 ## [0.1.3] - 2026-12-09
 

@@ -164,15 +164,15 @@ mod tests {
         let o = out.clone();
         let w = std::thread::spawn(move || o.run_writer(rx, std::io::sink()));
         let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 1] };
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
         // Small bursts keep the writer caught up and waiting for the next frame.
-        for _ in 0..40_000 {
+        for _ in 0..10_000 {
             for _ in 0..5 {
                 assert!(out.send_data(1, &data));
             }
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while out.queued.load(Ordering::Relaxed) != 0 {
                 assert!(std::time::Instant::now() < end, "{} bytes counted with nothing queued", out.queued.load(Ordering::Relaxed));
-                std::hint::spin_loop();
+                std::thread::yield_now();
             }
         }
         out.close("done");

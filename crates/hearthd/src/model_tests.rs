@@ -127,6 +127,44 @@ fn scroll_region_origin_saved_cursor() {
 }
 
 #[test]
+fn tabs_keep_their_columns() {
+    check("tabs", 40, 5, b"\tmodified: x\r\na\tb\t\r\n\x1b[44m\tc\x1b[0m\r\n", b"\td", 1);
+    let mut m = Model::new(40, 5, 100);
+    feed(&mut m, b"\tmodified\r\na\tb\t\r\n");
+    assert_eq!(m.capture_text(false, false), "        modified\na       b\n");
+}
+
+#[test]
+fn a_directory_on_another_host_is_ignored() {
+    let mut m = Model::new(40, 5, 100);
+    m.hostname = Some("desk".into());
+    feed(&mut m, b"\x1b]7;file://desk/home/a\x07\x1b]7;file://server/srv\x07");
+    assert_eq!(m.cwd.as_deref(), Some("/home/a"));
+    feed(&mut m, b"\x1b]7;file:///b\x07");
+    assert_eq!(m.cwd.as_deref(), Some("/b"));
+}
+
+#[test]
+fn tab_stops() {
+    // Cleared one by one, all at once, set by hand; used after the attach.
+    check("one", 40, 5, b"a\x1b[9G\x1b[g\x1b[13G\x1bH\x1b[1;1H", b"\tX\tY\r\n\tZ", 1);
+    check("all", 40, 5, b"x\ty\x1b[3g\x1b[5G\x1bH\x1b[20G\x1bH\r\n\tp", b"\tX\tY\x1b[ZQ", 1);
+    check("alt", 40, 5, b"\x1b[3g\x1b[5G\x1bH\rmain\x1b[?1049h\x1b[11G\x1bH\r", b"\tX\tY\x1b[?1049l\r\n\tZ", 1);
+    check("reset", 40, 5, b"\x1b[3g\x1bcz", b"\tX", 1);
+    // Resized in between: new columns get the usual stops.
+    let mut a = Model::new(20, 5, 100);
+    feed(&mut a, b"\x1b[3g\x1b[5G\x1bH\r");
+    a.resize(12, 5);
+    a.resize(40, 5);
+    let mut b = Model::new(40, 5, 100);
+    feed(&mut b, &a.snapshot());
+    for m in [&mut a, &mut b] {
+        feed(m, b"\tA\tB\tC");
+    }
+    assert_eq!(dump(&a), dump(&b));
+}
+
+#[test]
 fn modes_title_cwd_links() {
     let p = b"\x1b]2;my title\x07\x1b]7;file://host/home/u%20x\x07\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[4h\x1b]8;;https://e.x\x1b\\link\x1b]8;;\x1b\\ text\x1b[5 q";
     check("modes", 20, 4, p, b"\x1b[1;1Hins", 1);
