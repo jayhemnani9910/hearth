@@ -8,7 +8,7 @@ I try to reply to issues within a day or two. Questions and ideas go in
 On Ubuntu 26.04, with Rust 1.94 or newer:
 
 ```
-sudo apt install libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev libgtk-4-bin
+sudo apt install libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev libgtk-4-bin dbus-daemon
 cargo build
 ```
 

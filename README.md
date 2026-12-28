@@ -58,7 +58,7 @@ cargo build && cargo test      # tests use the built binaries
 packaging/test-package.sh dist/hearth_*_amd64.deb
 ```
 
-The GUI tests need `gtk4-broadwayd` (package `libgtk-4-bin`); they run
+The GUI tests need `gtk4-broadwayd` (package `libgtk-4-bin`) and `dbus-daemon`; they run
 headless.
 
 ## Desktop app
