@@ -22,7 +22,7 @@ pub fn encode(name: &str, app_cursor: bool) -> Result<Vec<u8>, String> {
         "Delete" | "DC" => tilde(3),
         "PageUp" | "PPage" => tilde(5),
         "PageDown" | "NPage" => tilde(6),
-        "Tab" if shift => "\x1b[Z".into(),
+        "Tab" if shift => if alt { "\x1b\x1b[Z" } else { "\x1b[Z" }.into(),
         f if f.len() >= 2 && f.starts_with('F') && f[1..].parse::<u8>().is_ok() => match f[1..].parse::<u8>().unwrap() {
             n @ 1..=4 => {
                 let c = (b'P' + n - 1) as char;
@@ -155,7 +155,7 @@ mod tests {
         for (key, want) in [
             ("S-Tab", "\x1b[Z"), ("S-Up", "\x1b[1;2A"), ("C-S-Left", "\x1b[1;6D"), ("C-Space", "\0"), ("C-Delete", "\x1b[3;5~"),
             ("F1", "\x1bOP"), ("F4", "\x1bOS"), ("F5", "\x1b[15~"), ("F6", "\x1b[17~"), ("F10", "\x1b[21~"), ("F11", "\x1b[23~"), ("F12", "\x1b[24~"),
-            ("S-F3", "\x1b[1;2R"), ("PageUp", "\x1b[5~"), ("Home", "\x1b[H"), ("M-Enter", "\x1b\r"), ("S-a", "A"),
+            ("S-F3", "\x1b[1;2R"), ("PageUp", "\x1b[5~"), ("Home", "\x1b[H"), ("M-Enter", "\x1b\r"), ("S-a", "A"), ("M-S-Tab", "\x1b\x1b[Z"), ("C-BSpace", "\x08"),
         ] {
             assert_eq!(String::from_utf8(encode(key, false).unwrap()).unwrap(), want, "{key}");
         }

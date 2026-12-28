@@ -253,7 +253,7 @@ fn main() {
     }
     scope::end_bound();
     // Last messages: the answer to `server stop`, and why the connection ends.
-    std::thread::sleep(Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(100));
     let conns: Vec<_> = server.core.lk().clients.values().map(|c| c.conn.clone()).collect();
     for c in &conns {
         c.close("the server stopped");

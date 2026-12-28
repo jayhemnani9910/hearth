@@ -169,7 +169,7 @@ impl ConnOut {
                     self.count(catch_up).fetch_sub(frame_len(&frame), Ordering::Relaxed);
                 }
                 let mut bytes = proto::encode(&frame);
-                if bytes.len() > proto::MAX_FRAME && let Frame::Json(v) = &frame {
+                if bytes.len() > proto::MAX_FRAME && let Frame::Json(v) = &frame && v["type"] == "response" {
                     // The other end would refuse it and hang up.
                     let error = json!({"code": "failed", "message": "the answer is too large"});
                     bytes = proto::encode(&Frame::Json(json!({"type": "response", "id": v["id"], "ok": false, "error": error})));

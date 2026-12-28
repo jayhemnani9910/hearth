@@ -3,20 +3,29 @@ _hearth() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} cmd= sub= host=() i words
     for ((i = 1; i < COMP_CWORD; i++)); do
         case ${COMP_WORDS[i]} in
-            --) COMPREPLY=($(compgen -c -- "$cur")); return ;;
-            --host) host=(--host "${COMP_WORDS[++i]}") ;;
+            --)
+                # A command, then what bash completes for its arguments.
+                if ((i + 1 == COMP_CWORD)); then COMPREPLY=($(compgen -c -- "$cur")); else compopt -o default 2>/dev/null; fi
+                return ;;
+            --host | -H) host=(--host "${COMP_WORDS[++i]}") ;;
+            --agent) ((i++)) ;;
             -*) ;;
             *) if [[ -z $cmd ]]; then cmd=${COMP_WORDS[i]}; elif [[ -z $sub ]]; then sub=${COMP_WORDS[i]}; fi ;;
         esac
     done
-    # Ids, only from a server that runs already: asking would start one.
+    # Ids, only from a server that runs already: asking would start one, and
+    # ssh would take long or ask for a password.
     _hearth_ids() {
-        [[ -n ${host[*]} || -S ${HEARTH_SOCKET:-${HEARTH_RUNTIME_DIR:-$XDG_RUNTIME_DIR/hearth}/server.sock} ]] || return
-        hearth "${host[@]}" --json ls 2>/dev/null </dev/null | grep -oE "\"$1[0-9]+\"" | tr -d '"' | sort -u
+        case ${host[1]} in
+            "" | local) [[ -S ${HEARTH_SOCKET:-${HEARTH_RUNTIME_DIR:-$XDG_RUNTIME_DIR/hearth}/server.sock} ]] || return ;;
+            ssh:*) return ;;
+        esac
+        timeout 2 hearth "${host[@]}" --json ls 2>/dev/null </dev/null | sed 's/"restored_from": *"[^"]*"//g' |
+            grep -oE "\"$1[0-9]+\"" | tr -d '"' | sort -u
     }
     case $prev in
-        --host) return ;;
-        -c) COMPREPLY=($(compgen -d -- "$cur")); return ;;
+        --host | -H) return ;;
+        -c) compopt -o dirnames 2>/dev/null; return ;;
         -d) COMPREPLY=($(compgen -W "right down left up" -- "$cur")); return ;;
         -p) COMPREPLY=($(compgen -W "window session right down left up" -- "$cur")); return ;;
         -w) COMPREPLY=($(compgen -W "$(_hearth_ids w)" -- "$cur")); return ;;
@@ -47,13 +56,13 @@ _hearth() {
         move) words="--to -d $(_hearth_ids b)" ;;
         close-window | move-window | select-window) words=$(_hearth_ids w) ;;
         close-session) words=$(_hearth_ids s) ;;
-        rename) if [[ -z $sub ]]; then words="session window"; else words=$(_hearth_ids "${sub:0:1}"); fi ;;
+        rename) if [[ -z $sub ]]; then words="session window"; elif [[ $sub == session ]]; then words=$(_hearth_ids s); else words=$(_hearth_ids w); fi ;;
         api) [[ -z $sub ]] && words="list describe call" ;;
         action) [[ -z $sub ]] && words="list run" ;;
         config) [[ -z $sub ]] && words="show reload" ;;
         server) if [[ -z $sub ]]; then words="status stop start"; elif [[ $sub == stop ]]; then words="--force"; fi ;;
         agent) if [[ -z $sub ]]; then words="setup remove context status"; else words="--agent --dry-run"; fi ;;
-        lua) COMPREPLY=($(compgen -f -- "$cur")); return ;;
+        lua) compopt -o default 2>/dev/null; return ;;
     esac
     COMPREPLY=($(compgen -W "$words" -- "$cur"))
 }

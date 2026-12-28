@@ -1742,3 +1742,15 @@ fn gui_real_shortcuts_and_mouse_clicks() {
     screen.text("echo in-the-new-tab\n");
     wait_server_text(&c, &new, "in-the-new-tab");
 }
+
+#[test]
+fn gui_p14_an_action_run_in_the_app_knows_its_terminal() {
+    let mut e = Env::new(Some("hearth.action{ name = 'below', run = function(_, ctx) hearth.api.block_split{ block = ctx.block, direction = 'down', command = { 'cat' } } end }\nhearth.bind('ctrl+shift+y', 'below')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["input_enabled"] == true).then_some(()));
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+y"}));
+    e.wait(&c, "the split", |p| (p["panes"].as_object()?.len() == 2).then_some(()));
+}

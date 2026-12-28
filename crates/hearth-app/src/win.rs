@@ -1250,6 +1250,8 @@ impl Win {
         // this one may reach them.
         s.forget_connection();
         self.outbox.borrow_mut().clear();
+        (s.focused, s.select_window, s.focus_block) = (None, None, None);
+        s.config = Value::Null;
         s.session = None;
         s.sessions.clear();
         s.host = host;

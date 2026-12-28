@@ -247,7 +247,12 @@ impl Model {
         self.history = 0;
         let mut m = Model::new(self.cols(), self.rows(), 0);
         m.advance(&self.snapshot());
+        {
+            let old = self.shared.lk();
+            m.set_cell_size(old.cell_w, old.cell_h);
+        }
         self.term = m.term;
+        self.shared = m.shared;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {

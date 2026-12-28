@@ -1910,6 +1910,11 @@ fn bash_completes_commands_options_and_ids() {
     assert_eq!(complete(&["hearth", "split", "-t", ""]), [b.as_str()]);
     assert_eq!(complete(&["hearth", "--json", "capture", "--f"]), ["--format"]);
     assert_eq!(complete(&["hearth", "server", "st"]), ["status", "stop", "start"]);
+    let host = format!("unix:{}", d.dir.join("s.sock").display());
+    assert_eq!(complete(&["hearth", "-H", &host, "split", "-t", ""]), [b.as_str()]);
+    assert_eq!(complete(&["hearth", "--host", "ssh:nowhere.invalid", "split", "-t", ""]), [""; 0]);
+    assert!(complete(&["hearth", "run", "--", "ech"]).contains(&"echo".to_string()));
+    assert_eq!(complete(&["hearth", "run", "--", "cat", "ech"]), [""; 0], "left to bash");
     // Every command in the help, and none that is not a command.
     let help = Command::new(bin("hearth")).arg("--help").output().unwrap();
     let help = String::from_utf8([help.stdout, help.stderr].concat()).unwrap();
@@ -2029,4 +2034,26 @@ fn the_ssh_bridge_ends_with_the_server_behind_it() {
             Err(e) => panic!("still connected: {e}"),
         }
     }
+}
+
+#[test]
+fn a_script_ends_with_its_server() {
+    let mut d = Daemon::new(None);
+    let file = d.dir.join("wait.lua");
+    std::fs::write(&file, "hearth.on('session.changed', function() end)\nprint('waiting')\nhearth.run()").unwrap();
+    let mut child = Command::new(bin("hearth")).arg("lua").arg(&file).envs(Daemon::env_for(&d.dir)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut line = [0; 8];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut line).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    d.stop(libc::SIGKILL);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the script did not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("connection closed"), "{out:?}");
 }
