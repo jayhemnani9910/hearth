@@ -264,6 +264,9 @@ impl Structure {
 
     /// Resolves a session by id or unique name.
     pub fn resolve_session(&self, key: &str) -> Result<String, ApiError> {
+        if key.is_empty() {
+            return Err(ApiError::new(code::NOT_FOUND, "no session given"));
+        }
         if self.sessions.iter().any(|s| s.id == key) {
             return Ok(key.to_string());
         }
@@ -276,6 +279,10 @@ impl Structure {
     }
 
     pub fn resolve_window(&self, key: &str) -> Result<(String, String), ApiError> {
+        // It is also the name of every window without one.
+        if key.is_empty() {
+            return Err(ApiError::new(code::NOT_FOUND, "no window given"));
+        }
         let mut hits = vec![];
         for s in &self.sessions {
             for w in &s.windows {
@@ -319,7 +326,8 @@ impl Structure {
     /// `sid` comes from `alloc('s')` so the first shell can know it.
     pub fn new_session(&mut self, sid: String, name: Option<String>, block: &str, now: u64) -> (String, String) {
         let wid = self.alloc('w');
-        let name = name.unwrap_or_else(|| format!("session {}", self.sessions.len() + 1));
+        let unused = || (1..).map(|n| format!("session {n}")).find(|n| self.sessions.iter().all(|s| s.name != *n)).unwrap();
+        let name = name.unwrap_or_else(unused);
         self.sessions.push(Session {
             id: sid.clone(),
             name,
@@ -460,6 +468,7 @@ impl Structure {
         let w = self.window_mut(&s2, &w2)?;
         w.layout.split_leaf(target, block, dir, 0.5);
         w.focus = block.to_string();
+        w.zoom = None;
         self.bump(&s2);
         Ok(vec![s2])
     }
@@ -493,6 +502,28 @@ mod tests {
 
     fn leaves(s: &Structure) -> Vec<String> {
         s.all_blocks()
+    }
+
+    #[test]
+    fn default_session_names_do_not_repeat() {
+        let mut s = Structure::default();
+        for id in ["s1", "s2"] {
+            s.new_session(id.into(), None, id, 0);
+        }
+        s.sessions.remove(0);
+        s.new_session("s3".into(), None, "s3", 0);
+        assert_ne!(s.sessions[0].name, s.sessions[1].name);
+    }
+
+    #[test]
+    fn a_pane_moved_into_a_zoomed_tab_is_seen() {
+        let mut s = Structure::default();
+        let (sid, _) = s.new_session("s1".into(), None, "b1", 0);
+        s.split("b1", "b2", Dir::Right, 0.5).unwrap();
+        s.new_window(&sid, None, "b3", None).unwrap();
+        s.sessions[0].windows[0].zoom = Some("b1".into());
+        s.move_block("b3", "b1", Dir::Down).unwrap();
+        assert_eq!((s.sessions[0].windows[0].focus.as_str(), &s.sessions[0].windows[0].zoom), ("b3", &None));
     }
 
     #[test]

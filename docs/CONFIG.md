@@ -32,7 +32,7 @@ hearth.set{
 | `allow` | `{}` | tailnet logins that may connect. Empty: nobody |
 | `whois` | `"tailscale"` | program that names a tailnet peer (`PROGRAM whois --json ADDR`) |
 
-`listen` and `allow` take effect on reload; so do font and colors, except in
+`listen` and `allow` take effect on reload, also for logins that are connected; so do font and colors, except in
 a window opened with `--host`, which reads them once. `history` is for
 terminals started after it.
 

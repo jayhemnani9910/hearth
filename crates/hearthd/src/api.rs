@@ -86,7 +86,7 @@ pub fn methods() -> Vec<Method> {
         Method { name: "terminal.run", summary: "Run a program in a new window, new session or split", params: obj(with_spawn(props(json!({"placement": {"type": "string", "enum": ["session", "window", "left", "right", "up", "down"]}, "target": t(S, "session (for window) or block (for splits)"), "name": t(S, "")}))), &["placement"]), result: ids.clone(), example: json!(null) },
         Method { name: "terminal.send_text", summary: "Write text to a terminal; paste=true wraps it in bracketed paste when the program enabled it", params: obj(json!({"block": t(S, ""), "text": t(S, ""), "paste": t("boolean", "")}), &["block", "text"]), result: ok.clone(), example: json!(null) },
         Method { name: "terminal.send_keys", summary: "Send named keys (Enter, C-c, M-x, Up, F5, …)", params: obj(json!({"block": t(S, ""), "keys": {"type": "array", "items": {"type": "string"}}}), &["block", "keys"]), result: ok.clone(), example: json!(null) },
-        Method { name: "terminal.capture", summary: "Capture terminal content as text, html or vt (restorable state)", params: obj(json!({"block": t(S, ""), "format": {"type": "string", "enum": ["text", "html", "vt"]}, "history": t("boolean", "include scrollback (bounded)"), "join": t("boolean", "text: join soft-wrapped rows into one line")}), &["block"]), result: obj(json!({"format": t(S, ""), "content": t(S, ""), "cols": t("integer", ""), "rows": t("integer", ""), "cursor": t("array", "")}), &["format", "content"]), example: json!(null) },
+        Method { name: "terminal.capture", summary: "Capture terminal content as text, html or vt (restorable state)", params: obj(json!({"block": t(S, ""), "format": {"type": "string", "enum": ["text", "html", "vt"]}, "history": t("boolean", "include scrollback, as much as fits in 12 MB"), "join": t("boolean", "text: join soft-wrapped rows into one line")}), &["block"]), result: obj(json!({"format": t(S, ""), "content": t(S, ""), "truncated": t("boolean", "the oldest lines did not fit"), "cols": t("integer", ""), "rows": t("integer", ""), "cursor": t("array", "")}), &["format", "content"]), example: json!(null) },
         Method { name: "terminal.wait", summary: "Wait until the block's child process exits. For a shell this means the shell exited", params: obj(json!({"block": t(S, ""), "timeout_ms": t("integer", "")}), &["block"]), result: obj(json!({"code": t("integer", ""), "signal": t("integer", "")}), &[]), example: json!(null) },
         Method { name: "terminal.wait_text", summary: "Wait until text appears on screen (polling capture)", params: obj(json!({"block": t(S, ""), "text": t(S, ""), "timeout_ms": t("integer", "")}), &["block", "text"]), result: ok.clone(), example: json!(null) },
         Method { name: "terminal.attach", summary: "Subscribe to a terminal: a snapshot (or resumed bytes) then live output arrive as data frames", params: obj(json!({"block": t(S, ""), "cols": t("integer", ""), "rows": t("integer", ""), "cell_w": t("integer", ""), "cell_h": t("integer", ""), "resume": {"type": "object", "properties": {"generation": t(S, ""), "offset": t("integer", "")}}}), &["block"]), result: obj(json!({"sub": t("integer", ""), "mode": t(S, "snapshot or resume"), "offset": t("integer", ""), "generation": t(S, "")}), &["sub", "mode", "offset", "generation"]), example: json!(null) },
@@ -97,7 +97,7 @@ pub fn methods() -> Vec<Method> {
         Method { name: "events.subscribe", summary: "Receive server events on this connection", params: obj(json!({}), &[]), result: obj(json!({"seq": t("integer", "")}), &["seq"]), example: json!(null) },
         Method { name: "events.unsubscribe", summary: "Stop receiving events", params: obj(json!({}), &[]), result: ok.clone(), example: json!(null) },
         Method { name: "client.list", summary: "Connected clients", params: obj(json!({}), &[]), result: t("array", ""), example: json!({}) },
-        Method { name: "client.set", summary: "Set this client's flags (remote_control allows client.action to drive it) or the theme colors (#rrggbb) programs are told about", params: obj(json!({"remote_control": t("boolean", ""), "foreground": t(S, ""), "background": t(S, ""), "palette": t("array", "the 16 base colors")}), &[]), result: ok.clone(), example: json!(null) },
+        Method { name: "client.set", summary: "Set this client's flags (remote_control allows client.action to drive it) or the theme colors (#rrggbb, foreground and background together) programs are told about", params: obj(json!({"remote_control": t("boolean", ""), "foreground": t(S, ""), "background": t(S, ""), "palette": t("array", "the 16 base colors")}), &[]), result: ok.clone(), example: json!(null) },
         Method { name: "client.action", summary: "Queue a GUI action for connected apps with remote control enabled", params: obj(json!({"action": t(S, ""), "args": t("object", ""), "client": t(S, "")}), &["action"]), result: obj(json!({"delivered": t("integer", "")}), &["delivered"]), example: json!(null) },
         Method { name: "config.get", summary: "Loaded configuration: bindings, modes, actions, hosts, settings, diagnostics", params: obj(json!({}), &[]), result: obj(json!({"bindings": t("array", ""), "modes": t("array", ""), "actions": t("array", ""), "hosts": t("array", ""), "diagnostics": t("array", "")}), &["bindings", "modes", "actions", "hosts", "diagnostics"]), example: json!({}) },
         Method { name: "config.reload", summary: "Re-evaluate config.lua; a failed load keeps the previous configuration", params: obj(json!({}), &[]), result: obj(json!({"ok": t("boolean", ""), "error": t(S, ""), "diagnostics": t("array", "")}), &["ok", "diagnostics"]), example: json!(null) },
@@ -179,6 +179,35 @@ fn validate(m: &Method, p: &Value) -> Result<(), ApiError> {
         }
     }
     Ok(())
+}
+
+/// Bytes of captured content in one answer, well under the frame limit.
+const MAX_CAPTURE: usize = 12 << 20;
+
+/// The length of a text inside JSON, where an escape character takes six bytes.
+fn json_len(s: &str) -> usize {
+    s.bytes().map(|b| if b < 0x20 && !matches!(b, b'\n' | b'\r' | b'\t') { 6 } else if matches!(b, b'\n' | b'\r' | b'\t' | b'"' | b'\\') { 2 } else { 1 }).sum()
+}
+
+/// Drops the oldest lines after `start` until the rest fits, and says whether it did.
+fn newest_lines(text: String, start: &str) -> (String, bool) {
+    if json_len(&text) <= MAX_CAPTURE {
+        return (text, false);
+    }
+    let body = &text[start.len()..];
+    let (mut from, mut n) = (body.len(), 0);
+    for line in body.split_inclusive('\n').rev() {
+        n += json_len(line);
+        if n > MAX_CAPTURE {
+            break;
+        }
+        from -= line.len();
+    }
+    (format!("{start}{}", &body[from..]), true)
+}
+
+fn sent(delivered: bool) -> Result<Value, ApiError> {
+    if delivered { ok() } else { Err(ApiError::new(code::FAILED, "the terminal has ended")) }
 }
 
 impl Server {
@@ -500,8 +529,7 @@ impl Server {
                 let text = s(p, "text")?;
                 let bracketed = p["paste"].as_bool() == Some(true) && b.inner.lk().model.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
                 let bytes = if bracketed { bracketed_paste(text) } else { text.as_bytes().to_vec() };
-                b.write_input(bytes);
-                ok()
+                sent(b.write_input(bytes))
             }
             "terminal.send_keys" => {
                 let b = self.block(p)?;
@@ -511,21 +539,29 @@ impl Server {
                     let k = k.as_str().ok_or_else(|| ApiError::new(code::INVALID, "keys must be strings"))?;
                     bytes.extend(hearth_core::keys::encode(k, app).map_err(|e| ApiError::new(code::INVALID, e))?);
                 }
-                b.write_input(bytes);
-                ok()
+                sent(b.write_input(bytes))
             }
             "terminal.capture" => {
                 let b = self.block(p)?;
                 let inner = b.inner.lk();
                 let history = p["history"].as_bool().unwrap_or(false);
                 let fmt = p["format"].as_str().unwrap_or("text");
-                let content = match fmt {
-                    "text" => inner.model.capture_text(history, p["join"].as_bool().unwrap_or(false)),
-                    "html" => inner.model.capture_html(history),
-                    _ => String::from_utf8_lossy(&inner.model.snapshot()).into_owned(),
+                let (content, truncated) = match fmt {
+                    "text" => newest_lines(inner.model.capture_text(history, p["join"].as_bool().unwrap_or(false)), ""),
+                    "html" => newest_lines(inner.model.capture_html(history), crate::model::HTML_START),
+                    _ => {
+                        let vt = |max| String::from_utf8_lossy(&inner.model.snapshot_within(max)).into_owned();
+                        let (mut max, mut content) = (MAX_CAPTURE, vt(usize::MAX));
+                        let whole = json_len(&content) <= MAX_CAPTURE;
+                        while json_len(&content) > MAX_CAPTURE && max > 1024 {
+                            content = vt(max);
+                            max /= 2;
+                        }
+                        (content, !whole)
+                    }
                 };
                 let (row, col) = inner.model.cursor();
-                Ok(json!({"format": fmt, "content": content, "cols": inner.model.cols(), "rows": inner.model.rows(), "cursor": [row, col], "alternate_screen": inner.model.alt_screen(), "offset": inner.model.applied()}))
+                Ok(json!({"format": fmt, "content": content, "truncated": truncated, "cols": inner.model.cols(), "rows": inner.model.rows(), "cursor": [row, col], "alternate_screen": inner.model.alt_screen(), "offset": inner.model.applied()}))
             }
             "terminal.wait" => {
                 let b = self.block(p)?;

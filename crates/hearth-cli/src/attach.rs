@@ -188,8 +188,9 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
     });
     drop(raw);
     let _ = c.call("terminal.detach", json!({"sub": sub.load(Ordering::Relaxed)}));
-    // Leave our own terminal sane: main screen, cursor visible, modes off.
-    let _ = write!(std::io::stdout(), "\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[0m\r\n[detached from {block}]\r\n");
+    // Leave our own terminal sane: main screen, cursor visible, modes off (also
+    // focus reports), whole screen scrolls, usual cursor shape and colors.
+    let _ = write!(std::io::stdout(), "\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?6l\x1b[?7h\x1b[4l\x1b7\x1b[r\x1b8\x1b[0 q\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b[0m\r\n[detached from {block}]\r\n");
     let _ = std::io::stdout().flush();
     code.load(Ordering::Relaxed)
 }

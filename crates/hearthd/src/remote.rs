@@ -167,7 +167,13 @@ impl Listeners {
     }
 
     pub fn update(&mut self, server: &Arc<Server>) {
-        let mut wanted = server.lua.settings().listen;
+        let settings = server.lua.settings();
+        for c in server.core.lk().clients.values().filter(|c| c.transport == "tcp") {
+            if !settings.allow.iter().any(|a| c.principal.strip_prefix("tailscale:") == Some(a)) {
+                c.conn.close("this login is no longer allowed");
+            }
+        }
+        let mut wanted = settings.listen;
         wanted.extend(self.fixed.iter().cloned());
         let before = self.open.len();
         self.failed.retain(|a, _| wanted.contains(a));
@@ -238,7 +244,7 @@ fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<
                 match who {
                     Ok(login) => {
                         let r = s.try_clone().unwrap();
-                        server.serve_stream(r, s, format!("tailscale:{login}"), "tcp");
+                        server.serve_stream(r, crate::conn::Outgoing(s), format!("tailscale:{login}"), "tcp");
                     }
                     Err(reason) => {
                         eprintln!("hearthd: rejected {peer}: {reason}");

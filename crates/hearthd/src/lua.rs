@@ -314,7 +314,11 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
         lua.create_function(move |_, t: Table| {
             let mut d = d.lk();
             for pair in t.pairs::<String, LV>() {
-                let (k, v) = pair?;
+                let (k, mut v) = pair?;
+                // 1e5 is a float to Lua.
+                if let LV::Number(n) = v && n.fract() == 0.0 && n.abs() < 1e15 {
+                    v = LV::Integer(n as i64);
+                }
                 let s = &mut d.settings;
                 let res: Result<(), String> = match (k.as_str(), &v) {
                     ("history", LV::Integer(n)) if *n >= 0 && *n <= 1_000_000 => {
@@ -479,9 +483,9 @@ fn load(path: &PathBuf) -> Result<(Lua, Loaded), String> {
     if let Some(src) = &src {
         // Bound the load too, so a loop in config.lua cannot hang the server.
         let deadline = Instant::now() + Duration::from_secs(5);
-        lua.set_hook(HookTriggers::new().every_nth_instruction(10_000), move |_, _| {
+        lua.set_hook(HookTriggers::new().every_nth_instruction(10_000), move |lua, _| {
             if Instant::now() > deadline {
-                return Err(lerr("config.lua took longer than 5s to load"));
+                return end_script(lua, "config.lua took longer than 5s to load");
             }
             Ok(VmState::Continue)
         })
@@ -539,6 +543,13 @@ fn check_args(spec: &Value, args: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Ends the running script, also when it catches errors: each instruction from
+/// here on fails, so those after a `pcall` do too.
+fn end_script(lua: &Lua, why: &'static str) -> mlua::Result<VmState> {
+    lua.set_hook(HookTriggers::new().every_nth_instruction(1), move |_, _| Err(lerr(why)))?;
+    Err(lerr(why))
+}
+
 fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, ApiError> {
     let spec = {
         let server = SERVER.get().and_then(|w| w.upgrade());
@@ -551,12 +562,12 @@ fn run(lua: &Lua, name: &str, args: Value, client: Option<String>, timeout: Dura
     let f: Function = registry.get(name).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     let deadline = Instant::now() + timeout;
     let c = cancel.clone();
-    let _ = lua.set_hook(HookTriggers::new().every_nth_instruction(1_000), move |_, _| {
+    let _ = lua.set_hook(HookTriggers::new().every_nth_instruction(1_000), move |lua, _| {
         if c.load(Ordering::Relaxed) {
-            return Err(lerr("action cancelled"));
+            return end_script(lua, "action cancelled");
         }
         if Instant::now() > deadline {
-            return Err(lerr("action timed out"));
+            return end_script(lua, "action timed out");
         }
         Ok(VmState::Continue)
     });

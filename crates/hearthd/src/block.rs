@@ -236,10 +236,15 @@ impl Block {
         inner.model.take_effects()
     }
 
-    pub fn write_input(&self, bytes: Vec<u8>) {
-        if let Some(tx) = &*self.input.lk() {
-            let _ = tx.send(bytes);
+    /// False when there is no program left to read it.
+    pub fn write_input(&self, bytes: Vec<u8>) -> bool {
+        {
+            let inner = self.inner.lk();
+            if inner.exit.is_some() && inner.eof {
+                return false;
+            }
         }
+        self.input.lk().as_ref().is_some_and(|tx| tx.send(bytes).is_ok())
     }
 
     /// Runs `f` with the PTY master, unless the block was retired.

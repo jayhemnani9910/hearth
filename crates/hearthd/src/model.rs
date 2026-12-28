@@ -51,6 +51,8 @@ struct Shared {
 pub struct Listener(Arc<Mutex<Shared>>);
 
 /// Default palette used to answer color queries (OSC 4/10/11).
+pub const HTML_START: &str = "<pre class=\"hearth-capture\">";
+
 pub fn default_color(i: usize) -> Rgb {
     const BASE: [(u8, u8, u8); 16] = [
         (0x1d, 0x1f, 0x21), (0xcc, 0x66, 0x66), (0xb5, 0xbd, 0x68), (0xf0, 0xc6, 0x74),
@@ -642,7 +644,7 @@ impl Model {
 
     pub fn capture_html(&self, history: bool) -> String {
         let grid = self.term.grid();
-        let mut out = String::from("<pre class=\"hearth-capture\">");
+        let mut out = String::from(HTML_START);
         for l in line_range(grid, history) {
             let row = &grid[Line(l)];
             let mut c = 0;

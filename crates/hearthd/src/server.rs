@@ -356,10 +356,12 @@ impl Server {
         })));
         let ctx = Arc::new(Ctx { conn: Some(out.clone()), conn_id, client: Some(client_id.clone()) });
         loop {
+            let frame = proto::read_frame(&mut reader);
+            // Also when it was closed while waiting: nothing more is done for it.
             if out.is_closed() {
                 break;
             }
-            match proto::read_frame(&mut reader) {
+            match frame {
                 Ok(Some(Frame::Json(v))) if v["type"] == "request" => self.on_request(&ctx, v),
                 Ok(Some(Frame::Input { sub, seq, bytes })) => self.on_input(&ctx, sub, seq, bytes),
                 Ok(Some(_)) => {}
@@ -411,8 +413,8 @@ impl Server {
         if owner_changed {
             block.set_owner_and_size(&client);
         }
-        block.write_input(bytes);
-        conn.send_ordered(block::event_frame("input.ack", &json!({"sub": sub, "seq": seq, "delivered": true})));
+        let delivered = block.write_input(bytes);
+        conn.send_ordered(block::event_frame("input.ack", &json!({"sub": sub, "seq": seq, "delivered": delivered})));
     }
 
     fn drop_client(&self, conn_id: u64) {

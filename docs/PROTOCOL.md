@@ -92,7 +92,8 @@ connection's Data frames:
 - `terminal.attached` `{sub, mode: snapshot|resume, offset, generation, cols, rows, owner}`
 - `terminal.resized` `{sub, cols, rows, owner, offset}`
 - `terminal.lost` `{sub}`: the viewer fell behind. Re-attach.
-- `input.ack` `{sub, seq, delivered}`
+- `input.ack` `{sub, seq, delivered}`: `delivered` is false when the program
+  has ended.
 - `client.action` `{action, args}`: sent only to apps with Remote Control
   enabled.
 

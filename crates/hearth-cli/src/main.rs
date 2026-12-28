@@ -514,6 +514,9 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             let join = f.has(&["--join", "-J"]);
             f.at_most(0);
             let v = call(c, "terminal.capture", json!({"block": b, "format": fmt, "history": history, "join": join}));
+            if v["truncated"] == true {
+                eprintln!("hearth: the oldest lines are left out, there are too many");
+            }
             print(args, &v, |v| out!("{}", v["content"].as_str().unwrap_or("")));
         }
         "wait" => {

@@ -184,7 +184,7 @@ fn main() {
                     let s = s.clone();
                     std::thread::spawn(move || {
                         let r = stream.try_clone().unwrap();
-                        s.serve_stream(r, stream, format!("uid:{me}"), "unix");
+                        s.serve_stream(r, hearthd::conn::Outgoing(stream), format!("uid:{me}"), "unix");
                     });
                 }
             })

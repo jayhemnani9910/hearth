@@ -152,6 +152,8 @@ type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
 pub struct Client {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pending: Pending,
+    /// The reader thread has ended.
+    ended: Arc<AtomicBool>,
     waker: Waker,
     max_backlog: Arc<AtomicUsize>,
     next_id: AtomicU64,
@@ -367,6 +369,8 @@ impl Client {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let (tx, rx) = mpsc::channel();
         let p2 = pending.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let e2 = ended.clone();
         let waker: Waker = Arc::default();
         let w2 = waker.clone();
         let max_backlog = Arc::new(AtomicUsize::new(usize::MAX));
@@ -426,6 +430,7 @@ impl Client {
                     }
                     wake();
                 };
+                e2.store(true, Ordering::SeqCst);
                 for (_, s) in p2.lock().unwrap().drain() {
                     let _ = s.send(Err(ApiError::new("disconnected", reason.clone())));
                 }
@@ -437,6 +442,7 @@ impl Client {
             Client {
                 writer,
                 pending,
+                ended,
                 waker,
                 max_backlog,
                 next_id: AtomicU64::new(1),
@@ -472,7 +478,9 @@ impl Client {
         let (tx, rx) = mpsc::channel();
         self.pending.lock().unwrap().insert(id, tx.clone());
         let req = json!({"type": "request", "id": id, "method": method, "params": params});
-        if let Err(e) = self.send(&Frame::Json(req)) {
+        let gone = || self.ended.load(Ordering::SeqCst).then(|| ApiError::new("disconnected", "connection closed"));
+        // Nobody answers once the reader has ended, even if this can be sent.
+        if let Err(e) = gone().map_or_else(|| self.send(&Frame::Json(req)), Err) {
             self.pending.lock().unwrap().remove(&id);
             let _ = tx.send(Err(e));
         }

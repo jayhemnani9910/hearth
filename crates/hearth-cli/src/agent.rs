@@ -275,6 +275,8 @@ pub fn main(args: &Args, rest: &[String]) {
     if which == "codex" || which == "all" {
         let md = xdir.join("AGENTS.md");
         match agents_md(&md, install) {
+            // Nothing but our section was in it.
+            Ok(Some(t)) if !install && t.trim().is_empty() => changes.push((md, None)),
             Ok(Some(t)) => changes.push((md, Some(t))),
             Ok(None) => {}
             Err(e) => die(1, e),

@@ -42,6 +42,25 @@ fn frame_len(f: &Frame) -> usize {
     }
 }
 
+/// The writing end of a socket. The connection ends with its last message,
+/// also when the other side goes on.
+pub struct Outgoing<S: Write + std::os::fd::AsRawFd>(pub S);
+
+impl<S: Write + std::os::fd::AsRawFd> Write for Outgoing<S> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl<S: Write + std::os::fd::AsRawFd> Drop for Outgoing<S> {
+    fn drop(&mut self) {
+        unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+}
+
 impl ConnOut {
     pub fn new(id: u64) -> (Arc<ConnOut>, Receiver<Queued>) {
         Self::with_capacity(id, QUEUE_FRAMES)
@@ -149,7 +168,13 @@ impl ConnOut {
                 } else {
                     self.count(catch_up).fetch_sub(frame_len(&frame), Ordering::Relaxed);
                 }
-                if let Err(e) = buf.write_all(&proto::encode(&frame)) {
+                let mut bytes = proto::encode(&frame);
+                if bytes.len() > proto::MAX_FRAME && let Frame::Json(v) = &frame {
+                    // The other end would refuse it and hang up.
+                    let error = json!({"code": "failed", "message": "the answer is too large"});
+                    bytes = proto::encode(&Frame::Json(json!({"type": "response", "id": v["id"], "ok": false, "error": error})));
+                }
+                if let Err(e) = buf.write_all(&bytes) {
                     break Err(e);
                 }
                 match rx.try_recv() {

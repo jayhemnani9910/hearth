@@ -851,12 +851,19 @@ fn cli_attach_can_use_another_detach_key() {
     wait_text(&c, &b, "go");
     let mut cmd = Command::new(bin("hearth"));
     cmd.args(["attach", "-t", &b, "--detach", "ctrl-a"]).envs(Daemon::env_for(&d.dir));
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     // Ctrl-] is for the program now; Ctrl-A ends.
     child.stdin.as_mut().unwrap().write_all(b"x\x1dy").unwrap();
     wait_text(&c, &b, "78 1d 79");
     child.stdin.as_mut().unwrap().write_all(b"\x01").unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(0));
+    // What the program may have set in the terminal around it is undone.
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
+    let end = &out[out.rfind("\x1b[?1049l").unwrap()..];
+    for reset in ["\x1b[?1004l", "\x1b[?6l", "\x1b[?7h", "\x1b7\x1b[r\x1b8", "\x1b[0 q", "\x1b]111\x1b\\"] {
+        assert!(end.contains(reset), "{reset:?} is not in {end:?}");
+    }
     assert_eq!(d.cli(&["attach", "-t", &b, "--detach", "x"]).status.code(), Some(2));
 }
 
@@ -1312,8 +1319,9 @@ fn p09_tcp_identity_policy_with_stub_whois() {
         assert!(Instant::now() < deadline, "tcp listener did not start");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let (c, _rx) = Client::connect(&Target::Tcp(format!("127.0.0.1:{port}")), "app", "t").unwrap();
-    assert_eq!(c.welcome["principal"], "tailscale:alice@example.com");
+    let (tcp, tcp_rx) = Client::connect(&Target::Tcp(format!("127.0.0.1:{port}")), "app", "t").unwrap();
+    assert_eq!(tcp.welcome["principal"], "tailscale:alice@example.com");
+    let (c, _rx) = d.client();
     // Policy change: identity no longer allowed.
     std::fs::write(d.dir.join("cfg/config.lua"), format!("hearth.set{{ allow = {{ 'bob@example.com' }}, whois = '{}' }}", who.display())).unwrap();
     call(&c, "config.reload", json!({}));
@@ -1321,6 +1329,12 @@ fn p09_tcp_identity_policy_with_stub_whois() {
         Err(ConnectError::Rejected(r)) => assert!(r.contains("alice@example.com"), "{r}"),
         other => panic!("expected rejection, got {:?}", other.map(|_| ())),
     }
+    // Nor does the open connection stay.
+    match tcp_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Incoming::Closed(why)) => assert_eq!(why, "this login is no longer allowed"),
+        other => panic!("expected the end, got {other:?}"),
+    }
+    assert!(tcp.call("session.list", json!({})).is_err());
     // Empty allow list admits nobody.
     std::fs::write(d.dir.join("cfg/config.lua"), format!("hearth.set{{ whois = '{}' }}", who.display())).unwrap();
     call(&c, "config.reload", json!({}));
@@ -1906,5 +1920,76 @@ fn bash_completes_commands_options_and_ids() {
     }
     for a in all.iter().filter(|a| !a.starts_with('-')) {
         assert!(help.split(|ch: char| !(ch.is_alphanumeric() || ch == '-')).any(|w| w == a), "{a} is not in the help");
+    }
+}
+
+#[test]
+fn a_capture_too_big_for_one_answer_keeps_the_newest_lines() {
+    let d = Daemon::new(Some("hearth.set{ history = 1e5 }"));
+    let (c, _rx) = d.client();
+    let script = r#"awk 'BEGIN { for (l = 0; l < 70000; l++) { s = ""; for (i = 0; i < 6; i++) s = s sprintf("\033[3%dmcolored \"%d\" ", i + 1, l); print s } print "\033[0mbig-done" }'; sleep 600"#;
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script], "cols": 120, "rows": 20}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "big-done", "timeout_ms": 60000}));
+    for (format, whole) in [("text", true), ("html", false), ("vt", false)] {
+        let r = c.call("terminal.capture", json!({"block": b, "format": format, "history": true})).unwrap_or_else(|e| panic!("{format}: {e}"));
+        let text = r["content"].as_str().unwrap();
+        assert_eq!(r["truncated"], !whole, "{format}, {} bytes", text.len());
+        assert!(text.contains("69999") && text.contains("big-done"), "{format}");
+        assert_eq!(format == "html", text.starts_with("<pre class=\"hearth-capture\">"));
+    }
+    let out = d.cli(&["capture", "-t", &b, "--history", "--format", "html"]);
+    assert!(out.status.success() && out.stdout.len() > 5 << 20);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("oldest lines are left out"));
+}
+
+#[test]
+fn typing_into_an_ended_terminal_is_an_error() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("exit 3"));
+    call(&c, "terminal.wait", json!({"block": b, "timeout_ms": 5000}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while c.call("terminal.send_text", json!({"block": b, "text": "x"})).is_ok() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for args in [["send", "-t", &b, "x"], ["keys", "-t", &b, "Enter"]] {
+        let out = d.cli(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("the terminal has ended"));
+    }
+}
+
+#[test]
+fn an_empty_name_is_not_a_window_or_session() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    new_session(&c, sh("sleep 60"));
+    assert_eq!(d.cli(&["close-window", ""]).status.code(), Some(3));
+    assert_eq!(d.cli(&["close-session", ""]).status.code(), Some(3));
+    let s = &call(&c, "session.bootstrap", json!({}))["sessions"];
+    assert_eq!(s[0]["windows"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_action_that_catches_its_timeout_still_ends() {
+    let d = Daemon::new(Some("hearth.set{ action_timeout_ms = 300 }\nhearth.action{ name = 'stuck', run = function() while true do pcall(function() while true do end end) end end }\nhearth.action{ name = 'fine', run = function() local n = 0; for i = 1, 1e5 do n = n + 1 end; return n end }"));
+    let (c, _rx) = d.client();
+    let t0 = Instant::now();
+    assert_eq!(c.call_timeout("action.run", json!({"name": "stuck"}), Duration::from_secs(10)).unwrap_err().code, "timeout");
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert_eq!(call(&c, "action.run", json!({"name": "fine"}))["result"], 100000);
+}
+
+#[test]
+fn agent_remove_takes_away_a_file_it_made() {
+    let d = Daemon::new(None);
+    let home = d.dir.join("agents");
+    std::fs::create_dir(&home).unwrap();
+    for (args, there) in [("setup", true), ("remove", false)] {
+        let mut cmd = Command::new(bin("hearth"));
+        let out = cmd.args(["agent", args, "--agent", "codex"]).envs(Daemon::env_for(&d.dir)).env("CODEX_HOME", home.join("codex")).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(home.join("codex/AGENTS.md").exists(), there, "{args}");
     }
 }

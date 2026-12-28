@@ -17,7 +17,7 @@ screen state.
 
 The package is built for Ubuntu 26.04 on amd64 with GNOME on Wayland, the only
 desktop it is used on. Built from source, it also passes its tests on Debian 13
-and Fedora 45, and all but two on Ubuntu 24.04 (see
+and Fedora 45, and all but three on Ubuntu 24.04 (see
 [docs/PARITY.md](docs/PARITY.md)). The server, CLI and GTK desktop app work, and
 that file lists what has been verified and what has not.
 

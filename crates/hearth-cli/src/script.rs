@@ -10,7 +10,7 @@
 use hearth_core::conn::{Client, Incoming};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value as LV};
 use serde_json::{Value, json};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -108,7 +108,11 @@ pub fn run(client: Client, rx: Receiver<Incoming>, args: &[String]) -> i32 {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
                         return Ok(false);
                     }
-                    let Ok(m) = rx.recv_timeout(wait.min(Duration::from_millis(200))) else { continue };
+                    let m = match rx.recv_timeout(wait.min(Duration::from_millis(200))) {
+                        Ok(m) => m,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => return Err(lerr("connection closed")),
+                    };
                     let v = match m {
                         Incoming::Event(v) => v,
                         Incoming::Closed(r) => return Err(lerr(format!("connection closed: {r}"))),
