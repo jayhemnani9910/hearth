@@ -77,6 +77,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
 - After choosing another host in the session menu, terminals stayed blank until something new was printed.
+- When the server on a host reached over ssh crashed, the app and `hearth attach` went on as if connected.
 - `hearth capture --history` of a very long scrollback cut the connection. It now leaves out the oldest lines and says so.
 - `hearth send` and `hearth keys` said nothing when the program had already ended. They now fail with 1.
 - Find went on to an older match with every letter typed after a pause, and searching again for a text that is there only once said it was not found.

@@ -2011,3 +2011,22 @@ fn an_action_knows_where_it_was_run() {
     assert_eq!(run(None), json!({"none": true}));
     assert_eq!(run(Some("b999")), json!({"none": true}));
 }
+
+#[test]
+fn the_ssh_bridge_ends_with_the_server_behind_it() {
+    let mut d = Daemon::new(None);
+    let mut argv = vec!["env".to_string()];
+    argv.extend(Daemon::env_for(&d.dir).iter().map(|(k, v)| format!("{k}={v}")));
+    argv.extend([bin("hearth").display().to_string(), "proxy".into()]);
+    let (_c, rx) = Client::connect(&Target::Command(argv), "app", "t").unwrap();
+    // No goodbye: only the bridge can tell.
+    d.stop(libc::SIGKILL);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Incoming::Closed(_)) => break,
+            Ok(_) => {}
+            Err(e) => panic!("still connected: {e}"),
+        }
+    }
+}

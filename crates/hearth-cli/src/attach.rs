@@ -214,6 +214,9 @@ pub fn proxy() -> ! {
                 break;
             }
         }
+        // The other end sees this only when the whole bridge is gone, and the
+        // loop below may wait for ever.
+        std::process::exit(0)
     });
     let mut inp = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(0) });
     let mut buf = vec![0u8; 1 << 16];
