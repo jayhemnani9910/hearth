@@ -42,6 +42,11 @@ pub fn socket_path() -> PathBuf {
     runtime_dir().join("server.sock")
 }
 
+/// False when the environment points at a server other than the user's own.
+pub fn is_default_server() -> bool {
+    std::env::var_os("HEARTH_RUNTIME_DIR").is_none() && socket_path() == runtime_dir().join("server.sock")
+}
+
 pub fn config_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("HEARTH_CONFIG_DIR") {
         return PathBuf::from(d);

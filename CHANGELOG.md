@@ -8,8 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Find in the scrollback with Ctrl+Shift+F.
 
+### Changed
+
+- All windows are one process. Running `hearth-app` again opens a window in it.
+
 ### Fixed
 
+- Clicking a notification did nothing on GNOME. It now shows the terminal, also when that is in another session or tab.
+- A program that needs attention in a session no window shows now causes a notification.
 - Opening a tab with several panes full of history over a slow link dropped the connection, again and again.
 - A remote server's config.lua no longer replaces the key bindings of this computer: it could bind a plain key to paste.
 - A failed connection says why ("Permission denied (publickey)"), and a host that never answers is given up on.

@@ -68,6 +68,8 @@ impl Env {
     fn envs(&self) -> Vec<(String, String)> {
         let d = |p: &str| self.dir.join(p).display().to_string();
         vec![
+            // Test notifications must not show on the desktop.
+            ("DBUS_SESSION_BUS_ADDRESS".into(), format!("unix:path={}", d("bus"))),
             ("HEARTH_RUNTIME_DIR".into(), self.dir.display().to_string()),
             ("HEARTH_SOCKET".into(), d("s.sock")),
             ("HEARTH_STATE_DIR".into(), d("state")),
@@ -930,6 +932,63 @@ fn gui_p14_bindings_sequences_modes_palette_and_config_actions() {
     assert_eq!(call(&c, "config.reload", json!({}))["ok"], false);
     e.act(&c, "test-key", json!({"keys": "ctrl+a c"}));
     e.wait(&c, "old bindings still work", |p| (p["tabs"].as_array()?.len() == 3).then_some(()));
+}
+
+/// As installed: on the user's own server and with a session bus.
+#[test]
+fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
+    use gtk::{gio, glib::prelude::*};
+    let mut e = Env::new(None);
+    let bus = e.dir.join("bus");
+    // Unlike the normal session bus it starts no services: they would run on
+    // the real desktop.
+    let conf = e.dir.join("bus.conf");
+    std::fs::write(&conf, format!("<busconfig><type>session</type><listen>unix:path={}</listen><policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow receive_type=\"method_call\"/><allow receive_type=\"method_return\"/><allow receive_type=\"error\"/><allow receive_type=\"signal\"/><allow own=\"*\"/></policy></busconfig>", bus.display())).unwrap();
+    let _bus = KillOnDrop(Command::new("dbus-daemon").args(["--nofork", "--nopidfile", &format!("--config-file={}", conf.display())]).stdout(Stdio::null()).spawn().expect("dbus-daemon not found"));
+    e.start_daemon();
+    // The default place of the socket, and of the display's.
+    std::fs::create_dir(e.dir.join("hearth")).unwrap();
+    std::fs::set_permissions(e.dir.join("hearth"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::hard_link(e.sock(), e.dir.join("hearth/server.sock")).unwrap();
+    let real = PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into()));
+    let name = format!("broadway{}.socket", e.display + 1);
+    std::os::unix::fs::symlink(real.join(&name), e.dir.join(&name)).unwrap();
+    let start = |e: &Env| {
+        let mut cmd = Command::new(bin("hearth-app"));
+        cmd.args(["--remote-control", "--session", "s1"]).envs(e.envs()).env("XDG_RUNTIME_DIR", &e.dir);
+        for k in ["HEARTH_RUNTIME_DIR", "HEARTH_SOCKET", "HEARTH_SERVER"] {
+            cmd.env_remove(k);
+        }
+        cmd.stderr(std::fs::File::create(e.dir.join("app.log")).unwrap()).spawn().unwrap()
+    };
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({}));
+    let ids = call(&c, "session.create", json!({}));
+    let (s2, b2) = (ids["session"].as_str().unwrap().to_string(), ids["block"].as_str().unwrap().to_string());
+    call(&c, "window.create", json!({"session": s2}));
+    e.app = Some(start(&e));
+    e.wait_app(&c);
+    e.wait(&c, "first session", |p| (p["session"] == "s1").then_some(()));
+    // A program in a session that is not shown needs something.
+    send(&c, &b2, "printf '\\033]7501;state=blocked:app=deployer:msg=QXBwcm92ZSBkZXBsb3k/\\033\\\\'; sleep 60");
+    e.wait(&c, "notification from the other session", |p| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap_or("").contains("deployer needs your attention | Approve deploy?")).then_some(()));
+    // What GNOME Shell does when it is clicked.
+    let conn = gio::DBusConnection::for_address_sync(&format!("unix:path={}", bus.display()), gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION, None, gio::Cancellable::NONE).unwrap();
+    let target = vec![format!("1/{b2}").to_variant()];
+    let none = std::collections::HashMap::<String, gtk::glib::Variant>::new();
+    conn.call_sync(Some("dev.hearth.Hearth"), "/dev/hearth/Hearth", "org.freedesktop.Application", "ActivateAction", Some(&("focus-block", target, none).to_variant()), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE).unwrap();
+    e.wait(&c, "the terminal that asked", |p| (p["session"] == s2.as_str() && p["focused"] == b2.as_str()).then_some(()));
+    // Started again: a second window of the same process.
+    let mut second = start(&e);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while second.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the second one kept running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    while e.act(&c, "test-key", json!({"keys": "x"})) != 2 {
+        assert!(Instant::now() < deadline, "no second window");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
