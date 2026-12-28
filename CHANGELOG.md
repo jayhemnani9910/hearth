@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth run -- make` ran in the home directory, not where it was typed. A directory given with `-c` that does not exist is an error.
 - The `hearth` command panicked when its reader left (`hearth api list | head`) or the disk was full.
 - `hearth action run` refused a number for a text argument.
+- Large colored output is processed about twice as fast.
 - `hearth run --wait --json` prints the ids too.
 - `hearth attach` ends with 7 when the connection is lost, keeps the right size after catching up, and takes large piped input.
 - Lines with tabs in them (`git status`, `make`) were shifted to the right after reattaching, and in `hearth capture`.
