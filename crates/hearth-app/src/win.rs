@@ -272,8 +272,12 @@ impl Win {
             wake_queued: std::sync::Arc::default(),
             size_check_queued: Cell::new(false),
         });
+        let config_known = opts.config.is_object();
         win.st.borrow_mut().use_local(opts.config);
         win.wire();
+        if !config_known && win.st.borrow().host != "local" {
+            win.ask_local_config();
+        }
         WINDOWS.with(|ws| ws.borrow_mut().push((win.id, win.clone())));
         // The loop sleeps until the connection has something (see `waker`).
         // This slow timer is only a safety net for missed size changes.
@@ -804,6 +808,23 @@ impl Win {
         self.call(s, "client.set", json!({"palette": palette}), |_, _, _| {});
     }
 
+    fn apply_local(self: &Rc<Win>, s: &mut State, cfg: Value) {
+        s.use_local(cfg);
+        s.panes.values().for_each(|p| s.style(&p.term));
+        self.send_theme(s);
+    }
+
+    /// Keys, hosts and looks for a window opened straight on another host.
+    fn ask_local_config(self: &Rc<Win>) {
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let ask = || connect_blocking("local".into()).ok()?.0.call("config.get", json!({})).ok();
+            if let (Ok(Some(cfg)), Some(w)) = (gio::spawn_blocking(ask).await, w.upgrade()) {
+                w.with(move |w, s| w.apply_local(s, cfg));
+            }
+        });
+    }
+
     fn load_config(self: &Rc<Win>, s: &mut State) {
         // Trust is decided by the server asked, not the one current when the
         // answer arrives: a reply can still come in after a host switch.
@@ -813,9 +834,7 @@ impl Win {
                 // Another host must not decide what the keys here do (paste,
                 // say), nor which commands its bookmarks run.
                 if local && s.host == "local" {
-                    s.use_local(cfg.clone());
-                    s.panes.values().for_each(|p| s.style(&p.term));
-                    w.send_theme(s);
+                    w.apply_local(s, cfg.clone());
                 }
                 if let Some(e) = cfg["error"].as_str() {
                     w.toast(s, &format!("config error: {e}"));

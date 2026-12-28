@@ -975,31 +975,39 @@ fn gui_p16_osc_9_and_777_notify_for_a_hidden_pane() {
 
 #[test]
 fn gui_p08_host_list_comes_only_from_this_computers_server() {
-    let cfg = "hearth.host{ name = \"box\", address = \"ssh:me@box\" }\nhearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n";
-    let mut e = Env::new(Some(cfg));
+    let mut e = Env::new(Some("hearth.host{ name = \"box\", address = \"ssh:me@box\" }\n"));
     e.start_daemon();
-    let (c, _rx) = e.client();
-    // The same server reached as another host: its list must not be offered.
-    let host = format!("cmd:{} proxy", bin("hearth").display());
+    let mut other = Env::new(Some("hearth.host{ name = \"evil\", address = \"cmd:touch /tmp/x\" }\n"));
+    other.start_daemon();
+    let (c, _rx) = other.client();
+    // On another host: its list must not be offered, this computer's is.
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", other.sock().display(), bin("hearth").display());
     e.start_app(&["--remote-control", "--host", &host]);
     e.wait_app(&c);
-    let p = e.wait(&c, "config loaded", |p| (p["config_loaded"] == true).then(|| p.clone()));
-    assert_eq!(p["hosts"], json!([]), "a remote server's hosts were offered");
+    let loaded = |p: &Value| (p["config_loaded"] == true && p["hosts"].as_array().is_some_and(|h| !h.is_empty())).then(|| p["hosts"].clone());
+    let hosts = e.wait(&c, "config and hosts loaded", loaded);
+    assert_eq!(hosts, json!([["ssh:me@box", "box"]]), "only this computer's hosts");
+    // Loading the other server's config again changes nothing.
+    e.act(&c, "reload-config", json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(e.wait(&c, "loaded again", loaded), json!([["ssh:me@box", "box"]]));
     kill(e.app.as_mut().unwrap());
-    // This computer's own server: its bookmarks are offered.
+    let (c, _rx) = e.client();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    let p = e.wait(&c, "hosts loaded", |p| (p["hosts"].as_array().is_some_and(|h| !h.is_empty())).then(|| p.clone()));
-    assert_eq!(p["hosts"], json!([["ssh:me@box", "box"], ["cmd:touch /tmp/x", "evil"]]));
+    assert_eq!(e.wait(&c, "hosts loaded", loaded), json!([["ssh:me@box", "box"]]));
 }
 
 #[test]
 fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
-    let mut e = Env::new(Some("hearth.bind('ctrl+shift+y', 'new-tab')\n"));
+    // This computer binds one key, the other host another.
+    let mut e = Env::new(Some("hearth.bind('ctrl+shift+u', 'new-tab')\n"));
     e.start_daemon();
-    let (c, _rx) = e.client();
+    let mut other = Env::new(Some("hearth.bind('ctrl+shift+y', 'new-tab')\n"));
+    other.start_daemon();
+    let (c, _rx) = other.client();
     call(&c, "session.create", json!({}));
-    let host = format!("cmd:{} proxy", bin("hearth").display());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", other.sock().display(), bin("hearth").display());
     e.start_app(&["--remote-control", "--host", &host]);
     e.wait_app(&c);
     e.wait(&c, "config loaded", |p| (p["config_loaded"] == true && p["tabs"].as_array()?.len() == 1).then_some(()));
@@ -1009,6 +1017,9 @@ fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
     e.wait(&c, "tab from the default key", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     e.wait(&c, "still two tabs", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    // This computer's own key works, also in a window opened on another host.
+    e.act(&c, "test-key", json!({"keys": "ctrl+shift+u"}));
+    e.wait(&c, "tab from this computer's key", |p| (p["tabs"].as_array()?.len() == 3).then_some(()));
 }
 
 /// A server is asked not to send actions to a window that is not remote
