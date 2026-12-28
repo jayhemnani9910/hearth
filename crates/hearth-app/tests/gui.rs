@@ -1014,9 +1014,9 @@ fn gui_p08_host_list_comes_only_from_this_computers_server() {
 #[test]
 fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
     // This computer binds one key, the other host another.
-    let mut e = Env::new(Some("hearth.bind('ctrl+shift+u', 'new-tab')\n"));
+    let mut e = Env::new(Some("hearth.bind('ctrl+shift+u', 'new-tab')\nhearth.set{ font = 'Monospace 15' }\n"));
     e.start_daemon();
-    let mut other = Env::new(Some("hearth.bind('ctrl+shift+y', 'new-tab')\n"));
+    let mut other = Env::new(Some("hearth.bind('ctrl+shift+y', 'new-tab')\nhearth.set{ font = 'Monospace 21' }\n"));
     other.start_daemon();
     let (c, _rx) = other.client();
     call(&c, "session.create", json!({}));
@@ -1033,6 +1033,7 @@ fn gui_p08_a_remote_server_does_not_decide_what_keys_do_here() {
     // This computer's own key works, also in a window opened on another host.
     e.act(&c, "test-key", json!({"keys": "ctrl+shift+u"}));
     e.wait(&c, "tab from this computer's key", |p| (p["tabs"].as_array()?.len() == 3).then_some(()));
+    e.wait(&c, "this computer's font", |p| p["panes"].as_object()?.values().all(|v| v["font"] == "Monospace 15").then_some(()));
 }
 
 /// A server is asked not to send actions to a window that is not remote
@@ -1057,6 +1058,22 @@ fn gui_p08_a_server_cannot_drive_a_window_that_did_not_allow_it() {
         assert!(asked.iter().any(|m| m == "config.get"), "{asked:?}");
         assert_eq!(asked.iter().any(|m| m == "config.reload"), allowed, "{asked:?}");
     }
+}
+
+/// More output than the app shows in time: it must skip ahead, not queue it all,
+/// and end up with what the server has.
+#[test]
+fn gui_p03_a_flood_ends_with_the_right_screen() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    send(&c, &b, "yes 0123456789012345678901234567890123456789 | head -c 40000000; echo flood-$((40+2))");
+    e.wait(&c, "the end of it", |p| p["panes"][&b]["text"].as_str()?.contains("flood-42").then_some(()));
+    send(&c, &b, "clear; echo still-$((40+2))");
+    e.wait(&c, "goes on", |p| (p["panes"][&b]["text"].as_str()?.contains("still-42") && p["panes"][&b]["input_enabled"] == true).then_some(()));
 }
 
 /// A slow link: the viewer is cut off for falling behind and the answer to
