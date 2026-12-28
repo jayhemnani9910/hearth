@@ -15,9 +15,11 @@ Then run `hearth-app`. Close the window, reconnect later (locally, over SSH,
 or over your tailnet), and the same programs are still running, with exact
 screen state.
 
-The package is built for Ubuntu 26.04 on amd64 with GNOME on Wayland, which is
-the only setup tested. The server, CLI and GTK desktop app work, and
-[docs/PARITY.md](docs/PARITY.md) lists what has been verified and what has not.
+The package is built for Ubuntu 26.04 on amd64 with GNOME on Wayland, the only
+desktop it is used on. Built from source, it also passes its tests on Debian 13
+and Fedora 45, and all but two on Ubuntu 24.04 (see
+[docs/PARITY.md](docs/PARITY.md)). The server, CLI and GTK desktop app work, and
+that file lists what has been verified and what has not.
 
 Know this before you rely on it:
 
@@ -46,8 +48,9 @@ running servers keep the old version until `systemctl --user restart hearth`
 
 ## Build
 
-Requires Ubuntu 26.04, Rust 1.94 or newer, and
-`libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev`.
+Requires Rust 1.94 or newer, GTK 4.14, libadwaita 1.5 and VTE 0.76 (GTK 4
+build): `libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev` on Ubuntu and
+Debian, `gtk4-devel libadwaita-devel vte291-gtk4-devel` on Fedora.
 
 ```sh
 cargo build --release
@@ -55,7 +58,7 @@ cargo build && cargo test      # tests use the built binaries
 packaging/test-package.sh dist/hearth_*_amd64.deb
 ```
 
-The GUI tests need `gtk4-broadwayd` (package `libgtk-4-bin`); they run
+The GUI tests need `gtk4-broadwayd` (package `libgtk-4-bin`) and `dbus-daemon`; they run
 headless.
 
 ## Desktop app
