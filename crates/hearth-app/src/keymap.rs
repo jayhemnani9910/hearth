@@ -114,6 +114,14 @@ impl Keymap {
         true
     }
 
+    /// Presses `c`, or `latin`, the same key on a Latin layout, when no binding
+    /// uses `c`: ctrl+shift+c works while a Cyrillic or Gujarati layout is on.
+    pub fn press_on_layout(&mut self, c: Chord, latin: Option<Chord>) -> Outcome {
+        let n = self.pending.len();
+        let bound = self.active().iter().any(|b| b.seq.len() > n && b.seq[..n] == self.pending[..] && b.seq[n] == c);
+        self.press(latin.filter(|_| !bound).unwrap_or(c))
+    }
+
     pub fn press(&mut self, c: Chord) -> Outcome {
         let mut seq = self.pending.clone();
         seq.push(c.clone());
@@ -215,6 +223,18 @@ mod tests {
         assert_eq!(k.press(ch("z")), Outcome::Swallow);
         assert!(k.pending.is_empty());
         assert_eq!(k.press(ch("z")), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_non_latin_layout_uses_the_same_keys() {
+        let mut k = Keymap::from_config(&json!({"bindings": [{"keys": "ctrl+a c", "action": "new-tab"}, {"keys": "ctrl+я", "action": "zoom"}]}));
+        let new_tab = Outcome::Run("new-tab".into(), json!({}));
+        assert_eq!(k.press_on_layout(ch("ctrl+shift+е"), Some(ch("ctrl+shift+t"))), new_tab);
+        assert_eq!(k.press_on_layout(ch("ctrl+ф"), Some(ch("ctrl+a"))), Outcome::Pending);
+        assert_eq!(k.press_on_layout(ch("с"), Some(ch("c"))), new_tab);
+        // A binding to the character itself wins; typing stays typing.
+        assert_eq!(k.press_on_layout(ch("ctrl+я"), Some(ch("ctrl+z"))), Outcome::Run("zoom".into(), json!({})));
+        assert_eq!(k.press_on_layout(ch("с"), Some(ch("c"))), Outcome::Pass);
     }
 
     #[test]

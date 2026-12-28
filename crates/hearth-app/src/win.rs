@@ -326,13 +326,17 @@ impl Win {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let w = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, mods| {
+        keys.connect_key_pressed(move |_, key, code, mods| {
             let Some(w) = w.upgrade() else { return glib::Propagation::Proceed };
             if w.ui.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
             let Some(chord) = chord_from(key, mods) else { return glib::Propagation::Proceed };
-            w.press_chord(chord)
+            // Only a character that is not ASCII needs the look at the layouts.
+            let other = key.to_unicode().is_some_and(|c| !c.is_ascii());
+            let entries = other.then(|| gtk::prelude::WidgetExt::display(&w.ui.window).map_keycode(code)).flatten().unwrap_or_default();
+            let latin = ascii_key(entries.iter().map(|(k, key)| (k.level(), *key))).and_then(|k| chord_from(k, mods));
+            w.press_chord(chord, latin)
         });
         ui.window.add_controller(keys);
 
@@ -520,9 +524,9 @@ impl Win {
         }
     }
 
-    pub fn press_chord(self: &Rc<Win>, chord: Chord) -> glib::Propagation {
+    pub fn press_chord(self: &Rc<Win>, chord: Chord, latin: Option<Chord>) -> glib::Propagation {
         let Ok(mut s) = self.st.try_borrow_mut() else { return glib::Propagation::Proceed };
-        let out = s.keymap.press(chord);
+        let out = s.keymap.press_on_layout(chord, latin);
         self.refresh_title(&mut s);
         drop(s);
         match out {
@@ -1917,7 +1921,7 @@ impl Win {
                 let w = self.clone();
                 glib::idle_add_local_once(move || {
                     for c in hearth_core::keys::parse_sequence(&keys).unwrap_or_default() {
-                        w.press_chord(c);
+                        w.press_chord(c, None);
                     }
                 });
             }
@@ -2259,6 +2263,12 @@ fn context_menu() -> gio::Menu {
 }
 
 /// A GDK key event as a chord, or None for bare modifiers.
+/// The ASCII character a key types without modifiers on the first of the user's
+/// layouts that has one, from (level, key) pairs.
+fn ascii_key(entries: impl Iterator<Item = (i32, gdk::Key)>) -> Option<gdk::Key> {
+    entries.filter(|(level, _)| *level == 0).map(|(_, k)| k).find(|k| k.to_unicode().is_some_and(|c| c.is_ascii_graphic()))
+}
+
 pub fn chord_from(key: gdk::Key, mods: gdk::ModifierType) -> Option<Chord> {
     use gdk::Key as K;
     let lower = key.to_lower();
@@ -2389,4 +2399,21 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
     Ui { window, tab_view, banner, toasts, title, stack, session_button, session_list, search, search_entry }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearth_core::keys::parse_sequence;
+
+    #[test]
+    fn a_key_on_a_non_latin_layout_is_also_its_latin_one() {
+        use gdk::Key as K;
+        let mods = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        // The C key with a Russian and an English layout.
+        let c_key = [(0, K::Cyrillic_es), (1, K::Cyrillic_ES), (0, K::c), (1, K::C)];
+        let latin = ascii_key(c_key.into_iter()).and_then(|k| chord_from(k, mods));
+        assert_eq!(latin.into_iter().collect::<Vec<_>>(), parse_sequence("ctrl+shift+c").unwrap());
+        assert_eq!(ascii_key([(0, K::Cyrillic_es)].into_iter()), None);
+    }
 }
