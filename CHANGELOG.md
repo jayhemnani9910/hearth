@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- No terminal opened when the program in `$SHELL` or the home directory was missing. The account's shell or bash, and `/`, are used then.
 - The app never freed the memory and scrollback files of closed terminals, nor a closed window in which the command palette had been used.
 - Clicking a notification did nothing on GNOME. It now shows the terminal, also when that is in another session or tab.
 - A program that needs attention in a session no window shows now causes a notification.

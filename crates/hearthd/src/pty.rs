@@ -39,19 +39,18 @@ pub struct Spawned {
     pub pid: i32,
 }
 
+/// `$SHELL`, or the account's shell, or one every system has: the first that is
+/// there, so a shell that was removed does not leave the user without any.
 pub fn user_shell() -> String {
-    if let Ok(s) = std::env::var("SHELL") {
-        if !s.is_empty() {
-            return s;
-        }
-    }
-    unsafe {
+    let account = unsafe {
         let pw = libc::getpwuid(libc::getuid());
-        if !pw.is_null() && !(*pw).pw_shell.is_null() {
-            return std::ffi::CStr::from_ptr((*pw).pw_shell).to_string_lossy().into_owned();
-        }
-    }
-    "/bin/sh".into()
+        (!pw.is_null() && !(*pw).pw_shell.is_null()).then(|| std::ffi::CStr::from_ptr((*pw).pw_shell).to_string_lossy().into_owned())
+    };
+    let there = |s: &String| {
+        // A bare name is looked up in PATH when it starts.
+        !s.is_empty() && (!s.contains('/') || std::ffi::CString::new(s.as_str()).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) } == 0))
+    };
+    std::env::var("SHELL").ok().into_iter().chain(account).chain(["/bin/bash".into()]).find(there).unwrap_or("/bin/sh".into())
 }
 
 pub fn set_size(fd: i32, cols: u16, rows: u16, px_w: u16, px_h: u16) -> io::Result<()> {
@@ -151,20 +150,13 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     };
     let dup = |fd: &OwnedFd| -> io::Result<Stdio> { Ok(Stdio::from(File::from(fd.try_clone()?))) };
     cmd.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
-    if let Some(cwd) = &spec.cwd {
-        if reachable_dir(cwd) {
-            cmd.current_dir(cwd);
-        } else {
-            cmd.current_dir(hearth_core::paths::home());
-        }
-    } else {
-        cmd.current_dir(hearth_core::paths::home());
-    }
+    let dir = spec.cwd.iter().cloned().chain([hearth_core::paths::home()]).find(|d| reachable_dir(d));
+    cmd.current_dir(dir.unwrap_or("/".into()));
     // Strip variables that belong to the daemon's own environment.
     for k in ["HEARTH_SOCKET_FD", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "NOTIFY_SOCKET", "INVOCATION_ID"] {
         cmd.env_remove(k);
     }
-    cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env("TERM_PROGRAM", "hearth");
+    cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env("TERM_PROGRAM", "hearth").env("SHELL", &shell);
     for (k, v) in &spec.env {
         cmd.env(OsString::from(k), OsString::from(v));
     }

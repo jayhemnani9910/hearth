@@ -37,6 +37,10 @@ impl Daemon {
     }
 
     fn start(dir: PathBuf, config: Option<&str>, args: &[&str]) -> Daemon {
+        Self::start_with(dir, config, args, &[])
+    }
+
+    fn start_with(dir: PathBuf, config: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Daemon {
         if let Some(c) = config {
             std::fs::write(dir.join("cfg/config.lua"), c).unwrap();
         }
@@ -46,6 +50,7 @@ impl Daemon {
         for (k, v) in Self::env_for(&dir) {
             cmd.env(k, v);
         }
+        cmd.envs(env.iter().copied());
         let child = cmd.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::os::unix::net::UnixStream::connect(&sock).is_err() {
@@ -1612,10 +1617,26 @@ fn a_directory_that_cannot_be_entered_does_not_lose_the_session() {
 }
 
 #[test]
+fn a_terminal_opens_without_the_shell_or_home_that_is_set() {
+    let dir = Daemon::dir();
+    let missing = dir.join("missing").display().to_string();
+    let d = Daemon::start_with(dir, None, &[], &[("SHELL", &missing), ("HOME", &missing)]);
+    let (c, _rx) = d.client();
+    let b = call(&c, "session.create", json!({}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.send_text", json!({"block": b, "text": "echo \"in $PWD, $(test -x \"$SHELL\" && echo us''able)\"\r"}));
+    wait_text(&c, &b, "in /, usable");
+}
+
+#[test]
 fn a_layout_is_not_overwritten_when_no_shell_starts() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = saved_layout(|_, _, _| {});
+    // There and executable, but it cannot run.
+    let shell = dir.join("broken-shell");
+    std::fs::write(&shell, "#!/no/such/interpreter\n").unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     let before = std::fs::read_to_string(dir.join("state/state.json")).unwrap();
-    let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).env("SHELL", dir.join("no-such-shell")).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).env("SHELL", &shell).stderr(Stdio::null()).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(800));
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let _ = child.wait();
