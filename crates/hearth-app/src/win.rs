@@ -157,10 +157,10 @@ struct Pane {
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
     /// Another viewer had the size: old rows can be in other places than on the
-    /// server. Put right with a fresh screen when the user types here, which
-    /// ends scrolling back and selecting anyway.
+    /// server. Put right with a fresh screen (`stale`) when the user types here
+    /// or takes the size, not before: that ends scrolling back and selecting.
     astray: bool,
-    typed_astray: bool,
+    stale: bool,
     /// The fewest rows it had since. VTE drops rows then, and the server has
     /// to drop the same ones.
     least: i64,
@@ -173,6 +173,11 @@ impl Pane {
 
     fn sized_elsewhere(&self, me: &str) -> bool {
         self.owner.as_deref().is_some_and(|o| o != me) && !self.at_pty_size()
+    }
+
+    /// The user types here or asks for the size.
+    fn takes_size(&mut self, me: &str) {
+        self.stale |= self.astray || self.sized_elsewhere(me);
     }
 }
 
@@ -964,7 +969,11 @@ impl Win {
                 p.generation.clear();
             }
         }
-        for p in s.panes.values_mut().filter(|p| p.typed_astray && p.sub.is_some() && p.at_pty_size()) {
+        for p in s.panes.values_mut().filter(|p| p.stale && p.sub.is_some() && p.at_pty_size()) {
+            // A reset leaves the view at the oldest rows when it is scrolled up.
+            if let Some(a) = p.term.vadjustment() {
+                a.set_value(a.upper() - a.page_size());
+            }
             p.generation.clear();
             p.want_attach = true;
         }
@@ -1998,7 +2007,7 @@ impl Win {
             resize_timer: None,
             sent_size: (0, 0),
             astray: false,
-            typed_astray: false,
+            stale: false,
             least: i64::MAX,
         }
     }
@@ -2016,7 +2025,7 @@ impl Win {
         p.sent_size = (0, 0);
         if !resume || p.generation.is_empty() {
             p.least = i64::MAX;
-            (p.astray, p.typed_astray) = (false, false);
+            (p.astray, p.stale) = (false, false);
         }
         let (cols, rows) = (p.term.column_count(), p.term.row_count());
         if p.term.is_mapped() && cols > 1 && rows > 1 {
@@ -2232,7 +2241,9 @@ impl Win {
         let Conn::Up(c, _) = &s.conn else { return };
         let Some(p) = s.panes.get_mut(block) else { return };
         let Some(sub) = p.sub.or(p.old_sub) else { return };
-        p.typed_astray |= !hearth_core::keys::is_focus_report(bytes) && (p.astray || p.sized_elsewhere(&s.client_id));
+        if !hearth_core::keys::is_focus_report(bytes) {
+            p.takes_size(&s.client_id);
+        }
         s.input_seq += 1;
         if c.send_input(sub, s.input_seq, bytes).is_ok() {
             s.unacked.insert(s.input_seq, block.to_string());
@@ -2554,6 +2565,9 @@ impl Win {
             }
             "take-size" => {
                 if let Some(b) = block {
+                    if let Some(p) = s.panes.get_mut(&b) {
+                        p.takes_size(&s.client_id);
+                    }
                     self.call_toast(s, "block.own", json!({"block": b, "mode": "take"}));
                 }
             }

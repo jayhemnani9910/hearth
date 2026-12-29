@@ -51,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An old error or "done" was told again each time another helper in the same terminal had been answered.
 - After another viewer had sized a terminal, a shell showed other rows than the server had, and a menu drawn at the cursor came out in the wrong place.
 - Two windows on a far host no longer take the size from each other without end when a program (vim, tmux) asks for focus reports.
+- Pane → Take Size also shows the rows the server has, not only from the next key on.
 - A mistake in config.lua when the server starts no longer deletes the text saved by `restore_text`.
 - `hearth wait --text` finds text that scrolled off the screen at once; it waited for ever.
 - Tab completes `hearth` commands after `--host ssh:me@box`, `unix:…` and `tcp:…` too.

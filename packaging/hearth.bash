@@ -1,10 +1,11 @@
 # bash completion for hearth
 _hearth() {
     # bash takes ssh:me@box apart: put it together again.
-    local all=() at=0 glue= i w
+    local all=() at=0 glue= rest=$COMP_LINE i w
     for ((i = 0; i < ${#COMP_WORDS[@]}; i++)); do
         w=${COMP_WORDS[i]}
-        if ((i > 1)) && [[ $glue || $w =~ ^[:@]+$ ]]; then all[${#all[@]}-1]+=$w; else all+=("$w"); fi
+        if ((i > 1)) && [[ $rest != [[:space:]]* && ($glue || $w =~ ^[:@]+$) ]]; then all[${#all[@]}-1]+=$w; else all+=("$w"); fi
+        rest=${rest#"${rest%%[![:space:]]*}"} rest=${rest#"$w"}
         if [[ $w =~ ^[:@]+$ ]]; then glue=1; else glue=; fi
         ((i == COMP_CWORD)) && at=$((${#all[@]} - 1))
     done

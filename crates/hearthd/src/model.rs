@@ -988,7 +988,9 @@ impl Model {
     pub fn shows(&self, text: &str, last: &mut Option<(usize, usize)>) -> bool {
         let grid = self.term.grid();
         let now = (grid.columns(), grid.history_size());
-        let gone = last.replace(now).filter(|l| l.0 == now.0).map_or(0, |l| now.1.saturating_sub(l.1));
+        // A full-screen program has no scrollback; the shell's is as it was.
+        let before = if self.alt_screen() { None } else { last.replace(now) };
+        let gone = before.filter(|l| l.0 == now.0).map_or(0, |l| now.1.saturating_sub(l.1));
         let top = -(gone as i32);
         let wraps = || (top..grid.screen_lines() as i32).any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
         self.text_from(top, false).contains(text) || wraps() && self.text_from(top, true).contains(text)

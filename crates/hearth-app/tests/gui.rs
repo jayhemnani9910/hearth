@@ -3500,15 +3500,26 @@ fn gui_reading_back_is_not_disturbed_by_another_viewer() {
     e.wait(&c, "a cleared screen", |p| pane_text(p, &b).starts_with("top").then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     assert_same_screen(&mut e, &c, &b);
-    call(&o, "block.own", json!({"block": b, "mode": "take"}));
-    for less in [9, 0] {
-        call(&o, "terminal.resize", json!({"sub": sub, "cols": cols, "rows": rows - less}));
-        e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"][1] == rows - less).then_some(()));
-        std::thread::sleep(Duration::from_millis(200));
+    // With a key, and with Take Size while reading back.
+    for take in [false, true] {
+        call(&o, "block.own", json!({"block": b, "mode": "take"}));
+        for less in [9, if take { 5 } else { 0 }] {
+            call(&o, "terminal.resize", json!({"sub": sub, "cols": cols, "rows": rows - less}));
+            e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"][1] == rows - less).then_some(()));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if take {
+            let p = e.probe(&c);
+            screen.wheel(w, cell_at(&p, &b, 5, 5), true, 10);
+            std::thread::sleep(Duration::from_millis(300));
+            e.act(&c, "take-size", json!({}));
+        } else {
+            e.act(&c, "test-type", json!({"text": "x"}));
+        }
+        e.wait(&c, "the app's size", |p| (p["panes"][&b]["owner"] == p["client_id"] && p["panes"][&b]["pty"] == size).then_some(()));
+        std::thread::sleep(Duration::from_millis(700));
+        assert_same_screen(&mut e, &c, &b);
     }
-    e.act(&c, "test-type", json!({"text": "x"}));
-    std::thread::sleep(Duration::from_millis(700));
-    assert_same_screen(&mut e, &c, &b);
 }
 
 /// Random numbers that are the same for the same seed.

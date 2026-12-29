@@ -396,10 +396,14 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                             list.push(x?);
                         }
                         if k == "listen" {
-                            let port = |a: &str| a.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+                            let port = |a: &str| {
+                                let a = a.strip_prefix("tcp:").unwrap_or(a);
+                                let named = a.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && !h.contains(':') && p.parse::<u16>().is_ok());
+                                named || a.parse::<std::net::SocketAddr>().is_ok()
+                            };
                             let bad = list.iter().find(|a| !port(a)).cloned();
                             s.listen = list;
-                            bad.map_or(Ok(()), |a| Err(format!("set: listen: '{a}' has no port, as in \"tcp:ADDRESS:PORT\"")))
+                            bad.map_or(Ok(()), |a| Err(format!("set: listen: '{a}' is not an address with a port, as in \"tcp:100.64.0.1:7701\" or \"tcp:[fd7a::1]:7701\"")))
                         } else {
                             s.allow = list;
                             Ok(())

@@ -2234,6 +2234,12 @@ fn wait_text_finds_what_scrolls_away() {
     wait_text(&c, &b, "100");
     let late = c.call("terminal.wait_text", json!({"block": b, "text": "old-MARK", "timeout_ms": 300}));
     assert_eq!(late.unwrap_err().code, "timeout");
+    // Nor what was there before a full-screen program that ends meanwhile.
+    let v = new_session(&c, sh("echo old-MARK; seq 1 100; printf '\\033[?1049hin-MARK'; sleep 1; printf '\\033[?1049l'; echo back; exec sleep 60"));
+    wait_text(&c, &v, "in-MARK");
+    let late = c.call("terminal.wait_text", json!({"block": v, "text": "old-MARK", "timeout_ms": 1800}));
+    assert_eq!(late.unwrap_err().code, "timeout");
+    wait_text(&c, &v, "back");
     for i in 1..7 {
         let (c2, _rx2) = d.client();
         let b2 = b.clone();
@@ -2254,7 +2260,7 @@ fn mistakes_that_would_only_show_later_are_listed() {
     let cfg = call(&c, "config.get", json!({}));
     let all: Vec<&str> = cfg["diagnostics"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
     assert_eq!(all.len(), 4, "{all:?}");
-    for want in ["for 'text'", "for 'mode'", "for 'args'", "'tcp:127.0.0.1' has no port"] {
+    for want in ["for 'text'", "for 'mode'", "for 'args'", "'tcp:127.0.0.1' is not an address"] {
         assert!(all.iter().any(|x| x.contains(want)), "{want}: {all:?}");
     }
     assert_eq!((&cfg["bindings"][2]["mode"], &cfg["bindings"][2]["args"]), (&json!("m"), &json!({"a": 1})));
@@ -2265,6 +2271,18 @@ fn mistakes_that_would_only_show_later_are_listed() {
     let file = d.dir.join("daemon.log").display().to_string();
     let r = d.cli(&["new", "-c", &file]);
     assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("not a directory"), "{r:?}");
+}
+
+#[test]
+fn listen_addresses_are_checked() {
+    let good = ["tcp:127.0.0.1:0", "127.0.0.1:0", "tcp:[::1]:0", "tcp:localhost:0"];
+    let bad = ["tcp:fd7a:115c:a1e0::1", "tcp:7701", "tcp:localhost", "tcp:127.0.0.1:99999"];
+    for a in good.iter().chain(&bad) {
+        let d = Daemon::new(Some(&format!("hearth.set{{ listen = {{ '{a}' }} }}")));
+        let (c, _rx) = d.client();
+        let diags = call(&c, "config.get", json!({}))["diagnostics"].to_string();
+        assert_eq!(diags.contains("is not an address"), bad.contains(a), "{a}: {diags}");
+    }
 }
 
 #[test]
@@ -2314,13 +2332,14 @@ fn bash_completes_commands_options_and_ids() {
     let d = Daemon::new(None);
     let (c, _rx) = d.client();
     let b = new_session(&c, sh("sleep 60"));
-    let complete = |words: &[&str]| -> Vec<String> {
-        let script = format!(". '{}/../../packaging/hearth.bash'; COMP_WORDS=(\"$@\"); COMP_CWORD=$(($#-1)); _hearth; printf '%s\\n' \"${{COMPREPLY[@]}}\"", env!("CARGO_MANIFEST_DIR"));
+    let complete_line = |line: &str, words: &[&str]| -> Vec<String> {
+        let script = format!(". '{}/../../packaging/hearth.bash'; COMP_LINE=$1; shift; COMP_WORDS=(\"$@\"); COMP_CWORD=$(($#-1)); _hearth; printf '%s\\n' \"${{COMPREPLY[@]}}\"", env!("CARGO_MANIFEST_DIR"));
         let path = format!("{}:{}", bin("hearth").parent().unwrap().display(), std::env::var("PATH").unwrap());
-        let out = Command::new("bash").args(["-c", &script, "bash"]).args(words).env("PATH", path).env("HEARTH_SOCKET", d.dir.join("s.sock")).env("HEARTH_RUNTIME_DIR", &d.dir).output().unwrap();
+        let out = Command::new("bash").args(["-c", &script, "bash", line]).args(words).env("PATH", path).env("HEARTH_SOCKET", d.dir.join("s.sock")).env("HEARTH_RUNTIME_DIR", &d.dir).output().unwrap();
         assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().lines().map(String::from).filter(|l| !l.is_empty()).collect()
     };
+    let complete = |words: &[&str]| complete_line(&words.join(" "), words);
     assert_eq!(complete(&["hearth", "clo"]), ["close-window", "close-session"]);
     assert_eq!(complete(&["hearth", "split", "-t", ""]), [b.as_str()]);
     assert_eq!(complete(&["hearth", "--json", "capture", "--f"]), ["--format"]);
@@ -2330,9 +2349,12 @@ fn bash_completes_commands_options_and_ids() {
     assert_eq!(complete(&["hearth", "-H", &host, "split", "-t", ""]), [b.as_str()]);
     // In the pieces bash makes of it.
     let path = d.dir.join("s.sock").display().to_string();
-    assert_eq!(complete(&["hearth", "-H", "unix", ":", &path, "split", "-t", ""]), [b.as_str()]);
-    assert_eq!(complete(&["hearth", "--host", "ssh", ":", "me", "@", "box", "att"]), ["attach"]);
-    assert_eq!(complete(&["hearth", "--host", "tcp", ":", "box", ":", "77", "att"]), ["attach"]);
+    assert_eq!(complete_line(&format!("hearth -H unix:{path} split -t "), &["hearth", "-H", "unix", ":", &path, "split", "-t", ""]), [b.as_str()]);
+    assert_eq!(complete_line("hearth --host ssh:me@box att", &["hearth", "--host", "ssh", ":", "me", "@", "box", "att"]), ["attach"]);
+    assert_eq!(complete_line("hearth --host tcp:box:77 att", &["hearth", "--host", "tcp", ":", "box", ":", "77", "att"]), ["attach"]);
+    // A word that only ends like that is a word of its own.
+    assert_eq!(complete_line("hearth wait --text foo: --time", &["hearth", "wait", "--text", "foo", ":", "--time"]), ["--timeout"]);
+    assert_eq!(complete_line("hearth  run -- : ech", &["hearth", "run", "--", ":", "ech"]), [""; 0], "left to bash");
     assert_eq!(complete(&["hearth", "--host", "ssh:nowhere.invalid", "split", "-t", ""]), [""; 0]);
     assert!(complete(&["hearth", "run", "--", "ech"]).contains(&"echo".to_string()));
     assert_eq!(complete(&["hearth", "run", "--", "cat", "ech"]), [""; 0], "left to bash");
