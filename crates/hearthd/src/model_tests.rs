@@ -544,6 +544,36 @@ fn a_line_is_one_row_again_after_narrow_and_wide() {
     assert!(!wraps(m.term.grid(), 0));
 }
 
+/// As VTE 0.84 has it.
+#[test]
+fn a_resize_near_a_full_row_keeps_the_cursor() {
+    // Size, output, new size, cursor. bash prints " \r" when its line fills the row.
+    for (from, text, to, at) in [
+        ((20, 6), "out\r\nuser@host:~$ abcdefg \r", (24, 6), (1, 20)),
+        ((20, 6), "out\r\nuser@host:~$ abcdefg \r", (19, 6), (2, 1)),
+        ((11, 14), "日cx bbb \r\nabéééa\r\n$ ", (11, 15), (2, 2)),
+    ] {
+        let mut m = Model::new(from.0, from.1, 50);
+        feed(&mut m, text.as_bytes());
+        m.resize(to.0, to.1);
+        assert_eq!(m.term.grid().cursor.point, Point::new(Line(at.0), Column(at.1)), "{text:?} to {to:?}");
+        assert!(!m.capture_text(true, false).contains(MARK));
+    }
+}
+
+/// Only some of the empty rows exist: a viewer that attaches gets those.
+#[test]
+fn a_snapshot_has_as_many_rows_as_there_are() {
+    let mut m = Model::new(26, 13, 50);
+    feed(&mut m, b"\x1b[H\x1b[2J\x1b[3Jone\r\ntwo\r\nthree\r\n$ ");
+    m.resize(70, 11);
+    m.resize(70, 13);
+    assert_eq!(m.made, 11);
+    let mut viewer = Model::new(70, 13, 50);
+    viewer.advance(&m.snapshot());
+    assert_eq!(viewer.made, 11);
+}
+
 #[test]
 fn a_prompt_is_whole_again_after_a_slow_drag() {
     for reattach in [false, true] {

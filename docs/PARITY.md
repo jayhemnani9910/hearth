@@ -47,7 +47,8 @@ probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is set.
 - The server's emulator and VTE were compared by hand on thousands of random
   screens. What a reattach shows is what the server has; the two still differ
   live in rare cases (half of a wide character overwritten, erasing or a bare
-  line feed right after a line that fills the row exactly).
+  line feed right after a line that fills the row exactly; and on a resize,
+  blanks at the end of a line, or an erase at the end of a full one).
 - **Approximation:** after a PTY resize, the emulators of viewers that are
   not the owner reflow independently. Re-attaching gives exact state again.
 - The app attaches a pane the first time it is shown, so panes in tabs that
