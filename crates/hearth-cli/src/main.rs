@@ -219,9 +219,8 @@ fn spawn_params(args: &Args, f: &mut Flags, p: &mut Value) {
         Some(c) => die(2, format!("-c {c}: a directory on another host is given in full, from /")),
         // A command belongs to the directory it is typed in (`hearth run -- make`).
         None if local && !f.tail.is_empty() => {
-            if let Ok(d) = std::env::current_dir() {
-                p["cwd"] = json!(d.display().to_string());
-            }
+            let d = std::env::current_dir().unwrap_or_else(|e| die(1, format!("the directory this is typed in: {e}; give one with -c")));
+            p["cwd"] = json!(d.display().to_string());
         }
         None => {}
     }

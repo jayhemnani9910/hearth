@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -85,7 +86,7 @@ pub fn expand_home(dir: &str) -> PathBuf {
     }
 }
 
-/// Whether it is a directory that answers. One on a network drive that is gone
+/// Whether it is a directory that can be entered, and answers. One on a network drive that is gone
 /// can block for ever, and the whole server with it.
 pub fn reachable_dir(dir: &std::path::Path) -> bool {
     /// Asked and not answered yet: not asked again.
@@ -97,7 +98,8 @@ pub fn reachable_dir(dir: &std::path::Path) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     let d = dir.to_path_buf();
     let asked = std::thread::Builder::new().spawn(move || {
-        let there = d.is_dir();
+        let path = std::ffi::CString::new(d.as_os_str().as_bytes());
+        let there = d.is_dir() && path.is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) } == 0);
         ASKED.lk().retain(|x| *x != d);
         let _ = tx.send(there);
     });

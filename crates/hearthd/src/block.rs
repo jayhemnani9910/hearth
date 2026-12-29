@@ -250,6 +250,9 @@ impl Block {
             if changed {
                 let _ = notify.send(Notice::Effects(b.id.clone(), vec![Effect::StatusChanged]));
             }
+            // What it said last comes first: after the end nobody knows the
+            // block.
+            b.wait_last_output();
             let _ = notify.send(Notice::Exit(b.id.clone(), info));
         })?;
         Ok(block)

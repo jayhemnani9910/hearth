@@ -1138,6 +1138,7 @@ impl Win {
     fn on_bootstrap(self: &Rc<Win>, s: &mut State, v: Value) {
         s.seq = v["seq"].as_u64().unwrap_or(0);
         let known = s.told_of();
+        let before: HashMap<String, Value> = s.sessions.values().flat_map(|v| v["blocks"].as_object().into_iter().flatten()).map(|(b, i)| (b.clone(), i["status_summary"].clone())).collect();
         s.sessions.clear();
         for view in v["sessions"].as_array().into_iter().flatten() {
             if let Some(id) = view["id"].as_str() {
@@ -1145,10 +1146,10 @@ impl Win {
             }
         }
         // What happened while nobody listened.
-        for b in &known {
-            let info = s.session_of_block(b).map(|sid| &s.sessions[&sid]["blocks"][b]);
-            if s.told(b) == Some(true) && info.is_some_and(|i| i["status_summary"] != "blocked") {
-                self.take_back(s, b);
+        for (b, was) in before {
+            let now = s.session_of_block(&b).map(|sid| s.sessions[&sid]["blocks"][&b].clone()).unwrap_or_default();
+            if now.is_object() && now["status_summary"] != was {
+                self.tell_status(s, &b, &now["status"], now["status_summary"].as_str().unwrap_or(""));
             }
         }
         self.take_back_gone(s, known);
@@ -1324,17 +1325,12 @@ impl Win {
                     refresh_pane_header(p, &s.client_id);
                     self.refresh_tabs(s);
                 }
-                let summary = d["summary"].as_str().unwrap_or("").to_string();
-                // The record behind the summary names the agent and says why.
-                let rec = d["records"].as_array().and_then(|r| r.iter().find(|x| x["state"] == summary.as_str())).cloned().unwrap_or_default();
-                let app = rec["app"].as_str().filter(|a| !a.is_empty()).map(String::from);
-                let msg = rec["msg"].as_str().filter(|m| !m.is_empty()).map(String::from);
-                if matches!(summary.as_str(), "blocked" | "error" | "done") {
-                    self.notify(s, &block, &summary, app, msg);
-                }
-                if summary != "blocked" && s.told(&block) == Some(true) {
-                    self.take_back(s, &block);
-                }
+                if let Some(sid) = s.session_of_block(&block)
+                    && let Some(i) = s.sessions.get_mut(&sid).and_then(|v| v["blocks"][&block].as_object_mut()) {
+                        i.insert("status".into(), d["records"].clone());
+                        i.insert("status_summary".into(), d["summary"].clone());
+                    }
+                self.tell_status(s, &block, &d["records"], d["summary"].as_str().unwrap_or(""));
             }
             "terminal.bell" => {
                 if s.panes.contains_key(&block) && !self.pane_visible_and_active(s, &block)
@@ -1402,6 +1398,21 @@ impl Win {
                 self.ui.banner.set_revealed(true);
             }
             _ => {}
+        }
+    }
+
+    /// Tells the user that a program needs them or has ended, and takes back
+    /// that it needs them once it does not.
+    fn tell_status(self: &Rc<Win>, s: &mut State, block: &str, records: &Value, summary: &str) {
+        // The record behind the summary names the agent and says why.
+        let rec = records.as_array().and_then(|r| r.iter().find(|x| x["state"] == summary)).cloned().unwrap_or_default();
+        let app = rec["app"].as_str().filter(|a| !a.is_empty()).map(String::from);
+        let msg = rec["msg"].as_str().filter(|m| !m.is_empty()).map(String::from);
+        if matches!(summary, "blocked" | "error" | "done") {
+            self.notify(s, block, summary, app, msg);
+        }
+        if summary != "blocked" && s.told(block) == Some(true) {
+            self.take_back(s, block);
         }
     }
 
@@ -1554,12 +1565,15 @@ impl Win {
         let mut wanted: HashSet<String> = HashSet::new();
         // One tab per id: the positions below count on it.
         windows.retain(|w| w["id"].as_str().is_some_and(|id| wanted.insert(id.into())));
+        let shown = self.ui.tab_view.selected_page();
         let gone: Vec<String> = s.pages.keys().filter(|k| !wanted.contains(*k)).cloned().collect();
         for k in gone {
             if let Some(p) = s.pages.remove(&k) {
                 self.ui.tab_view.close_page(&p.page);
             }
         }
+        // The next tab shows now: GTK would give the keyboard to its first pane.
+        let next = shown.is_some() && self.ui.tab_view.selected_page() != shown;
         // Panes: create new ones, update info, drop removed ones.
         let blocks = view["blocks"].as_object().cloned().unwrap_or_default();
         let old: Vec<String> = s.panes.keys().filter(|k| !blocks.contains_key(*k)).cloned().collect();
@@ -1653,6 +1667,9 @@ impl Win {
                     s.focus_block = s.shown_focus(&wid);
                 }
             }
+        if typing && next && s.focus_block.is_none() {
+            s.focus_block = self.focused_window(s).and_then(|w| s.shown_focus(&w));
+        }
         if typing && rebuilt && s.focus_block.is_none() {
             // Moving the panes moved the keyboard to one of them.
             let wid = self.focused_window(s);
@@ -2166,12 +2183,15 @@ impl Win {
         s.notified.retain(|n| !n.starts_with(&format!("{block}: ")));
     }
 
-    /// The same for those of `known` that are gone: nobody can look at them
-    /// any more.
+    /// The same for those of `known` that are gone and wait for nobody now.
+    /// What another one had to say stays: many end right after saying it.
     fn take_back_gone(&self, s: &mut State, known: Vec<String>) {
         for b in known {
             if s.session_of_block(&b).is_none() {
-                self.take_back(s, &b);
+                if s.told(&b) == Some(true) {
+                    self.take_back(s, &b);
+                }
+                TOLD.with_borrow_mut(|t| t.remove(&(s.host.clone(), b)));
             }
         }
     }

@@ -36,6 +36,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   server is far away: it went to the old one until the answer came. A second shortcut waits as well.
 - Enter ends a new name or an action's argument at once: letters typed right after it were added.
 - `hearth kill -- b2` ended the terminal it was typed in. What follows `--` is an argument like any other.
+- `hearth run -- make` typed in a directory that is gone ran in the home directory.
+- A new tab opens at home when the directory of the old one cannot be entered, as after `sudo -s`: it failed.
+- With the find bar left open, a tab that ended gave the keyboard to the wrong pane of the one before it.
+- A message sent right before its terminal closed ("build finished") could be lost.
+- What needs you while the connection is down is told once it is back.
 - `hearth lua` runs scripts whose first line starts with `#!`.
 - After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.
 - After a dialog opened from the main menu, the keyboard stayed on the menu button instead of going back to the terminal.

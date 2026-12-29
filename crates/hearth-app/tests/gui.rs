@@ -623,6 +623,31 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
 }
 
 #[test]
+fn gui_the_keyboard_is_back_where_it_was_when_the_next_tab_ends() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["cat"]}));
+    let left = ids["block"].as_str().unwrap().to_string();
+    let right = call(&c, "block.split", json!({"block": left, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&right]["focused"] == true && p["panes"][&right]["sub"].is_u64()).then_some(()));
+    // The find bar left open, and a new tab from there.
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the find bar", |p| (p["find"]["open"] == true).then_some(()));
+    e.act(&c, "new-tab", json!({}));
+    let new = e.wait(&c, "the new tab", |p| p["panes"].as_object()?.iter().find(|(k, v)| **k != left && **k != right && v["focused"] == true && v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    call(&c, "block.close", json!({"block": new}));
+    e.wait(&c, "the first tab", |p| (p["tabs"].as_array()?.len() == 1).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    screen.text("here");
+    wait_server_text(&c, &right, "here");
+    assert_eq!(server_text(&c, &left).trim(), "");
+}
+
+#[test]
 fn gui_enter_ends_a_name_or_an_argument() {
     let mut e = Env::new(Some(
         "hearth.bind('alt+r', 'rename-tab') hearth.action{ name = 'greet', args = { { name = 'who', type = 'string', required = true } }, run = function(a, ctx) hearth.call('session.rename', { session = ctx.session, name = 'hi-' .. a.who }) end } hearth.bind('alt+g', 'greet')",
@@ -804,7 +829,7 @@ fn gui_a_question_answered_while_the_link_was_down_is_taken_back() {
     let (c, _rx) = e.client();
     call(&c, "session.create", json!({"command": ["cat"]}));
     let state = |s: &str| format!("printf '\\033]7501;state={s}\\033\\\\'; read x; ");
-    let script = format!("read x; {}{}{}", state("blocked"), state("working"), state("blocked") + &state("done"));
+    let script = format!("read x; {}", ["blocked", "working", "blocked", "working", "blocked", "done"].map(state).concat());
     let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
     let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
     let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
@@ -819,7 +844,13 @@ fn gui_a_question_answered_while_the_link_was_down_is_taken_back() {
     link.cut();
     next();
     e.wait(&c, "taken back", |p| (p["connected"] == true && about(p).is_empty()).then_some(()));
+    // One that came while it was down is told.
+    link.cut();
+    next();
+    e.wait(&c, "a question from before", |p| (p["connected"] == true && about(p).iter().any(|n| n.contains("needs your attention"))).then_some(()));
     // What comes instead of a question stays.
+    next();
+    e.wait(&c, "answered", |p| about(p).is_empty().then_some(()));
     next();
     e.wait(&c, "another question", |p| about(p).iter().any(|n| n.contains("needs your attention")).then_some(()));
     next();
@@ -2070,12 +2101,16 @@ fn gui_p16_status_indicators_notifications_bell_and_clipboard() {
     let told = |p: &Value| p["notified"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with(&format!("{b}: ")));
     call(&c, "terminal.send_keys", json!({"block": b, "keys": ["C-c"]}));
     e.wait(&c, "the notification taken back", |p| (!told(p)).then_some(()));
-    // So is one of a pane that is closed.
-    let gone = call(&c, "session.create", json!({"command": ["sh", "-c", "sleep 1; printf '\\033]9;hello\\007'; exec cat"]}))["block"].as_str().unwrap().to_string();
-    let about = |p: &Value| p["notified"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with(&format!("{gone}: ")));
-    e.wait(&c, "a notification", |p| about(p).then_some(()));
+    // So is one of a pane that is closed. What a program says as it ends stays.
+    let about = |p: &Value, b: &str| p["notified"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with(&format!("{b}: ")));
+    let says = |what: &str, then: &str| call(&c, "terminal.run", json!({"placement": "session", "close_on_exit": true, "command": ["sh", "-c", format!("sleep 1; printf '\\033]{what}\\007'; {then}")]}))["block"].as_str().unwrap().to_string();
+    let hello = says("9;hello", "exit");
+    let gone = says("7501;state=blocked", "exec cat");
+    e.wait(&c, "both notifications", |p| (about(p, &gone) && about(p, &hello)).then_some(()));
     call(&c, "block.close", json!({"block": gone}));
-    e.wait(&c, "that one taken back", |p| (!about(p)).then_some(()));
+    let p = e.wait(&c, "that one taken back", |p| (!about(p, &gone)).then(|| p.clone()));
+    assert!(about(&p, &hello), "{}", p["notified"]);
+    assert!(call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"].as_array().unwrap().iter().all(|s| s["blocks"][&hello].is_null()));
     // Selecting the tab clears the attention mark.
     e.act(&c, "prev-tab", json!({}));
     e.wait(&c, "attention cleared", |p| (p["tabs"][0]["selected"] == true && p["tabs"][0]["needs_attention"] == false).then_some(()));

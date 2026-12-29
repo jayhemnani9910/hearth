@@ -1829,8 +1829,21 @@ fn a_command_does_not_run_in_another_directory_than_the_one_given() {
     }
     std::thread::sleep(Duration::from_millis(300));
     assert!(!ran.exists(), "it ran all the same");
-    // A shell starts at home instead: the directory of a pane may be gone.
-    call(&c, "session.create", json!({"cwd": "/no/such/dir"}));
+    // A shell starts at home instead: the directory of a pane may be gone, or
+    // be that of a root shell.
+    let shut = d.dir.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    for dir in ["/no/such/dir", shut.to_str().unwrap()] {
+        call(&c, "session.create", json!({"cwd": dir}));
+    }
+    assert!(c.call("session.create", json!({"cwd": shut, "command": cmd})).unwrap_err().message.contains("can be entered"));
+    std::fs::set_permissions(&shut, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    // Typed in a directory that is gone.
+    let cli = format!("cd '{0}' && rmdir '{0}' && exec '{1}' run -- true", shut.display(), bin("hearth").display());
+    let out = Command::new("sh").args(["-c", &cli]).env_remove("HEARTH_BLOCK").env_remove("HEARTH_SESSION").envs(Daemon::env_for(&d.dir)).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("typed in"), "{out:?}");
     drop(c);
     drop(d);
     let dir = Daemon::dir();
@@ -1840,6 +1853,29 @@ fn a_command_does_not_run_in_another_directory_than_the_one_given() {
     let (c, _rx) = d.client();
     let b = new_session_in(&c, "~/project", sh("pwd; sleep 60"));
     wait_text(&c, &b, "home/project");
+}
+
+#[test]
+fn what_a_program_says_as_it_ends_comes_before_its_end() {
+    let d = Daemon::new(None);
+    let (c, rx) = d.client();
+    call(&c, "events.subscribe", json!({}));
+    for _ in 0..30 {
+        let b = call(&c, "terminal.run", json!({"placement": "session", "close_on_exit": true, "command": sh("printf '\\033]9;one\\007'; printf '\\033]9;built\\007'")}))["block"].clone();
+        let mut said = vec![];
+        loop {
+            let Ok(Incoming::Event(v)) = rx.recv_timeout(Duration::from_secs(5)) else { panic!("no event") };
+            if v["data"]["block"] != b {
+                continue;
+            }
+            match v["event"].as_str() {
+                Some("terminal.notify") => said.push(v["data"]["body"].clone()),
+                Some("terminal.exit") => break,
+                _ => {}
+            }
+        }
+        assert_eq!(said, ["one", "built"]);
+    }
 }
 
 #[test]
