@@ -38,6 +38,7 @@ pub struct Ui {
     pub title: adw::WindowTitle,
     pub stack: gtk::Stack,
     pub session_button: gtk::MenuButton,
+    main_menu: gtk::MenuButton,
     session_name: gtk::Label,
     search: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
@@ -152,6 +153,8 @@ struct Divider {
     paned: gtk::Paned,
     path: String,
     ratio: Rc<Cell<f64>>,
+    /// Being dragged, and the server not told yet.
+    moving: Rc<Cell<bool>>,
 }
 
 struct Page {
@@ -204,6 +207,8 @@ pub struct State {
     font_scale: f64,
     log: Vec<String>,
     notified: Vec<String>,
+    /// The last toast, and when.
+    toasted: Option<(String, Instant)>,
     created_first: bool,
     /// Test probe: the last nonce asked for.
     probe_nonce: Value,
@@ -331,6 +336,7 @@ impl Win {
                 font_scale: 1.0,
                 log: vec![],
                 notified: vec![],
+                toasted: None,
                 created_first: false,
                 probe_nonce: Value::Null,
             }),
@@ -461,6 +467,29 @@ impl Win {
                 w.refresh_title(s);
             });
         });
+        let w = Rc::downgrade(self);
+        ui.window.connect_is_active_notify(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.with(|w, s| w.seen(s));
+            }
+        });
+        // A closed menu leaves the keyboard on its button.
+        for menu in [&ui.session_button, &ui.main_menu] {
+            let w = Rc::downgrade(self);
+            menu.popover().unwrap().connect_closed(move |_| {
+                let w = w.clone();
+                glib::idle_add_local_once(move || {
+                    let Some(w) = w.upgrade() else { return };
+                    if w.ui.window.visible_dialog().is_none() {
+                        w.with(|w, s| {
+                            if let Some(b) = w.focused_block(s) {
+                                w.focus_pane(s, &b);
+                            }
+                        });
+                    }
+                });
+            });
+        }
         let w = Rc::downgrade(self);
         ui.tab_view.connect_page_reordered(move |_, page, index| {
             let Some(w) = w.upgrade() else { return };
@@ -691,6 +720,11 @@ impl Win {
 
     pub fn toast(self: &Rc<Win>, s: &mut State, text: &str) {
         s.note(text.to_string());
+        // They show one after the other: repeats would go on for minutes.
+        if s.toasted.as_ref().is_some_and(|(t, at)| t == text && at.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        s.toasted = Some((text.to_string(), Instant::now()));
         self.ui.toasts.add_toast(adw::Toast::new(text));
     }
 
@@ -1276,6 +1310,9 @@ impl Win {
     // ------------------------------------------------------------- layout
 
     fn switch_session(self: &Rc<Win>, s: &mut State, sid: String) {
+        if s.session.as_ref() == Some(&sid) && !s.panes.is_empty() {
+            return;
+        }
         self.clear_view(s);
         s.session = Some(sid.clone());
         s.first_show = true;
@@ -1404,7 +1441,9 @@ impl Win {
             } else {
                 let p = &s.pages[&wid];
                 for d in &p.dividers {
+                    // Under a drag this is where it was a moment ago.
                     if let Some(r) = ratio_at(&w["layout"], &d.path)
+                        && !d.moving.get()
                         && (d.ratio.get() - r).abs() > 0.005 {
                             d.ratio.set(r);
                             apply_ratio(&d.paned, r);
@@ -1432,6 +1471,8 @@ impl Win {
             }
         }
         self.refresh_tabs(s);
+        // Another tab may show now, because the one before it closed.
+        self.clear_attention(s);
         self.refresh_title(s);
         self.check_sizes_soon();
     }
@@ -1465,6 +1506,8 @@ impl Win {
             _ => {
                 let orient = if node["axis"] == "vertical" { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal };
                 let paned = gtk::Paned::new(orient);
+                // Left is left for the server, in every language.
+                paned.set_direction(gtk::TextDirection::Ltr);
                 paned.set_wide_handle(true);
                 paned.set_resize_start_child(true);
                 paned.set_resize_end_child(true);
@@ -1493,6 +1536,8 @@ impl Win {
                 // User drags: send the new ratio once the divider settles.
                 let (r, prog) = (ratio.clone(), programmatic.clone());
                 let timer: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
+                let moving = Rc::new(Cell::new(false));
+                let moves = moving.clone();
                 let weak = Rc::downgrade(self);
                 let (wid, p2) = (wid.to_string(), path.clone());
                 paned.connect_position_notify(move |p| {
@@ -1506,12 +1551,14 @@ impl Win {
                     }
                     let ratio = p.position() as f64 / p.max_position() as f64;
                     r.set(ratio);
+                    moves.set(true);
                     if let Some(t) = timer.take() {
                         t.remove();
                     }
-                    let (weak, wid, path, t2) = (weak.clone(), wid.clone(), p2.clone(), timer.clone());
+                    let (weak, wid, path, t2, moves) = (weak.clone(), wid.clone(), p2.clone(), timer.clone(), moves.clone());
                     timer.set(Some(glib::timeout_add_local_once(Duration::from_millis(150), move || {
                         t2.set(None);
+                        moves.set(false);
                         if let Some(w) = weak.upgrade() {
                             w.with(move |w, s| w.call_toast(s, "layout.set_ratio", json!({"window": wid, "path": path, "ratio": ratio})));
                         }
@@ -1521,7 +1568,7 @@ impl Win {
                 wrap.set(true);
                 apply_ratio(&paned, ratio.get());
                 wrap.set(false);
-                out.push(Divider { paned: paned.clone(), path, ratio });
+                out.push(Divider { paned: paned.clone(), path, ratio, moving });
                 Some(paned.upcast())
             }
         }
@@ -1709,7 +1756,9 @@ impl Win {
                 w.call(s, "terminal.detach", json!({"sub": sub}), |_, _, _| {});
                 return;
             };
-            p.sub = Some(sub);
+            // An answer to an earlier attach, for a pane that was closed and
+            // is back, may have come first: one stream is enough.
+            let twice = p.sub.replace(sub).filter(|x| *x != sub);
             let old = p.old_sub.take();
             p.generation = v["generation"].as_str().unwrap_or("").into();
             if v["mode"] == "resume" {
@@ -1719,6 +1768,10 @@ impl Win {
             p.owner = v["owner"].as_str().map(String::from);
             p.term.set_input_enabled(true);
             s.subs.insert(sub, id.clone());
+            if let Some(x) = twice {
+                s.subs.remove(&x);
+                w.call(s, "terminal.detach", json!({"sub": x}), |_, _, _| {});
+            }
             for m in s.orphans.remove(&sub).unwrap_or_default() {
                 w.on_incoming(s, m);
             }
@@ -1782,8 +1835,27 @@ impl Win {
                 self.ui.tab_view.set_selected_page(&p.page);
                 self.syncing.set(false);
             }
+        self.seen(s);
         if let Some(p) = s.panes.get(block) {
             p.term.grab_focus();
+        }
+    }
+
+    fn clear_attention(&self, s: &State) {
+        if self.ui.window.is_active()
+            && let Some(p) = self.focused_window(s).and_then(|w| s.pages.get(&w)) {
+                p.page.set_needs_attention(false);
+            }
+    }
+
+    /// The user looks at the selected tab: nothing there needs attention.
+    fn seen(&self, s: &State) {
+        if !self.ui.window.is_active() {
+            return;
+        }
+        self.clear_attention(s);
+        if let (Some(app), Some(b)) = (self.ui.window.application(), self.focused_block(s)) {
+            app.withdraw_notification(&format!("hearth-{b}-{}", s.host));
         }
     }
 
@@ -2716,7 +2788,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.add_top_bar(&header);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
-    Ui { window, tab_view, banner, toasts, title, stack, session_button, session_name, session_list, search, search_entry }
+    Ui { window, tab_view, banner, toasts, title, stack, session_button, main_menu, session_name, session_list, search, search_entry }
 }
 
 #[cfg(test)]

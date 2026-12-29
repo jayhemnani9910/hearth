@@ -77,6 +77,29 @@ pub enum Notice {
     Failed(String, String),
 }
 
+/// A program can ring the bell or set its title thousands of times a second
+/// (a binary file printed to the terminal does). Viewers get it this often.
+const EFFECTS_EVERY: Duration = Duration::from_millis(50);
+
+/// Adds to the effects held back: the newest of each kind, and a few
+/// different notifications.
+fn hold(held: &mut Vec<Effect>, e: Effect) {
+    if matches!(e, Effect::Notify { .. }) {
+        if held.iter().filter(|h| matches!(h, Effect::Notify { .. })).count() < 8 && !held.contains(&e) {
+            held.push(e);
+        }
+        return;
+    }
+    held.retain(|h| std::mem::discriminant(h) != std::mem::discriminant(&e));
+    held.push(e);
+}
+
+/// Waits up to `t` for output; also true when it ended or cannot be told.
+fn readable(f: &File, t: Duration) -> bool {
+    let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut p, 1, t.as_millis() as i32 + 1) != 0 }
+}
+
 /// Debug builds only: panics on output containing `$HEARTH_TEST_PANIC_ON`,
 /// so tests can check that one failing terminal leaves the rest running.
 fn test_panic(bytes: &[u8]) {
@@ -182,7 +205,17 @@ impl Block {
     fn read_loop(self: Arc<Self>, mut reader: File, notify: Sender<Notice>) {
         let mut buf = vec![0u8; CHUNK];
         let mut told: Option<Instant> = None;
+        // What viewers have to hear of, kept back while it comes in a flood.
+        let mut held: Vec<Effect> = Vec::new();
+        let mut sent: Option<Instant> = None;
         loop {
+            if !held.is_empty() {
+                let wait = sent.map_or(Duration::ZERO, |t| EFFECTS_EVERY.saturating_sub(t.elapsed()));
+                if wait.is_zero() || !readable(&reader, wait) {
+                    sent = Some(Instant::now());
+                    let _ = notify.send(Notice::Effects(self.id.clone(), std::mem::take(&mut held)));
+                }
+            }
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => n,
@@ -198,20 +231,19 @@ impl Block {
             }
             if !effects.is_empty() {
                 let mut replies = Vec::new();
-                let mut rest = Vec::new();
                 for e in effects {
                     match e {
                         Effect::Reply(r) => replies.extend(r),
-                        other => rest.push(other),
+                        other => hold(&mut held, other),
                     }
                 }
                 if !replies.is_empty() {
                     self.write_input(replies);
                 }
-                if !rest.is_empty() {
-                    let _ = notify.send(Notice::Effects(self.id.clone(), rest));
-                }
             }
+        }
+        if !held.is_empty() {
+            let _ = notify.send(Notice::Effects(self.id.clone(), held));
         }
         {
             let mut inner = self.inner.lk();

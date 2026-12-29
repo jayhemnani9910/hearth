@@ -2252,12 +2252,27 @@ fn gui_the_header_by_mouse() {
         }
         e.wait(&c, "answered", |p| (p["dialog"] == false && p["tabs"].as_array()?.len() == 1 + keep as usize).then_some(()));
     }
-    // Another session from the menu, by keyboard: this display loses clicks
-    // after a menu, for every GTK program.
+    // `b` was in the tab that closed.
+    let left = e.probe(&c)["panes"].as_object().unwrap().keys().next().unwrap().clone();
+    // The menu, by keyboard. Left with Escape, the terminal has it again.
     screen.click(window, (45, 48), 1, 0);
+    e.wait(&c, "the menu", |p| p["keyboard"].as_str().filter(|k| k.starts_with("session:")).map(|_| ()));
+    screen.key(0xff1b, 0);
+    e.wait(&c, "the terminal again", |p| (p["keyboard"] == "VteTerminal").then_some(()));
+    screen.text("typed-after\n");
+    wait_server_text(&c, &left, "typed-after");
+    // This display loses clicks after a menu, for every GTK program.
+    e.act(&c, "test-session-menu", json!({}));
     let one = first_session(&c)["id"].as_str().unwrap().to_string();
     let two = view(&c).as_array().unwrap().iter().find(|s| s["name"] == "two").unwrap()["id"].as_str().unwrap().to_string();
-    e.wait(&c, "the keyboard on this session", |p| (p["keyboard"] == format!("session:{one}")).then_some(()));
+    // Choosing the one shown changes nothing: not even its stream.
+    let sub = e.wait(&c, "the keyboard on this session", |p| (p["keyboard"] == format!("session:{one}")).then(|| p["panes"][&left]["sub"].clone()));
+    screen.key(0xff0d, 0);
+    e.wait(&c, "closed", |p| (p["keyboard"] == "VteTerminal").then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.probe(&c)["panes"][&left]["sub"], sub);
+    e.act(&c, "test-session-menu", json!({}));
+    e.wait(&c, "the menu", |p| (p["keyboard"] == format!("session:{one}")).then_some(()));
     screen.key(0xff54, 0);
     e.wait(&c, "on the next", |p| (p["keyboard"] == format!("session:{two}")).then_some(()));
     screen.key(0xff0d, 0);
@@ -2290,4 +2305,25 @@ fn gui_narrow_splits_come_to_rest() {
     let after = first_session(&c);
     assert!((after["windows"][0]["layout"]["ratio"].as_f64().unwrap() - 0.7).abs() < 0.0001);
     assert_eq!(after["revision"].as_u64().unwrap(), before.as_u64().unwrap() + 1, "sent back");
+}
+
+#[test]
+fn gui_attention_ends_when_the_tab_is_shown() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "read x; printf '\\a'; exec cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let other = call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}))["window"].clone();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.act(&c, "next-tab", json!({}));
+    e.wait(&c, "the second tab", |p| (p["tabs"][1]["selected"] == true).then_some(()));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    e.wait(&c, "the mark", |p| (p["tabs"][0]["needs_attention"] == true).then_some(()));
+    // Not chosen by the user, but what is left when the other tab closes.
+    screen.click(screen.shown()[0].0, (300, 400), 1, 0);
+    call(&c, "window.close", json!({"window": other}));
+    e.wait(&c, "seen", |p| (p["tabs"].as_array()?.len() == 1 && p["tabs"][0]["needs_attention"] == false).then_some(()));
 }

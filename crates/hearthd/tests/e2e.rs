@@ -6,6 +6,7 @@ use hearth_core::conn::{Client, ConnectError, Incoming, Target};
 use hearth_core::proto::{self, Frame};
 use hearthd::model::Model;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -2124,5 +2125,68 @@ fn server_stop_returns_when_the_server_is_gone() {
     while d.child.as_mut().unwrap().try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "still there");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_flood_of_bells_and_titles_does_not_cut_viewers_off() {
+    let d = Daemon::new(None);
+    let (c, rx) = d.client();
+    let b = new_session(&c, sh("read x; for i in $(seq 200000); do printf '\\a\\033]0;t%d\\a\\033]9;same\\a' $i; done; echo all-$((1+1)); read x; printf '\\a'; sleep 60"));
+    call(&c, "events.subscribe", json!({}));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let start = Instant::now();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut title = String::new();
+    // Until the last title is here: what is held back is not lost.
+    while title != "t200000" {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Incoming::Event(v)) if v["data"]["block"] == *b => {
+                *seen.entry(v["event"].as_str().unwrap().to_string()).or_default() += 1;
+                if v["event"] == "terminal.title" {
+                    title = v["data"]["title"].as_str().unwrap_or("").to_string();
+                }
+            }
+            Ok(Incoming::Closed(why)) => panic!("cut off: {why:?}"),
+            Ok(_) => {}
+            Err(_) => panic!("the last title never came, only {title}"),
+        }
+    }
+    let most = start.elapsed().as_millis() as usize / 50 + 3;
+    for kind in ["terminal.bell", "terminal.title", "terminal.notify"] {
+        assert!((1..=most).contains(&seen[kind]), "{kind}: {} in {:?}", seen[kind], start.elapsed());
+    }
+    // A single bell comes at once.
+    std::thread::sleep(Duration::from_millis(200));
+    while rx.try_recv().is_ok() {}
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    loop {
+        match rx.recv_timeout(Duration::from_secs(2)).expect("a bell") {
+            Incoming::Event(v) if v["event"] == "terminal.bell" => break,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn close_commands_return_when_the_programs_are_gone() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    // Takes a moment to end after the hangup.
+    let slow = "trap 'sleep 0.4; exit' HUP; echo up; while true; do sleep 0.1; done";
+    for how in ["kill", "close-window", "close-session"] {
+        let v = call(&c, "session.create", json!({"command": sh(slow), "cols": 60, "rows": 12}));
+        let b = v["block"].as_str().unwrap();
+        wait_text(&c, b, "up");
+        let pid = call(&c, "block.info", json!({"block": b}))["pid"].as_u64().unwrap();
+        let args = match how {
+            "kill" => vec!["kill", "-t", b],
+            "close-window" => vec![how, v["window"].as_str().unwrap()],
+            _ => vec![how, v["session"].as_str().unwrap()],
+        };
+        let out = d.cli(&args);
+        assert!(out.status.success(), "{how}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!Path::new(&format!("/proc/{pid}")).exists(), "{how}: still there");
     }
 }

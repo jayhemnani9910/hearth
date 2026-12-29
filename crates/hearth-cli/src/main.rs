@@ -236,6 +236,24 @@ fn call(c: &Client, method: &str, p: Value) -> Value {
     c.call(method, p).unwrap_or_else(|e| die(exit_code(&e), e))
 }
 
+/// The terminals in a layout.
+fn leaves(n: &Value, out: &mut Vec<String>) {
+    if let Some(b) = n["block"].as_str() {
+        out.push(b.to_string());
+    } else if n.is_object() {
+        leaves(&n["a"], out);
+        leaves(&n["b"], out);
+    }
+}
+
+/// Until the programs of closed terminals are gone, so the next command finds
+/// their ports and files free. The server kills what ignores a hangup.
+fn wait_ended(c: &Client, blocks: &[String]) {
+    for b in blocks {
+        let _ = c.call_timeout("terminal.wait", json!({"block": b, "timeout_ms": 4000}), Duration::from_secs(5));
+    }
+}
+
 fn print_ids(v: &Value) {
     let parts: Vec<String> = ["session", "window", "block"]
         .iter()
@@ -586,14 +604,31 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
             let b = block_target(f);
             f.at_most(0);
             call(c, "block.close", json!({"block": b}));
+            wait_ended(c, &[b]);
         }
         "close-window" => {
             let pos = f.at_most(1);
-            call(c, "window.close", json!({"window": pos.first().unwrap_or_else(|| die(2, "close-window WINDOW"))}));
+            let id = pos.first().unwrap_or_else(|| die(2, "close-window WINDOW"));
+            let mut blocks = vec![];
+            for s in call(c, "session.list", json!({})).as_array().into_iter().flatten() {
+                // One that is closed meanwhile is not an error.
+                let v = c.call("session.view", json!({"session": s["id"]})).unwrap_or_default();
+                for w in v["windows"].as_array().into_iter().flatten().filter(|w| w["id"] == id.as_str()) {
+                    leaves(&w["layout"], &mut blocks);
+                }
+            }
+            call(c, "window.close", json!({"window": id}));
+            wait_ended(c, &blocks);
         }
         "close-session" => {
             let pos = f.at_most(1);
-            call(c, "session.close", json!({"session": pos.first().unwrap_or_else(|| die(2, "close-session SESSION"))}));
+            let id = pos.first().unwrap_or_else(|| die(2, "close-session SESSION"));
+            let mut blocks = vec![];
+            for w in call(c, "session.view", json!({"session": id}))["windows"].as_array().into_iter().flatten() {
+                leaves(&w["layout"], &mut blocks);
+            }
+            call(c, "session.close", json!({"session": id}));
+            wait_ended(c, &blocks);
         }
         "focus" => {
             let b = block_target(f);

@@ -80,6 +80,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
 - Ctrl+Home and Ctrl+End changed the tab instead of reaching the program.
 - Escape did not close the command palette.
+- A program ringing the bell or setting its title in a loop (or a binary file printed to the terminal) cut off every viewer again and again, and the server's memory grew without limit.
+- `hearth kill`, `close-window` and `close-session` returned while the programs were still ending.
+- The attention mark of a tab stayed after the window was looked at again, and so did its desktop notification.
+- After the session menu or the main menu closed, typing went to its button.
+- Choosing the session already shown in the session menu loaded it again and lost the scroll position.
+- A divider dragged slowly jumped back for a moment, and in right-to-left languages the panes were mirrored.
 - With many narrow panes the app moved a divider back and forth for ever, and the server saved the layout each time.
 - The session menu could not be used from the keyboard.
 - Shortcuts acted on the terminal behind an open menu.
