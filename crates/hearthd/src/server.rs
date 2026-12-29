@@ -17,7 +17,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub struct ClientInfo {
     pub id: String,
@@ -70,6 +70,7 @@ pub struct Server {
     pub stop: AtomicBool,
     pub opts: Options,
     conn_counter: AtomicU64,
+    saving: Mutex<()>,
 }
 
 pub struct Ctx {
@@ -118,6 +119,7 @@ impl Server {
             stop: AtomicBool::new(false),
             opts,
             conn_counter: AtomicU64::new(0),
+            saving: Mutex::new(()),
         });
         lua::bind_server(&server);
         (server, rx)
@@ -445,6 +447,11 @@ impl Server {
     }
 
     pub fn persist_now(&self) {
+        self.persist(&self.saving.lk());
+    }
+
+    /// One at a time: an older layout must not be the last one written.
+    fn persist(&self, _saving: &MutexGuard<()>) {
         if !self.opts.persist.load(Ordering::Relaxed) {
             return;
         }
@@ -467,7 +474,8 @@ impl Server {
     /// The last save, for the next start. After it nothing is saved any more:
     /// the programs that end now are not closed terminals.
     pub fn save_and_stop_saving(&self) {
-        self.persist_now();
+        let saving = self.saving.lk();
+        self.persist(&saving);
         if self.opts.persist.swap(false, Ordering::Relaxed) && self.lua.settings().restore_text {
             if let Err(e) = persist::write_text(&self.core.lk()) {
                 eprintln!("hearthd: cannot save the terminals' text: {e}");

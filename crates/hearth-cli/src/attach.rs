@@ -33,6 +33,23 @@ extern "C" fn on_signal(sig: i32) {
     SIGNAL.store(sig, Ordering::Relaxed);
 }
 
+/// Written to when the window has another size.
+static RESIZED: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_winch(_: i32) {
+    unsafe { libc::write(RESIZED.load(Ordering::Relaxed), b"w".as_ptr().cast(), 1) };
+}
+
+/// A pipe that can be read when the window has another size.
+fn resizes() -> i32 {
+    let mut fds = [-1; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0 {
+        RESIZED.store(fds[1], Ordering::Relaxed);
+        unsafe { libc::signal(libc::SIGWINCH, on_winch as extern "C" fn(i32) as usize) };
+    }
+    fds[0]
+}
+
 struct Raw(Option<libc::termios>);
 
 impl Raw {
@@ -86,6 +103,8 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
     c.limit_backlog(MAX_BEHIND);
     // terminal.exit and terminal.eof are bus events; without this, attach never ends.
     c.call("events.subscribe", json!({})).unwrap_or_else(|e| die(crate::exit_code(&e), e));
+    let winch = resizes();
+    let first_size = winsize();
     let info = attach(c).unwrap_or_else(|e| die(crate::exit_code(&e), e));
     // Exit or eof that came before the subscription: no event will follow.
     let before = c.call("block.info", json!({"block": block})).unwrap_or_default();
@@ -166,9 +185,13 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
         let d = done.clone();
         let s3 = sub.clone();
         scope.spawn(move || {
-            let mut last = winsize();
+            let mut last = first_size;
             while !d.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(250));
+                let mut pfd = libc::pollfd { fd: winch, events: libc::POLLIN, revents: 0 };
+                if unsafe { libc::poll(&mut pfd, 1, 250) } > 0 {
+                    let mut buf = [0u8; 64];
+                    unsafe { libc::read(winch, buf.as_mut_ptr().cast(), buf.len()) };
+                }
                 let now = winsize();
                 if now != last {
                     if let Some((cols, rows)) = now {

@@ -784,6 +784,31 @@ fn cli_attach_ends_with_the_programs_exit_code() {
 }
 
 #[test]
+fn cli_attach_follows_its_window_at_once() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, json!(["cat"]));
+    // Its window is another terminal.
+    let window = new_session(&c, json!([bin("hearth"), "attach", "-t", b]));
+    let size = |block: &str| {
+        let i = call(&c, "block.info", json!({"block": block}));
+        (i["cols"].as_u64().unwrap(), i["rows"].as_u64().unwrap())
+    };
+    let follow = |cols: u64| {
+        call(&c, "terminal.set_size", json!({"block": window, "cols": cols, "rows": 20}));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while size(&b) != (cols, 20) {
+            assert!(Instant::now() < deadline, "still {:?}", size(&b));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    follow(50);
+    let start = Instant::now();
+    (60..72).for_each(follow);
+    assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+}
+
+#[test]
 fn cli_send_keeps_a_space_before_the_words_after_dashes() {
     let d = Daemon::new(None);
     let out = d.cli(&["--json", "run", "-p", "session", "--", "sh"]);
@@ -1742,6 +1767,34 @@ fn server_stop_ends_programs_but_keeps_the_layout() {
     assert_eq!(view["id"], v["session"]);
     assert_eq!(view["blocks"].as_object().unwrap().len(), 1);
     drop(d2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The server saves by itself every moment. When the disk is slow just then, a
+/// stop must still keep the newest layout.
+#[test]
+fn a_stop_during_a_slow_save_keeps_the_newest_layout() {
+    let dir = Daemon::dir();
+    let state = dir.join("state");
+    std::fs::create_dir(&state).unwrap();
+    // The first save waits until the other end of this pipe is opened.
+    let pipe = state.join("state.json.tmp");
+    let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let mut d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    std::thread::sleep(Duration::from_millis(600));
+    call(&c, "session.create", json!({"name": "kept"}));
+    std::thread::scope(|t| {
+        t.spawn(|| call(&c, "server.stop", json!({"force": true})));
+        std::thread::sleep(Duration::from_millis(300));
+        let end = std::fs::File::open(&pipe).unwrap();
+        std::fs::remove_file(&pipe).unwrap();
+        std::io::copy(&mut std::io::BufReader::new(end), &mut std::io::sink()).unwrap();
+    });
+    d.child.take().unwrap().wait().unwrap();
+    let saved = std::fs::read_to_string(state.join("state.json")).unwrap_or_default();
+    assert!(saved.contains("kept"), "{saved:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

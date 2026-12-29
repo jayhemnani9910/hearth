@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `hearth server stop` just as the server was saving could lose the newest changes to the layout, or all of it.
+- `hearth attach` passed a new window size on after up to a quarter of a second. What was printed meanwhile could end up in the wrong place.
 - A notification could be missing when its program asked for attention while the app was connecting.
 - After a program printed more than the app could show, some of its old output could stay on the screen or in the scrollback.
 - Output that came just as a tab was split or its panes moved did not show until the program printed more.
