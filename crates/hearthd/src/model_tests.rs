@@ -811,6 +811,7 @@ fn a_wrap_at_the_bottom_does_not_paint_the_new_row() {
         ("\x1b[41m0123456789012345678901234", 5),
         ("0123456789012345678\x1b[42mtmp\x1b[0m\tusr", 2),
         ("\x1b[41m012345678901234567字字字", 4),
+        ("\x1b[41m0123456789012345678字字", 4),
         ("\x1b[41m01234567890123456789\r\n", 20),
         // The last row but one of the screen, the last of the part that scrolls.
         ("\x1b[1;3r\x1b[3H\x1b[41m0123456789012345678901234", 5),

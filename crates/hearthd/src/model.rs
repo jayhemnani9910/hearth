@@ -603,11 +603,12 @@ impl Model {
                 text[esc..].iter().position(|b| *b == b'm').map_or(text.len(), |m| esc + m + 1)
             };
             let last = self.scroll_region.map_or(self.rows(), |r| r.1) as i32 - 1;
-            let scrolls = painted && text[0] >= b' ' && at.input_needs_wrap && at.point.line == Line(last);
+            let bottom = painted && text[0] >= b' ' && at.point.line == Line(last);
+            let before = (at.point.column, at.input_needs_wrap);
             self.parser.advance(&mut self.term, &text[..n]);
             text = &text[n..];
             let at = &self.term.grid().cursor;
-            if scrolls && !at.input_needs_wrap {
+            if bottom && (at.point.column, at.input_needs_wrap) < before {
                 let (line, from) = (at.point.line, at.point.column.0);
                 let row = &mut self.term.grid_mut()[line];
                 (from..row.len()).for_each(|c| row[Column(c)].bg = plain);
