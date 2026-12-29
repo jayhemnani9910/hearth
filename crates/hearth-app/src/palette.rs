@@ -242,9 +242,10 @@ pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, ti
     d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("ok"));
     let done = RefCell::new(Some(done));
-    let w2 = w.clone();
-    let text = entry.clone();
+    // Weak: the entry's own handler holds this.
+    let (w2, text) = (Rc::downgrade(w), entry.downgrade());
     let ok = Rc::new(move || {
+        let (Some(w2), Some(text)) = (w2.upgrade(), text.upgrade()) else { return };
         let text = text.text().to_string();
         if let Some(f) = done.borrow_mut().take() {
             w2.with(move |w, s| f(w, s, text));
@@ -302,17 +303,17 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
     d.add_responses(&[("cancel", "Cancel"), ("run", "Run")]);
     d.set_response_appearance("run", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("run"));
-    let w2 = w.clone();
+    // Weak, as in `prompt`.
+    let w2 = Rc::downgrade(w);
     let entries: Vec<adw::EntryRow> = rows.iter().map(|(_, _, row)| row.clone()).collect();
+    let rows: Vec<_> = rows.into_iter().map(|(n, ty, row)| (n, ty, row.downgrade())).collect();
     let ran = Cell::new(false);
     let run = Rc::new(move || {
-        if ran.replace(true) {
-            return;
-        }
+        let Some(w2) = w2.upgrade().filter(|_| !ran.replace(true)) else { return };
         let mut out = serde_json::Map::new();
         let mut bad = None;
         for (n, ty, row) in &rows {
-            let t = row.text().to_string();
+            let t = row.upgrade().map(|r| r.text().to_string()).unwrap_or_default();
             if t.is_empty() {
                 continue;
             }

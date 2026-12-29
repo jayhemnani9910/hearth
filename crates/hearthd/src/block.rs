@@ -241,6 +241,9 @@ impl Block {
             if let Some(s) = scope {
                 s.close();
             }
+            // What it said last comes first: it may have set its state, and
+            // after the end nobody knows the block.
+            b.wait_last_output();
             let changed = {
                 let mut inner = b.inner.lk();
                 inner.exit = Some(info.clone());
@@ -250,9 +253,6 @@ impl Block {
             if changed {
                 let _ = notify.send(Notice::Effects(b.id.clone(), vec![Effect::StatusChanged]));
             }
-            // What it said last comes first: after the end nobody knows the
-            // block.
-            b.wait_last_output();
             let _ = notify.send(Notice::Exit(b.id.clone(), info));
         })?;
         Ok(block)

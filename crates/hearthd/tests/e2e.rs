@@ -1876,6 +1876,13 @@ fn what_a_program_says_as_it_ends_comes_before_its_end() {
         }
         assert_eq!(said, ["one", "built"]);
     }
+    // A question asked with the last breath waits for nobody.
+    for _ in 0..30 {
+        let b = new_session(&c, sh("printf '\\033]7501;state=blocked\\033\\\\'"));
+        call(&c, "terminal.wait", json!({"block": b, "timeout_ms": 5000}));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_ne!(call(&c, "terminal.status", json!({"block": b}))["summary"], "blocked");
+    }
 }
 
 #[test]

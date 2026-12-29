@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A new tab opens at home when the directory of the old one cannot be entered, as after `sudo -s`: it failed.
 - With the find bar left open, a tab that ended gave the keyboard to the wrong pane of the one before it.
 - A message sent right before its terminal closed ("build finished") could be lost.
+- A terminal could go on saying that it is blocked or working when its program had ended.
 - What needs you while the connection is down is told once it is back.
 - `hearth lua` runs scripts whose first line starts with `#!`.
 - After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.

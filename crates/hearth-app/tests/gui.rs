@@ -569,7 +569,7 @@ fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
 #[test]
 fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     let mut e = Env::new(Some(
-        "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right')",
+        "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right') hearth.bind('alt+p', 'prev-tab') hearth.bind('alt+m', 'new-session')",
     ));
     e.start_daemon();
     let (c, _rx) = e.client();
@@ -588,7 +588,7 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     };
     let screens = || {
         let view = call(&c, "session.bootstrap", json!({"subscribe": false}));
-        let blocks = view["sessions"][0]["blocks"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let blocks = view["sessions"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_object().unwrap().keys().cloned()).collect::<Vec<_>>();
         blocks.into_iter().map(|b| (b.clone(), server_text(&c, &b))).collect::<HashMap<_, _>>()
     };
     let shows = |text: &str| {
@@ -620,6 +620,73 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     keys("l", "stays");
     assert_eq!(shows("stays"), right);
     assert_eq!(server_text(&c, &first).trim(), "");
+    // On to a new tab and back from it.
+    keys("np", "prior");
+    assert_eq!(shows("prior"), right);
+    // Keys that are no letters wait as well.
+    screen.typed_at_once(&[('n' as u32, ALT), ('a' as u32, 0), (0xff51, 0), ('X' as u32, 0), ('q' as u32, 0)]);
+    let arrow = shows("Xq");
+    assert!(![&first, &left, &mid, &right].contains(&&arrow));
+    for (b, text) in screens() {
+        assert!(b == arrow || !text.contains("[D"), "{b}: {text}");
+    }
+    keys("m", "session");
+    let other = shows("session");
+    let views = call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"].clone();
+    assert!(views[1]["blocks"][&other].is_object(), "{views}");
+}
+
+#[test]
+fn gui_two_windows_do_not_take_back_each_others_notifications() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--session", "s1"]);
+    e.wait_app(&c);
+    let apps = || call(&c, "client.list", json!({})).as_array().unwrap().iter().filter(|x| x["kind"] == "app").map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let first = apps()[0].clone();
+    e.act(&c, "new-window", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let second = loop {
+        if let Some(a) = apps().into_iter().find(|a| *a != first) {
+            break a;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let at = |app: &str, action: &str, args: Value| call(&c, "client.action", json!({"client": app, "action": action, "args": args}));
+    let probe = e.dir.join("probe.json");
+    let told = |b: &str, want: Value| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            at(&first, "probe", json!({"nonce": 0}));
+            std::thread::sleep(Duration::from_millis(100));
+            let p: Value = std::fs::read_to_string(&probe).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            if p["told"][b] == want {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{b}: {} is not {want}", p["told"]);
+        }
+    };
+    for _ in 0..4 {
+        let script = "read x; printf '\\033]7501;state=blocked\\033\\\\'; read x; printf '\\033]7501;state=done\\033\\\\'; read x";
+        let ids = call(&c, "session.create", json!({"command": ["sh", "-c", script]}));
+        let (s, b) = (ids["session"].clone(), ids["block"].as_str().unwrap().to_string());
+        // Out of sight, also for the window that comes to its session.
+        let w = call(&c, "window.create", json!({"session": s, "command": ["cat"]}))["window"].clone();
+        call(&c, "window.select", json!({"window": w}));
+        let next = || call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+        next();
+        told(&b, json!(true));
+        at(&second, "switch-session-to", json!({"session": s}));
+        std::thread::sleep(Duration::from_millis(500));
+        next();
+        told(&b, json!(false));
+        std::thread::sleep(Duration::from_millis(300));
+        told(&b, json!(false));
+    }
 }
 
 #[test]
@@ -848,6 +915,10 @@ fn gui_a_question_answered_while_the_link_was_down_is_taken_back() {
     link.cut();
     next();
     e.wait(&c, "a question from before", |p| (p["connected"] == true && about(p).iter().any(|n| n.contains("needs your attention"))).then_some(()));
+    // So is one of a terminal that was not there before.
+    link.cut();
+    let new = call(&c, "session.create", json!({"command": ["sh", "-c", state("blocked")]}))["block"].as_str().unwrap().to_string();
+    e.wait(&c, "a question from a new one", |p| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap().starts_with(&format!("{new}: "))).then_some(()));
     // What comes instead of a question stays.
     next();
     e.wait(&c, "answered", |p| about(p).is_empty().then_some(()));

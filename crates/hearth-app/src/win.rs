@@ -1145,10 +1145,12 @@ impl Win {
                 s.sessions.insert(id.into(), view.clone());
             }
         }
-        // What happened while nobody listened.
-        for (b, was) in before {
-            let now = s.session_of_block(&b).map(|sid| s.sessions[&sid]["blocks"][&b].clone()).unwrap_or_default();
-            if now.is_object() && now["status_summary"] != was {
+        // What happened while nobody listened, also in terminals that are new.
+        // The first time all of it is old.
+        if !before.is_empty() {
+            let blocks = s.sessions.values().flat_map(|v| v["blocks"].as_object().into_iter().flatten());
+            let news: Vec<(String, Value)> = blocks.filter(|(b, i)| before.get(*b) != Some(&i["status_summary"])).map(|(b, i)| (b.clone(), i.clone())).collect();
+            for (b, now) in news {
                 self.tell_status(s, &b, &now["status"], now["status_summary"].as_str().unwrap_or(""));
             }
         }
@@ -2048,23 +2050,28 @@ impl Win {
     /// The keyboard is where it was to go: what waited goes there, in order.
     fn moved(self: &Rc<Win>, s: &mut State) {
         let Some(Move { from, to, .. }) = self.moving.take() else { return };
+        // The pane with the keyboard, as it moves on.
+        let mut at = to.or(from.clone());
         let mut late = self.late.take();
         while let Some(l) = late.pop_front() {
             match l {
                 Late::Typed(b, bytes) => {
-                    let b = to.clone().filter(|_| Some(&b) == from.as_ref()).unwrap_or(b);
+                    let b = at.clone().filter(|_| Some(&b) == from.as_ref()).unwrap_or(b);
                     self.outbox.borrow_mut().push_back((b, bytes));
                     self.flush_input(s);
                 }
                 Late::Action(a, args) => {
                     self.run_action(s, &a, args);
-                    if self.moving.borrow().is_some() {
+                    if a == "next-tab" || a == "prev-tab" {
+                        at = self.focused_block(s);
+                    }
+                    if let Some(m) = &*self.moving.borrow() {
                         // The rest waits for that one.
                         for l in &mut late {
                             if let Late::Typed(b, _) = l
                                 && Some(&*b) == from.as_ref()
-                                && let Some(to) = &to {
-                                    *b = to.clone();
+                                && let Some(now) = &m.from {
+                                    *b = now.clone();
                                 }
                         }
                         *self.late.borrow_mut() = late;
@@ -2736,7 +2743,7 @@ impl Win {
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
             "find": {"text": self.ui.search_entry.text().to_string(), "open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": self.in_search()},
-            "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
+            "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "told": s.told_of().into_iter().map(|b| (b.clone(), json!(s.told(&b)))).collect::<serde_json::Map<_, _>>(), "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "shown_tabs": self.ui.tab_view.n_pages(), "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
