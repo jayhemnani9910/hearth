@@ -113,10 +113,12 @@ connection's Data frames:
    answers them.
 5. Input frames are acknowledged with `input.ack`. After a disconnect, input
    that was never acknowledged is not resent automatically.
-6. A slow viewer for whom more than 1 MiB or 2048 frames wait loses that
-   subscription (`terminal.lost`). Snapshots and resumed output have a budget of their
-   own, 128 MiB. Overflow of that or of the control queue closes the connection. The
-   program and the other viewers are not slowed.
+6. A slow viewer for whom more than 1 MiB or 8192 frames of output wait
+   loses that subscription (`terminal.lost`). Output that waits behind
+   snapshots may take as many bytes more, up to 7 MiB. Snapshots and
+   resumed output have a budget of their own, 128 MiB. Overflow of that or of
+   the control queue closes the connection. The program and the other viewers
+   are not slowed.
 
 ## Colors
 

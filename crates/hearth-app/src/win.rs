@@ -126,7 +126,8 @@ pub struct Win {
 enum Conn {
     Up(Rc<Client>, Receiver<Incoming>),
     Connecting(Receiver<Connected>),
-    Down { next: Instant },
+    /// `next`: when to try again; none waits to be asked.
+    Down { next: Option<Instant> },
     Closed,
 }
 
@@ -330,11 +331,8 @@ pub fn target_for(host: &str) -> Result<Target, String> {
 fn connect_blocking(host: String, start: bool) -> Connected {
     let target = target_for(&host).map_err(ConnectError::Io)?;
     let local_default = matches!(&target, Target::Unix(p) if *p == hearth_core::paths::socket_path());
-    if !start {
-        return Client::connect_running(&target, "app", "hearth-app");
-    }
     match Client::connect(&target, "app", "hearth-app") {
-        Err(ConnectError::NoServer(_)) if local_default => {
+        Err(ConnectError::NoServer(_)) if local_default && start => {
             hearth_core::conn::ensure_local_server()?;
             Client::connect(&target, "app", "hearth-app")
         }
@@ -403,7 +401,7 @@ impl Win {
             outbox: RefCell::default(),
             st: RefCell::new(State {
                 host: opts.host,
-                conn: Conn::Down { next: Instant::now() },
+                conn: Conn::Down { next: Some(Instant::now()) },
                 reason: String::new(),
                 client_id: String::new(),
                 incarnation: String::new(),
@@ -911,7 +909,7 @@ impl Win {
     fn tick(self: &Rc<Win>, s: &mut State) {
         self.wake_queued.store(false, std::sync::atomic::Ordering::Release);
         match &s.conn {
-            Conn::Down { next } if Instant::now() >= *next => {
+            Conn::Down { next: Some(next) } if Instant::now() >= *next => {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (host, start) = (s.host.clone(), !s.stopped);
                 let wake = self.waker();
@@ -1045,7 +1043,11 @@ impl Win {
         let delay = s.retry;
         s.retry = (delay * 2).min(Duration::from_secs(10));
         let was_up = matches!(s.conn, Conn::Up(..));
-        s.conn = Conn::Down { next: Instant::now() + delay };
+        // Where a connection starts one: here and at the other end of ssh.
+        let starts = s.stopped && !s.host.starts_with("tcp:") && !s.host.starts_with("unix:");
+        // To look whether it is there again costs a login, maybe a password.
+        let next = (!starts || s.host == "local").then(|| Instant::now() + delay);
+        s.conn = Conn::Down { next };
         let w = Rc::downgrade(self);
         glib::timeout_add_local_once(delay, move || {
             if let Some(w) = w.upgrade() {
@@ -1072,8 +1074,6 @@ impl Win {
             v.sort();
             text.push_str(&format!(" Input sent to {} was not confirmed.", v.join(", ")));
         }
-        // Where a connection starts one: here and at the other end of ssh.
-        let starts = s.stopped && !s.host.starts_with("tcp:") && !s.host.starts_with("unix:");
         if starts {
             text = "The server was stopped.".into();
         }
@@ -1613,7 +1613,7 @@ impl Win {
         s.incarnation.clear();
         s.created_first = false;
         s.retry = FIRST_RETRY;
-        s.conn = Conn::Down { next: Instant::now() };
+        s.conn = Conn::Down { next: Some(Instant::now()) };
         self.wake();
         self.refresh_title(s);
     }
@@ -2722,7 +2722,7 @@ impl Win {
             "reconnect" => {
                 s.stopped = false;
                 if let Conn::Down { .. } = s.conn {
-                    s.conn = Conn::Down { next: Instant::now() };
+                    s.conn = Conn::Down { next: Some(Instant::now()) };
                     self.wake();
                 }
             }

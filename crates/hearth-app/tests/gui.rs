@@ -2718,12 +2718,16 @@ fn gui_copy_and_paste_in_the_find_bar_are_about_its_text() {
 
 #[test]
 fn gui_a_stopped_server_is_not_started_again_unasked() {
-    // Here, and at the other end of a proxy, which starts one when asked.
+    // Here, and at the other end of ssh, which starts one when it is reached.
     for far in [false, true] {
         let mut e = Env::new(None);
         e.start_daemon();
         let (c, _rx) = e.client();
-        let host = format!("cmd:{} proxy", bin("hearth").display());
+        // Writes down each login.
+        let (ssh, logins) = (e.dir.join("login"), e.dir.join("logins"));
+        std::fs::write(&ssh, format!("#!/bin/sh\necho x >> {}\nexec {} proxy\n", logins.display(), bin("hearth").display())).unwrap();
+        std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let host = format!("cmd:{}", ssh.display());
         let args = ["--remote-control", "--host", &host];
         e.start_app(&args[..if far { 3 } else { 1 }]);
         e.wait_app(&c);
@@ -2733,14 +2737,19 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
         let _ = e.daemon.take().unwrap().wait();
         std::thread::sleep(Duration::from_secs(3));
         assert!(std::os::unix::net::UnixStream::connect(e.sock()).is_err(), "it runs again, far: {far}");
-        // The app goes on when it is there again.
-        e.start_daemon();
-        let (c, _rx) = e.client();
-        e.wait_app(&c);
-        // Stopped once more, and started from the app: Reconnect in the palette.
-        call(&c, "server.stop", json!({"force": true}));
-        let _ = e.daemon.take().unwrap().wait();
-        std::thread::sleep(Duration::from_secs(1));
+        if far {
+            // Each may ask for a password.
+            assert_eq!(std::fs::read_to_string(&logins).unwrap(), "x\n");
+        } else {
+            // The app goes on when it is there again.
+            e.start_daemon();
+            let (c, _rx) = e.client();
+            e.wait_app(&c);
+            call(&c, "server.stop", json!({"force": true}));
+            let _ = e.daemon.take().unwrap().wait();
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // Started from the app: Reconnect in the palette.
         screen.key('p' as u32, CTRL | SHIFT);
         std::thread::sleep(Duration::from_millis(500));
         screen.text("Reconnect\n");
@@ -2751,7 +2760,6 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
         }
         let (c, _rx) = e.client();
         e.wait_app(&c);
-        drop(screen);
     }
 }
 

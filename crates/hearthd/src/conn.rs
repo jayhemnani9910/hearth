@@ -10,12 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
-pub const QUEUE_FRAMES: usize = 4096;
+pub const QUEUE_FRAMES: usize = 16384;
 /// Bytes of queued frames allowed per connection before overflow.
 pub const QUEUE_BYTES: usize = 8 << 20;
 /// Of these and of the frames, what live output may take. All that waits is
 /// sent before the next answer, 8 s at 1 Mbit/s, and there is always room for
-/// control frames, however short the pieces are that a program writes.
+/// control frames, however short the pieces are that a program writes. Output
+/// behind a snapshot waits for that as well, and may take as much more: given
+/// up, it would only ask for the next snapshot.
 pub const LIVE_BYTES: usize = 1 << 20;
 /// Bytes of attach replies (snapshots, resumed output) allowed on top: a window
 /// asks for every pane of a tab at once, and may be on a slow link.
@@ -35,6 +37,8 @@ pub struct ConnOut {
     /// Frames in the queue, and how many of them stop live output.
     frames: AtomicUsize,
     live_frames: usize,
+    /// Bytes of attach replies since the queue was last empty.
+    ahead: AtomicUsize,
     closed: AtomicBool,
     lost: Mutex<Vec<u32>>,
     queued: AtomicUsize,
@@ -105,7 +109,7 @@ impl ConnOut {
 
     pub fn with_capacity(id: u64, cap: usize) -> (Arc<ConnOut>, Receiver<Queued>) {
         let (tx, rx) = mpsc::sync_channel(cap);
-        (Arc::new(ConnOut { id, tx, frames: AtomicUsize::new(0), live_frames: cap / 2, closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
+        (Arc::new(ConnOut { id, tx, frames: AtomicUsize::new(0), live_frames: cap / 2, ahead: AtomicUsize::new(0), closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -134,6 +138,9 @@ impl ConnOut {
     /// can take the frame, and subtract it, before `try_send` returns here.
     fn queue(&self, frame: Frame, n: usize, catch_up: bool) -> Result<(), TrySendError<Queued>> {
         self.count(catch_up).fetch_add(n, Ordering::Relaxed);
+        if catch_up {
+            self.ahead.fetch_add(n, Ordering::Relaxed);
+        }
         self.frames.fetch_add(1, Ordering::Relaxed);
         self.tx.try_send(Queued { frame, catch_up }).inspect_err(|_| {
             self.frames.fetch_sub(1, Ordering::Relaxed);
@@ -178,7 +185,9 @@ impl ConnOut {
             return false;
         }
         let n = frame_len(frame);
-        if self.queued.load(Ordering::Relaxed) + n > LIVE_BYTES || self.frames.load(Ordering::Relaxed) >= self.live_frames {
+        // Below what closes the connection.
+        let most = (LIVE_BYTES + self.ahead.load(Ordering::Relaxed)).min(QUEUE_BYTES - LIVE_BYTES);
+        if self.queued.load(Ordering::Relaxed) + n > most || self.frames.load(Ordering::Relaxed) >= self.live_frames {
             self.lost.lk().push(sub);
             return false;
         }
@@ -221,7 +230,11 @@ impl ConnOut {
                 }
                 match rx.try_recv() {
                     Ok(q) => Queued { frame, catch_up } = q,
-                    Err(_) => break Ok(()),
+                    Err(_) => {
+                        // One may be on its way in, and is counted already.
+                        self.ahead.store(self.catching_up.load(Ordering::Relaxed), Ordering::Relaxed);
+                        break Ok(());
+                    }
                 }
             };
             let lost: Vec<u32> = std::mem::take(&mut *self.lost.lk());
@@ -300,6 +313,35 @@ mod tests {
         let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
         let sent = (0..QUEUE_FRAMES).take_while(|_| out.send_data(1, &data)).count();
         assert!((90..=105).contains(&sent), "{sent} pieces of 10 kB");
+    }
+
+    /// Panes that attach on a slow link would else do so for ever.
+    #[test]
+    fn output_behind_a_snapshot_waits_for_it() {
+        let (out, rx) = ConnOut::new(1);
+        let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
+        let fits = || (0..QUEUE_FRAMES).take_while(|_| out.send_data(1, &data)).count();
+        out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 3_000_000] });
+        let sent = fits();
+        assert!((380..=405).contains(&sent), "{sent} pieces of 10 kB");
+        // However large it is, control frames have room.
+        out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 30_000_000] });
+        fits();
+        for i in 0..1000 {
+            out.send_ordered(Frame::Json(json!({"n": i})));
+        }
+        assert!(!out.is_closed(), "{:?}", out.close_reason.lk());
+        let w = std::thread::spawn({
+            let out = out.clone();
+            move || out.run_writer(rx, std::io::sink())
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while out.ahead.load(Ordering::Relaxed) != 0 {
+            assert!(std::time::Instant::now() < end, "still counted");
+            std::thread::yield_now();
+        }
+        out.close("done");
+        w.join().unwrap();
     }
 
     /// A viewer whose queue is full still has to hear that it was cut off.
