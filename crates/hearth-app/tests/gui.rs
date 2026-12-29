@@ -665,6 +665,25 @@ fn gui_looking_at_a_tab_takes_away_the_notifications_of_all_its_panes() {
 }
 
 #[test]
+fn gui_a_form_runs_its_action_on_the_pane_it_was_opened_for() {
+    let mut e = Env::new(Some("hearth.action{ name = 'greet', args = { { name = 'who', required = true } }, run = function(a, ctx) hearth.api.terminal_send_text{ block = ctx.block, text = 'hi-' .. a.who .. '\\n' } end }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let other = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let asked = call(&c, "block.split", json!({"block": other, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&asked]["sub"].is_u64() && p["panes"][&asked]["focused"] == true && p["config_loaded"] == true).then_some(()));
+    e.act(&c, "greet", json!({}));
+    e.wait(&c, "the form", |p| (p["dialog"] == true).then_some(()));
+    call(&c, "block.zoom", json!({"block": other, "zoom": true}));
+    e.wait(&c, "the zoom", |p| (p["focused"] == json!(other)).then_some(()));
+    e.act(&c, "test-form", json!({"values": {"who": "you"}, "button": "Run"}));
+    wait_server_text(&c, &asked, "hi-you");
+    assert_eq!(server_text(&c, &other), "");
+}
+
+#[test]
 fn gui_a_session_that_is_left_keeps_its_tab() {
     let mut e = Env::new(None);
     e.start_daemon();

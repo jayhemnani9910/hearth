@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A notification stayed on the desktop when its tab was looked at but another pane there had the keyboard.
 - Enter in the find bar ended the app when a script or another window had zoomed another pane over the one searched.
 - Switching to another session could change which tab the one left had open.
+- An action with a form ran on the pane shown when Run was pressed, not on the one it was opened for.
 - With more tabs than fit, a window opened with the tab bar scrolled away from the tab it showed.
 - The command palette ran the wrong entry when Enter came right after the last letter.
 - A click on the tab that is shown already took the keyboard away from the terminal.

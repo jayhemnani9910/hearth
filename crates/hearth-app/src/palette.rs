@@ -258,10 +258,13 @@ pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, ti
 /// Runs a config action, asking for required arguments that were not given.
 pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
     let name = def["name"].as_str().unwrap_or("").to_string();
+    // The pane it was asked for, also when another one is shown by the time
+    // the form is filled in.
+    let block = w.focused_block(s);
     let specs: Vec<Value> = def["args"].as_array().cloned().unwrap_or_default();
     let missing = specs.iter().any(|a| a["required"].as_bool().unwrap_or(false) && args.get(a["name"].as_str().unwrap_or("")).is_none());
     if !missing {
-        call_action(w, s, name, args);
+        call_action(w, s, name, args, block);
         return;
     }
     let title = def["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&name).to_string();
@@ -316,18 +319,18 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
                 None => bad = Some(format!("'{t}' is not a valid {ty} for {n}")),
             }
         }
-        let name = name.clone();
+        let (name, block) = (name.clone(), block.clone());
         w2.with(move |w, s| match bad {
             Some(b) => w.toast(s, &b),
-            None => call_action(w, s, name, Value::Object(out)),
+            None => call_action(w, s, name, Value::Object(out), block),
         });
     });
     d.present(Some(&w.ui.window));
 }
 
-fn call_action(w: &Rc<Win>, s: &mut State, name: String, args: Value) {
+fn call_action(w: &Rc<Win>, s: &mut State, name: String, args: Value, block: Option<String>) {
     let mut p = json!({"name": name, "args": args});
-    if let Some(b) = w.focused_block(s) {
+    if let Some(b) = block {
         p["block"] = json!(b);
     }
     run_on_server(w, s, p);
