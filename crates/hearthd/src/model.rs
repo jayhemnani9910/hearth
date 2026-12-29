@@ -209,7 +209,7 @@ fn newest_rows(grid: &Grid<Cell>, room: usize) -> usize {
             // On its own, from its first color or link to the end of its last,
             // a row takes at least what it does among others.
             let mut pen = Pen::default();
-            write_row(grid, -(*n as i32), true, &mut row, &mut pen);
+            write_row(grid, -(*n as i32), true, false, &mut row, &mut pen);
             pen.reset(&mut row);
             used += row.len() + "\r\n".len();
             used <= room
@@ -394,11 +394,11 @@ fn written_to(grid: &Grid<Cell>, l: i32) -> usize {
 
 /// Contents (with up to `keep` history lines), saved cursor and cursor
 /// of a grid. `made`: rows that exist also when they are empty (see `Model::made`).
-fn screen_state(grid: &Grid<Cell>, keep: usize, max: usize, made: usize) -> String {
+fn screen_state(grid: &Grid<Cell>, keep: usize, max: usize, tabs: bool, made: usize) -> String {
     let mut out = String::new();
     out.push_str("\x1b[0m");
     let mut pen = Pen::default();
-    write_grid(grid, keep, max, &mut out, &mut pen);
+    write_grid(grid, keep, max, tabs, &mut out, &mut pen);
     pen.reset(&mut out);
     let made = made.min(grid.screen_lines());
     if made > 0 && filled(grid, made as i32 - 1) == 0 {
@@ -838,13 +838,14 @@ impl Model {
     /// is dropped until it fits. A frame over the protocol limit
     /// would end the viewer's connection on every attach.
     pub fn snapshot_within(&mut self, max: usize) -> Vec<u8> {
+        let tabs = self.tabs.is_none();
         let alt = self.alt_screen().then(|| {
             // The cursor stays where it was in the primary screen.
-            String::from("\x1b[?1049h\x1b[H") + &screen_state(self.term.grid(), 0, usize::MAX, 0)
+            String::from("\x1b[?1049h\x1b[H") + &screen_state(self.term.grid(), 0, usize::MAX, tabs, 0)
         });
         let made = self.made;
         self.newest_within(max, |m, keep, max| {
-            let mut out = m.tab_bytes() + &m.with_primary(|t| screen_state(t.grid(), keep, max, if t.grid().history_size() > 0 { usize::MAX } else { made }));
+            let mut out = m.tab_bytes() + &m.with_primary(|t| screen_state(t.grid(), keep, max, tabs, if t.grid().history_size() > 0 { usize::MAX } else { made }));
             out.push_str(alt.as_deref().unwrap_or(""));
             m.modes(&mut out);
             out
@@ -855,9 +856,10 @@ impl Model {
     /// Colored text of the primary screen and its history, without cursor or
     /// modes; the oldest lines are dropped until it fits in `max`.
     pub fn text(&mut self, max: usize) -> String {
+        let tabs = self.tabs.is_none();
         let mut out = self.newest_within(max, |m, keep, max| {
             let (mut out, mut pen) = (String::new(), Pen::default());
-            m.with_primary(|t| write_grid(t.grid(), keep, max, &mut out, &mut pen));
+            m.with_primary(|t| write_grid(t.grid(), keep, max, tabs, &mut out, &mut pen));
             pen.reset(&mut out);
             out
         });
@@ -1286,13 +1288,13 @@ impl Pen {
 }
 
 /// Stops once there is more than `max`: it is of no use then.
-fn write_grid(grid: &Grid<Cell>, keep: usize, max: usize, out: &mut String, pen: &mut Pen) {
+fn write_grid(grid: &Grid<Cell>, keep: usize, max: usize, tabs: bool, out: &mut String, pen: &mut Pen) {
     let last = grid.screen_lines() as i32 - 1;
     for l in -(grid.history_size().min(keep) as i32)..=last {
         if out.len() > max {
             return;
         }
-        if !write_row(grid, l, l < last, out, pen) && l < last {
+        if !write_row(grid, l, l < last, tabs, out, pen) && l < last {
             pen.reset(out);
             out.push_str("\r\n");
         }
@@ -1300,12 +1302,17 @@ fn write_grid(grid: &Grid<Cell>, keep: usize, max: usize, out: &mut String, pen:
 }
 
 /// One row; true when it goes on in the next one, if there is one (`more`).
-fn write_row(grid: &Grid<Cell>, l: i32, more: bool, out: &mut String, pen: &mut Pen) -> bool {
+/// `tabs`: with the usual tab stops, a tab stays one and is copied as such.
+fn write_row(grid: &Grid<Cell>, l: i32, more: bool, tabs: bool, out: &mut String, pen: &mut Pen) -> bool {
     let cols = grid.columns();
     let row = &grid[Line(l)];
     // A terminal wraps when the next character comes: not into an empty row.
     let next = Some(l + 1).filter(|l| more && written_to(grid, *l) > 0);
+    let mut skip = 0;
     for c in 0..written_to(grid, l) {
+        if c < skip {
+            continue;
+        }
         let cell = &row[Column(c)];
         let wide = |c: usize| row[Column(c)].flags.contains(Flags::WIDE_CHAR);
         let spacer = |c: usize| c < cols && row[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
@@ -1317,6 +1324,9 @@ fn write_row(grid: &Grid<Cell>, l: i32, more: bool, out: &mut String, pen: &mut 
         if wide(c) && !spacer(c + 1) || spacer(c) || leads {
             // Half of a wide character, the rest was overwritten.
             out.push(' ');
+        } else if let stop = (c / 8 + 1) * 8 && tabs && cell.c == '\t' && stop < cols && (c..stop).all(|c| is_blank(&row[Column(c)])) {
+            out.push('\t');
+            skip = stop;
         } else {
             push_cell_text(out, cell);
         }

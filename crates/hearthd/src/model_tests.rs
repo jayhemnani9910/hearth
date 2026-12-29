@@ -191,6 +191,27 @@ fn tab_stops() {
     assert_eq!(dump(&a), dump(&b));
 }
 
+/// Copied from a window that was opened again, a Makefile must still work.
+#[test]
+fn a_tab_is_still_a_tab() {
+    let mut m = Model::new(40, 5, 100);
+    feed(&mut m, b"all:\r\n\techo a\tb");
+    let (snap, text) = (String::from_utf8(m.snapshot()).unwrap(), m.text(usize::MAX));
+    assert!(snap.contains("\techo a\tb") && text.contains("\techo a\tb"), "{snap:?} {text:?}");
+    // Written over, colored, at the edge, and wrapped at another width.
+    check("over", 40, 5, b"\tone\ttwo\rab\x1b[4Gc\r\n\t\x1b[3Gx", b"!", 1);
+    check("color", 40, 5, b"\x1b[41m\ta\tb\x1b[0m\tc\x1b[44m\x1b[K\r\n\x1b[4m\td", b"\te", 1);
+    check("edge", 20, 5, b"a\tb\tc\td\r\n0123456789012345\t\tz", b"\r\n\tf", 1);
+    for cols in [7, 11, 13, 30] {
+        let mut a = Model::new(20, 5, 100);
+        feed(&mut a, b"ab\tcd\tef gh\r\n\tx\ty\r\nend");
+        a.resize(cols, 5);
+        let mut b = Model::new(cols, 5, 100);
+        feed(&mut b, &a.snapshot());
+        assert_eq!(dump(&a), dump(&b), "{cols}");
+    }
+}
+
 #[test]
 fn modes_title_cwd_links() {
     let p = b"\x1b]2;my title\x07\x1b]7;file://host/home/u%20x\x07\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[4h\x1b]8;;https://e.x\x1b\\link\x1b]8;;\x1b\\ text\x1b[5 q";

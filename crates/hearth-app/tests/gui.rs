@@ -2782,6 +2782,23 @@ fn cell_at(p: &Value, b: &str, col: i64, row: i64) -> (i32, i32) {
     ((n("at", 0) + col * n("cell", 0) + n("cell", 0) / 2) as i32, (n("at", 1) + row * n("cell", 1) + n("cell", 1) / 2) as i32)
 }
 
+/// A line of a Makefile copied from a window that was opened again.
+#[test]
+fn gui_tabs_are_copied_as_tabs() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "printf 'all:\\n\\techo building\\n'; cat"]}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "building", "timeout_ms": 5000}));
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let p = e.wait(&c, "attached", |p| pane_text(p, &b).contains("building").then(|| p.clone()));
+    screen.drag(screen.shown()[0].0, cell_at(&p, &b, 0, 1), cell_at(&p, &b, 30, 1), 1, 0);
+    let got = e.wait(&c, "selected", |p| p["panes"][&b]["selection"].as_str().filter(|s| s.contains("building")).map(String::from));
+    assert_eq!(got.trim_end(), "\techo building");
+}
+
 #[test]
 fn gui_the_window_by_hand() {
     let mut e = Env::new(None);
