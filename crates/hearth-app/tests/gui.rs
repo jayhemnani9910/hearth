@@ -984,6 +984,51 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
     }
 }
 
+/// The link drops, the same terminal is used from a smaller window, the link is
+/// back: what was printed for the other size is not drawn at this one.
+#[test]
+fn gui_p10_a_terminal_used_at_another_size_meanwhile_is_right_after_a_lost_link() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({}))["block"].as_str().unwrap().to_string();
+    let at = e.dir.join("link.sock");
+    let link = SlowLink::new(at.clone(), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", at.display(), bin("hearth").display());
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    let size = e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["owner"].is_string()).then(|| p["panes"][&b]["pty"].clone()));
+    send(&c, &b, "seq 1 100; echo ready");
+    wait_server_text(&c, &b, "ready");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_same_screen(&mut e, &c, &b);
+    let hidden = e.dir.join("away.sock");
+    std::fs::rename(&at, &hidden).unwrap();
+    let deaf = UnixListener::bind(&at).unwrap();
+    link.cut();
+    e.wait(&c, "lost", |p| (p["connected"] == false).then_some(()));
+    let (o, _rx2) = e.client();
+    let sub = call(&o, "terminal.attach", json!({"block": b, "cols": 40, "rows": 12}))["sub"].clone();
+    call(&o, "block.own", json!({"block": b, "mode": "take"}));
+    call(&o, "terminal.resize", json!({"sub": sub, "cols": 40, "rows": 12}));
+    std::thread::sleep(Duration::from_millis(300));
+    // A command longer than a row, and changed at its start.
+    call(&o, "terminal.send_text", json!({"block": b, "text": "echo one two three four five six seven eight nine ten eleven twelve"}));
+    std::thread::sleep(Duration::from_millis(300));
+    call(&o, "terminal.send_text", json!({"block": b, "text": "\u{1}\u{4}\u{4}\u{4}\u{4}printf '%s '\u{5}; echo; echo done\r"}));
+    wait_server_text(&c, &b, "\ndone");
+    drop(o);
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::rename(&hidden, &at).unwrap();
+    drop(deaf);
+    e.wait(&c, "back", |p| (p["connected"] == true && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["pty"] == size).then_some(()));
+    e.act(&c, "test-type", json!({"text": "xy"}));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(pane_text(&e.probe(&c), &b).trim_end().ends_with("xy"));
+    assert_same_screen(&mut e, &c, &b);
+}
+
 /// `hearth attach` in a terminal like any other: what was there stays, and the
 /// prompt comes back below it.
 #[test]

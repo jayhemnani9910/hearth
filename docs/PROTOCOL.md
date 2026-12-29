@@ -105,7 +105,8 @@ connection's Data frames:
 
 1. `terminal.attach {block, cols?, rows?, resume?: {generation, offset}}`.
 2. If `resume` names the current generation and the offset is still
-   retained (4 MiB ring), the server sends Data from that offset.
+   retained (4 MiB ring), the server sends Data from that offset, unless
+   some of it was printed for another size than the viewer's.
 3. Otherwise it sends a Snapshot at `S`, followed by Data from `S`. Data
    offsets are contiguous: `offset == previous offset + previous length`.
 4. The client feeds the snapshot to a fresh emulator sized `cols × rows`.
@@ -124,7 +125,9 @@ connection's Data frames:
 
 The server answers color queries (OSC 4, 10, 11, 12). An app tells it the
 theme with `client.set {foreground, background}` (`#rrggbb`) and
-`client.set {palette}` (the 16 base colors); the last app to do so counts, for all terminals. A color the program set itself wins.
+`client.set {palette}` (the 16 base colors). A terminal gets the
+colors of the app that has its size, or else of the last app to do so. A color
+the program set itself wins.
 
 ## Size ownership
 
