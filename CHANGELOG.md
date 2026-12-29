@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A `font` that is not installed gave a proportional font; now it gives the monospace one.
+- After `less`, `vim` or `man`, a pane made narrower showed other rows than the server had, and others again when reopened.
+- After a dialog opened from the main menu, the keyboard stayed on the menu button instead of going back to the terminal.
+- A notification stayed on the desktop when its tab was looked at but another pane there had the keyboard.
 - Enter in the find bar ended the app when a script or another window had zoomed another pane over the one searched.
 - Switching to another session could change which tab the one left had open.
 - With more tabs than fit, a window opened with the tab bar scrolled away from the tab it showed.

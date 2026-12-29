@@ -704,6 +704,11 @@ impl Model {
             _ => {}
         }
         let was_alt = self.alt_screen();
+        if was_alt && [47, 1047, 1049].iter().any(|m| seq.is_dec_mode(false, *m)) {
+            // VTE takes the cursor along before it puts it back, and has all
+            // rows down to there from then on.
+            self.made = self.made.max(self.term.grid().cursor.point.line.0 as usize + 1);
+        }
         match seq {
             // Up and down stop at the end of the scroll region.
             Seq::Csi { private: None, inter, fin: fin @ (b'A' | b'B' | b'E' | b'F'), .. } if inter.is_empty() && self.scroll_region.is_some() => {

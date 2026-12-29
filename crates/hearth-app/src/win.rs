@@ -491,6 +491,25 @@ impl Win {
                 w.with(|w, s| w.seen(s));
             }
         });
+        // A dialog gives the keyboard back to what had it: the button of the
+        // menu it was opened from.
+        let w = Rc::downgrade(self);
+        ui.window.connect_visible_dialog_notify(move |window| {
+            if window.visible_dialog().is_some() {
+                return;
+            }
+            let w = w.clone();
+            glib::idle_add_local_once(move || {
+                let Some(w) = w.upgrade() else { return };
+                if w.ui.window.visible_dialog().is_none() && !w.in_search() {
+                    w.with(|w, s| {
+                        if let Some(b) = w.focused_block(s) {
+                            w.focus_pane(s, &b);
+                        }
+                    });
+                }
+            });
+        });
         // A closed menu leaves the keyboard on its button.
         for menu in [&ui.session_button, &ui.main_menu] {
             let w = Rc::downgrade(self);
@@ -1970,13 +1989,22 @@ impl Win {
     }
 
     /// The user looks at the selected tab: nothing there needs attention.
-    fn seen(&self, s: &State) {
+    fn seen(&self, s: &mut State) {
         if !self.ui.window.is_active() {
             return;
         }
         self.clear_attention(s);
-        if let (Some(app), Some(b)) = (self.ui.window.application(), self.focused_block(s)) {
+        let Some(app) = self.ui.window.application() else { return };
+        let mut shown = vec![];
+        if let Some(w) = self.focused_window(s).and_then(|w| s.window_view(&w)) {
+            match w["zoom"].as_str() {
+                Some(z) => shown.push(z.to_string()),
+                None => leaves(&w["layout"], &mut shown),
+            }
+        }
+        for b in shown {
             app.withdraw_notification(&format!("hearth-{b}-{}", s.host));
+            s.notified.retain(|n| !n.starts_with(&format!("{b}: ")));
         }
     }
 

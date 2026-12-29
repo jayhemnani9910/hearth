@@ -590,6 +590,81 @@ fn gui_find_survives_a_zoom_from_outside() {
 }
 
 #[test]
+fn gui_a_pane_has_the_rows_of_the_server_after_a_full_screen_program() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let long = "a-rather-long-command-line-that-will-wrap-when-the-pane-is-narrow-".repeat(2);
+    let script = format!("read x; echo {}; printf '\\033[?1049h\\033[99;1Hstatus\\033[?1049l'; exec cat", &long[..100]);
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    e.wait(&c, "its output", |p| pane_text(p, &b).contains("a-rather").then_some(()));
+    call(&c, "block.split", json!({"block": b, "direction": "right", "command": ["cat"]}));
+    e.wait(&c, "narrow", |p| p["panes"][&b]["cols"].as_u64().filter(|n| *n < 60 && p["panes"][&b]["pty"][0] == *n).map(|_| ()));
+    std::thread::sleep(Duration::from_millis(500));
+    let p = e.probe(&c);
+    assert_eq!(pane_text(&p, &b), server_text(&c, &b));
+}
+
+#[test]
+fn gui_the_keyboard_is_in_the_terminal_after_a_dialog_of_the_menu() {
+    // The rows of the menu: Rename Tab, Command Palette. A display each: the
+    // small client loses clicks after a first menu.
+    for (row, answer) in [(145, "new name\n"), (196, "\u{1b}")] {
+        let mut e = Env::new(None);
+        e.start_daemon();
+        let (c, _rx) = e.client();
+        let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+        let screen = Screen::new(e.display);
+        e.start_app(&["--remote-control"]);
+        e.wait_app(&c);
+        e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+        let (window, [_, _, w, _]) = screen.shown()[0];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let menu = loop {
+            assert!(Instant::now() < deadline, "no menu");
+            screen.click(window, (w - 160, 48), 1, 0);
+            std::thread::sleep(Duration::from_millis(1000));
+            if let Some(m) = screen.shown().into_iter().find(|s| s.0 != window && s.1[3] > 80) {
+                break m;
+            }
+        };
+        screen.click(menu.0, (menu.1[2] / 2, row), 1, 0);
+        e.wait(&c, "the dialog", |p| (p["dialog"] == true).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        for ch in answer.chars() {
+            screen.key(match ch { '\n' => 0xff0d, '\u{1b}' => 0xff1b, c => c as u32 }, 0);
+        }
+        e.wait(&c, "the terminal", |p| (p["dialog"] == false && p["panes"][&b]["focused"] == true).then_some(()));
+        screen.text("here");
+        wait_server_text(&c, &b, "here");
+    }
+}
+
+#[test]
+fn gui_looking_at_a_tab_takes_away_the_notifications_of_all_its_panes() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "read x; printf '\\033]7501;state=error:app=build\\033\\\\'; exec cat"]}));
+    let left = ids["block"].as_str().unwrap().to_string();
+    let right = call(&c, "block.split", json!({"block": left, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let other = call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "the other tab", |p| (p["panes"][&other]["sub"].is_u64() && p["panes"][&other]["focused"] == true).then_some(()));
+    call(&c, "terminal.send_text", json!({"block": left, "text": "\r"}));
+    let asked = |p: &Value| p["notified"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with(&format!("{left}: ")));
+    e.wait(&c, "a notification", |p| asked(p).then_some(()));
+    e.act(&c, "prev-tab", json!({}));
+    e.wait(&c, "its tab", |p| (p["panes"][&right]["focused"] == true).then_some(()));
+    e.wait(&c, "it is gone", |p| (!asked(p)).then_some(()));
+}
+
+#[test]
 fn gui_a_session_that_is_left_keeps_its_tab() {
     let mut e = Env::new(None);
     e.start_daemon();
