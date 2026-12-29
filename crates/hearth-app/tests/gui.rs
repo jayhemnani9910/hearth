@@ -563,6 +563,59 @@ fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
 }
 
 #[test]
+fn gui_find_survives_a_zoom_from_outside() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let script = json!(["sh", "-c", "echo MARK one; echo MARK two; exec cat"]);
+    let a = call(&c, "session.create", json!({"command": script}))["block"].as_str().unwrap().to_string();
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": script}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["focused"] == true && pane_text(p, &b).contains("MARK two") && pane_text(p, &a).contains("MARK two")).then_some(()));
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
+    screen.text("MARK");
+    e.wait(&c, "a match", |p| (p["panes"][&b]["selection"] == "MARK").then_some(()));
+    call(&c, "block.zoom", json!({"block": a, "zoom": true}));
+    e.wait(&c, "the zoom", |p| (p["panes"][&b]["mapped"] == false).then_some(()));
+    // Enter finds in the pane that is shown now.
+    screen.key(0xff0d, 0);
+    e.wait(&c, "a match there", |p| (p["panes"][&a]["selection"] == "MARK").then_some(()));
+    for action in ["copy", "select-all", "paste"] {
+        e.act(&c, action, json!({}));
+    }
+    e.probe(&c);
+}
+
+#[test]
+fn gui_a_session_that_is_left_keeps_its_tab() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let cat = json!(["cat"]);
+    let mut made = vec![];
+    for _ in 0..2 {
+        let first = call(&c, "session.create", json!({"command": cat}));
+        let tabs: Vec<Value> = (0..7).map(|_| call(&c, "window.create", json!({"session": first["session"], "command": cat}))).collect();
+        call(&c, "window.select", json!({"window": tabs[3]["window"]}));
+        made.push((first["session"].clone(), tabs[3].clone()));
+    }
+    e.start_app(&["--remote-control", "--session", made[0].0.as_str().unwrap()]);
+    e.wait_app(&c);
+    for i in 0..6 {
+        let (session, tab) = &made[i % 2];
+        e.act(&c, "switch-session-to", json!({"session": session}));
+        let b = tab["block"].as_str().unwrap();
+        e.wait(&c, "its tab", |p| (p["session"] == *session && p["panes"][b]["sub"].is_u64() && p["panes"][b]["focused"] == true).then_some(()));
+        for (session, tab) in &made {
+            assert_eq!(call(&c, "session.view", json!({"session": session}))["active_window"], tab["window"], "switch {i}");
+        }
+    }
+}
+
+#[test]
 fn gui_the_tab_bar_starts_at_the_tab_that_is_shown() {
     let mut e = Env::new(None);
     e.start_daemon();

@@ -1749,7 +1749,9 @@ impl Win {
             let Some(w) = weak.upgrade() else { return };
             let id = id.clone();
             w.with(move |w, s| {
-                if s.focused.as_deref() == Some(&id) {
+                // Tabs that close hand the keyboard on, also those of a session
+                // that is left; it keeps the tab it had.
+                if s.focused.as_deref() == Some(&id) || !s.panes.contains_key(&id) {
                     return;
                 }
                 if let Some(old) = s.focused.take().and_then(|o| s.panes.get(&o)) {
@@ -2096,6 +2098,12 @@ impl Win {
 
     pub fn focused_block(&self, s: &State) -> Option<String> {
         let shown = self.focused_window(s);
+        // Someone else's zoom may have hidden the one that had the keyboard,
+        // and VTE ends the app when it is to select text in a hidden one.
+        let zoom = shown.as_ref().and_then(|w| s.window_view(w)?["zoom"].as_str().map(String::from));
+        if zoom.as_ref().is_some_and(|z| s.panes.contains_key(z)) {
+            return zoom;
+        }
         // It may have been moved to another tab.
         if let Some(f) = s.focused.clone().filter(|b| s.panes.contains_key(b) && (shown.is_none() || s.window_of_block(b) == shown)) {
             return Some(f);
