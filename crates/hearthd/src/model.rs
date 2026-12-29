@@ -953,13 +953,13 @@ impl Model {
     /// Screen text, one line per row; `join` puts soft-wrapped rows back
     /// together into the line the program wrote.
     pub fn capture_text(&self, history: bool, join: bool) -> String {
-        self.text_from(line_range(self.term.grid(), history).start, join)
+        self.text_of(line_range(self.term.grid(), history), join)
     }
 
-    fn text_from(&self, top: i32, join: bool) -> String {
+    fn text_of(&self, lines: std::ops::Range<i32>, join: bool) -> String {
         let grid = self.term.grid();
         let mut out = String::new();
-        for l in top..grid.screen_lines() as i32 {
+        for l in lines {
             let row = &grid[Line(l)];
             let mut s = String::new();
             for c in 0..grid.columns() {
@@ -985,15 +985,25 @@ impl Model {
     /// True when `text` is on the screen, also where a long line wraps, or in
     /// what has gone into the scrollback since the last look. That is not known
     /// when the scrollback is full or the width has changed.
-    pub fn shows(&self, text: &str, last: &mut Option<(usize, usize)>) -> bool {
+    pub fn shows(&self, text: &str, last: &mut Option<Seen>) -> bool {
         let grid = self.term.grid();
-        let now = (grid.columns(), grid.history_size());
+        let newest = |back: usize| (back < grid.history_size()).then(|| self.text_of(-1 - back as i32..-(back as i32), false));
+        let now = Seen { cols: grid.columns(), rows: grid.screen_lines(), history: grid.history_size(), newest: newest(0) };
+        let since = |was: &Seen| {
+            let more = now.history.saturating_sub(was.history);
+            // `clear` empties the scrollback: all of it is new.
+            let cleared = now.history < was.history || more > 0 && was.newest.is_some() && newest(more) != was.newest;
+            if cleared && now.rows == was.rows { now.history } else { more }
+        };
         // A full-screen program has no scrollback; the shell's is as it was.
-        let before = if self.alt_screen() { None } else { last.replace(now) };
-        let gone = before.filter(|l| l.0 == now.0).map_or(0, |l| now.1.saturating_sub(l.1));
+        let gone = if self.alt_screen() { 0 } else { last.as_ref().filter(|l| l.cols == now.cols).map_or(0, since) };
+        if !self.alt_screen() {
+            *last = Some(now);
+        }
         let top = -(gone as i32);
-        let wraps = || (top..grid.screen_lines() as i32).any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
-        self.text_from(top, false).contains(text) || wraps() && self.text_from(top, true).contains(text)
+        let lines = top..grid.screen_lines() as i32;
+        let wraps = || lines.clone().any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
+        self.text_of(lines.clone(), false).contains(text) || wraps() && self.text_of(lines.clone(), true).contains(text)
     }
 
     pub fn capture_html(&self, history: bool) -> String {
@@ -1059,6 +1069,15 @@ fn cursor_bytes(grid: &Grid<Cell>, top: u16, out: &mut String) {
         out.push_str(&pen_cell_text(cell));
         out.push_str("\x1b[0m");
     }
+}
+
+/// What `Model::shows` saw, to know what is new the next time.
+pub struct Seen {
+    cols: usize,
+    rows: usize,
+    history: usize,
+    /// The newest line of the scrollback.
+    newest: Option<String>,
 }
 
 fn line_range(grid: &Grid<Cell>, history: bool) -> std::ops::Range<i32> {

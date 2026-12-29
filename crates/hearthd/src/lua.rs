@@ -162,11 +162,6 @@ impl Engine {
         self.loaded.lk().settings.clone()
     }
 
-    /// For a config with an error at the start: text was saved, so it is wanted.
-    pub fn keep_text(&self) {
-        self.loaded.lk().settings.restore_text = true;
-    }
-
     pub fn load_file(&self, path: PathBuf) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         let _ = self.tx.lk().send(Req::Load(path, tx));

@@ -123,10 +123,6 @@ pub fn write_text(core: &Core) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn text_saved() -> bool {
-    std::fs::read_dir(text_dir()).is_ok_and(|mut d| d.next().is_some())
-}
-
 pub fn remove_text() {
     let _ = std::fs::remove_dir_all(text_dir());
 }
@@ -150,7 +146,10 @@ fn rename_leaves(n: &mut Node, map: &HashMap<String, String>) {
 /// shell cannot start is left out. Err: none could, so nothing was restored
 /// and the caller must not overwrite the saved layout.
 pub fn restore(server: &Arc<Server>, saved: Saved) -> Result<usize, String> {
-    let with_text = server.lua.settings().restore_text;
+    // Whether it is wanted is not known with a mistake in the config: what is
+    // there is shown and stays, and nothing is written.
+    let unknown = server.lua.loaded().error.is_some();
+    let with_text = unknown || server.lua.settings().restore_text;
     let mut core = server.core.lk();
     core.s.next_id = core.s.next_id.max(saved.next_id);
     let mut count = 0;
@@ -174,6 +173,9 @@ pub fn restore(server: &Arc<Server>, saved: Saved) -> Result<usize, String> {
                 .or_else(|_| server.create_block_after(&mut core, &sess.id, &json!({}), before));
             match made {
                 Ok(b) => {
+                    if unknown {
+                        let _ = std::fs::rename(text_dir().join(&old), text_dir().join(&b.id));
+                    }
                     core.restored_from.insert(b.id.clone(), old.clone());
                     // Until the shell is somewhere, which it may never be.
                     if let Some(dir) = sb.and_then(|b| b.cwd.clone()) {

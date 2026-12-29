@@ -1597,9 +1597,23 @@ fn text_comes_back_after_a_restart_when_asked_for() {
                 let blocks = all["sessions"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_object().unwrap().keys());
                 let texts: String = blocks.map(|b| call(&c, "terminal.capture", json!({"block": b, "history": true}))["content"].to_string()).collect();
                 assert!(texts.contains("red-MARK") && texts.contains("under-MARK"), "{config}: {texts}");
+                // Nothing new is written while it is not known to be wanted.
+                call(&c, "session.create", json!({"command": sh("echo new-MARK; exec sleep 60")}));
+                std::thread::sleep(Duration::from_millis(300));
                 d.stop(libc::SIGTERM);
+                let saved: Vec<String> = std::fs::read_dir(&files).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+                assert_eq!(saved.iter().any(|t| t.contains("new-MARK")), config.ends_with("true }"), "{config}");
                 ended.push(d);
             }
+            // Turned off in a file with a mistake, then corrected: all gone.
+            let mut d = Daemon::start(dir.clone(), Some("hearth.set{ restore_text = false } oops()"), &[]);
+            let (c, _rx) = d.client();
+            assert!(files.exists());
+            std::fs::write(dir.join("cfg/config.lua"), "hearth.set{ restore_text = false }").unwrap();
+            call(&c, "config.reload", json!({}));
+            d.stop(libc::SIGTERM);
+            assert!(!files.exists());
+            ended.push(d);
         }
         // The program is gone, its screen and mouse mode too.
         assert!(!all.contains("in-vim-MARK") && !all.contains("?1000h"), "{all:?}");
@@ -2234,6 +2248,17 @@ fn wait_text_finds_what_scrolls_away() {
     wait_text(&c, &b, "100");
     let late = c.call("terminal.wait_text", json!({"block": b, "text": "old-MARK", "timeout_ms": 300}));
     assert_eq!(late.unwrap_err().code, "timeout");
+    // `clear` takes the scrollback along.
+    for lines in [60, 300] {
+        let v = new_session(&c, sh(&format!("seq 1 200; read x; printf '\\033[H\\033[2J\\033[3J'; echo cleared-MARK; seq 1 {lines}; read x")));
+        wait_text(&c, &v, "200");
+        let (c2, _rx2) = d.client();
+        let v2 = v.clone();
+        let waits = std::thread::spawn(move || c2.call("terminal.wait_text", json!({"block": v2, "text": "cleared-MARK", "timeout_ms": 3000})));
+        std::thread::sleep(Duration::from_millis(200));
+        call(&c, "terminal.send_text", json!({"block": v, "text": "\r"}));
+        waits.join().unwrap().unwrap();
+    }
     // Nor what was there before a full-screen program that ends meanwhile.
     let v = new_session(&c, sh("echo old-MARK; seq 1 100; printf '\\033[?1049hin-MARK'; sleep 1; printf '\\033[?1049l'; echo back; exec sleep 60"));
     wait_text(&c, &v, "in-MARK");

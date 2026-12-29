@@ -3500,23 +3500,26 @@ fn gui_reading_back_is_not_disturbed_by_another_viewer() {
     e.wait(&c, "a cleared screen", |p| pane_text(p, &b).starts_with("top").then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     assert_same_screen(&mut e, &c, &b);
-    // With a key, and with Take Size while reading back.
-    for take in [false, true] {
+    // With a key, with Take Size while reading back, and with an action that
+    // types once the other has let go.
+    for how in ["test-type", "take-size", "send-text"] {
         call(&o, "block.own", json!({"block": b, "mode": "take"}));
-        for less in [9, if take { 5 } else { 0 }] {
+        for less in [9, if how == "test-type" { 0 } else { 5 }] {
             call(&o, "terminal.resize", json!({"sub": sub, "cols": cols, "rows": rows - less}));
             e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"][1] == rows - less).then_some(()));
             std::thread::sleep(Duration::from_millis(200));
         }
-        if take {
+        if how == "take-size" {
             let p = e.probe(&c);
             screen.wheel(w, cell_at(&p, &b, 5, 5), true, 10);
             std::thread::sleep(Duration::from_millis(300));
-            e.act(&c, "take-size", json!({}));
-        } else {
-            e.act(&c, "test-type", json!({"text": "x"}));
+        } else if how == "send-text" {
+            call(&o, "terminal.detach", json!({"sub": sub}));
+            call(&o, "block.own", json!({"block": b, "mode": "release"}));
+            e.wait(&c, "the app's size", |p| (p["panes"][&b]["pty"] == size).then_some(()));
         }
-        e.wait(&c, "the app's size", |p| (p["panes"][&b]["owner"] == p["client_id"] && p["panes"][&b]["pty"] == size).then_some(()));
+        e.act(&c, how, json!({"text": "x"}));
+        e.wait(&c, "the app's size", |p| (p["panes"][&b]["pty"] == size).then_some(()));
         std::thread::sleep(Duration::from_millis(700));
         assert_same_screen(&mut e, &c, &b);
     }

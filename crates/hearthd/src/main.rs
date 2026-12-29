@@ -154,9 +154,6 @@ fn main() {
     let (server, notices) = Server::new(Options { socket: socket.clone(), auto_exit, persist: AtomicBool::new(persist), listen: Mutex::new(vec![]) });
     if let Err(e) = server.lua.load_file(config.clone()) {
         eprintln!("hearthd: config: {e} (continuing with defaults)");
-        if persist::text_saved() {
-            server.lua.keep_text();
-        }
     }
     let settings = server.lua.settings();
 
@@ -177,7 +174,7 @@ fn main() {
             }
         }
     }
-    if persist_ok {
+    if persist_ok && server.lua.loaded().error.is_none() {
         // Read by now, or not wanted any more.
         persist::remove_text();
     }

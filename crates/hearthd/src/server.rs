@@ -491,10 +491,16 @@ impl Server {
     pub fn save_and_stop_saving(&self) {
         let saving = self.saving.lk();
         self.persist(&saving);
-        if self.opts.persist.swap(false, Ordering::Relaxed) && self.lua.settings().restore_text {
+        if !self.opts.persist.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let config = self.lua.loaded();
+        if config.settings.restore_text {
             if let Err(e) = persist::write_text(&self.core.lk()) {
                 eprintln!("hearthd: cannot save the terminals' text: {e}");
             }
+        } else if config.error.is_none() {
+            persist::remove_text();
         }
     }
 

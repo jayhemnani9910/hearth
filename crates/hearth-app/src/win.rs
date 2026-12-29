@@ -2694,11 +2694,19 @@ impl Win {
             }
             "send-text" => {
                 if let Some(b) = block {
+                    if let Some(p) = s.panes.get_mut(&b) {
+                        // The server types it, which does not take the size.
+                        p.stale |= p.astray && p.at_pty_size();
+                    }
                     self.call_toast(s, "terminal.send_text", json!({"block": b, "text": args["text"].as_str().unwrap_or(""), "paste": args["paste"].as_bool().unwrap_or(false)}));
                 }
             }
             "send-keys" => {
                 if let Some(b) = block {
+                    if let Some(p) = s.panes.get_mut(&b) {
+                        // The server types it, which does not take the size.
+                        p.stale |= p.astray && p.at_pty_size();
+                    }
                     self.call_toast(s, "terminal.send_keys", json!({"block": b, "keys": args["keys"].clone()}));
                 }
             }
