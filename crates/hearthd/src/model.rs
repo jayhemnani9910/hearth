@@ -197,6 +197,38 @@ fn limit_marks(mut text: Vec<u8>, run: &mut usize) -> Vec<u8> {
 /// Bytes of a title that are kept.
 const MAX_TITLE: usize = 4096;
 
+/// Makes `t` narrower. The rows that lines then need more push the first ones
+/// into the history, also when there is empty space below. VTE, which the
+/// viewers use, keeps them on the screen: all that fit when nothing was in the
+/// history yet (and the screen never cleared, which fills it with empty rows),
+/// or else as many as were above the end of the cursor's line.
+fn narrow(t: &mut Term<Listener>, cols: u16, fresh: bool) {
+    let rows = t.screen_lines() as u16;
+    let fresh = fresh && t.grid().history_size() == 0;
+    let before = cursor_line_end(t.grid());
+    t.resize(size(cols, rows));
+    let grid = t.grid();
+    let end = cursor_line_end(grid);
+    let last = (0..rows as i32).rev().find(|l| (&grid[Line(*l)]).into_iter().any(|c| !is_blank(c))).unwrap_or(0).max(end);
+    let wanted = if fresh { grid.history_size() } else { (before - end).max(0) as usize };
+    let back = wanted.min(grid.history_size()).min((rows as i32 - 1 - last) as usize) as u16;
+    if back > 0 {
+        // Fewer rows drops the empty ones, more takes from the history.
+        t.resize(size(cols, rows - back));
+        t.resize(size(cols, rows));
+    }
+}
+
+/// The last row of the line the cursor is in, which may be wrapped.
+fn cursor_line_end(grid: &Grid<Cell>) -> i32 {
+    let last = Column(grid.columns() - 1);
+    let mut l = grid.cursor.point.line.0;
+    while l + 1 < grid.screen_lines() as i32 && grid[Line(l)][last].flags.contains(Flags::WRAPLINE) {
+        l += 1;
+    }
+    l
+}
+
 /// Contents (with up to `keep` history lines), saved cursor and cursor
 /// of a grid.
 fn screen_state(grid: &Grid<Cell>, keep: usize) -> String {
@@ -226,6 +258,8 @@ pub struct Model {
     /// Tab stops by column once a program changed them (the emulator keeps
     /// its own copy private); None while they are the usual every 8.
     tabs: Option<Vec<bool>>,
+    /// The primary screen was cleared as a whole (see `narrow`).
+    cleared: bool,
     /// Marks in a row so far (`limit_marks`).
     marks: usize,
     pub cwd: Option<String>,
@@ -257,6 +291,7 @@ impl Model {
             consumed: 0,
             scroll_region: None,
             tabs: None,
+            cleared: false,
             marks: 0,
             cwd: None,
             hostname: None,
@@ -323,6 +358,10 @@ impl Model {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        if (cols as usize) < self.term.columns() {
+            let fresh = !self.cleared;
+            self.with_primary(|t| narrow(t, cols, fresh));
+        }
         self.term.resize(size(cols, rows));
         self.scroll_region = None;
         if let Some(t) = &mut self.tabs {
@@ -410,6 +449,7 @@ impl Model {
                 _ => {}
             },
             Seq::Esc { inter, fin: b'H' } if inter.is_empty() => self.set_tab(true),
+            Seq::Csi { private: None, inter, fin: b'J', .. } if inter.is_empty() && seq.csi_params()[0] == 2 && !self.alt_screen() => self.cleared = true,
             Seq::Csi { private: Some(b'?'), params, fin: b'h' | b'l', .. } if params.as_slice() == b"2026" => {
                 // Synchronized output only affects rendering timing; the
                 // model applies updates immediately so snapshots stay exact.
@@ -476,6 +516,7 @@ impl Model {
             }
             Seq::Esc { inter, fin: b'c' } if inter.is_empty() => {
                 self.scroll_region = None;
+                self.cleared = false;
                 self.tabs = None;
                 self.stop_9_4 = false;
                 if self.status.reset() {

@@ -476,3 +476,25 @@ fn the_cursor_goes_where_viewers_put_it() {
     feed(&mut m, b"one\r\ntwo\x1b[1J\r\nthree");
     assert_eq!(m.capture_text(false, false).trim(), "three");
 }
+
+/// As VTE does, which is what the user sees while resizing.
+#[test]
+fn narrowing_keeps_the_first_rows_on_the_screen() {
+    let prompt = "0123456789abcdefgh\r\n$ ";
+    for (before, first) in [
+        // Nothing scrolled off yet: everything that fits stays.
+        ("", "0123456789"),
+        // After `clear` the rows above the cursor's line stay as many.
+        ("old\r\n\x1b[H\x1b[2J\x1b[3J", "abcdefgh"),
+    ] {
+        for (enter, leave) in [("", ""), ("\x1b[?1049h", "\x1b[?1049l")] {
+            let mut m = Model::new(20, 6, 50);
+            feed(&mut m, format!("{before}{prompt}{enter}").as_bytes());
+            m.resize(10, 6);
+            feed(&mut m, format!("{leave}x").as_bytes());
+            let text = m.capture_text(false, false);
+            assert_eq!(text.lines().next(), Some(first), "{before:?} {enter:?} {text:?}");
+            assert!(text.contains("$ x"), "{text:?}");
+        }
+    }
+}
