@@ -2810,6 +2810,31 @@ fn gui_tabs_that_wrap_do_not_put_a_program_in_the_wrong_row() {
     tabs_that_wrap("printf '\\033[?1049hfull'; read x; printf '\\033[?1049l'; ");
 }
 
+/// Nothing is fetched from the server when the rows are the same ones: with a
+/// long history on a slow link the first key would wait for it.
+#[test]
+fn gui_a_key_after_a_split_fetches_the_screen_only_when_rows_moved() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let sh = "for n in 1 2 3 4 5 6; do printf 'file-%d\\tother-%d\\tthird-%d\\n%0150d\\n' $n $n $n $n; done; printf 'prompt> '; exec cat";
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", sh]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| pane_text(p, &b).contains("prompt>").then_some(()));
+    e.act(&c, "split-right", json!({}));
+    e.wait(&c, "split", |p| (p["panes"].as_object()?.len() == 2 && p["panes"][&b]["cols"].as_i64()? < 70).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    e.act(&c, "focus-left", json!({}));
+    e.wait(&c, "focus", |p| (p["panes"][&b]["focused"] == true).then_some(()));
+    let before = e.probe(&c)["panes"][&b]["fed"][0].clone();
+    screen.text("xyz");
+    e.wait(&c, "what was typed", |p| pane_text(p, &b).contains("prompt> xyz").then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(e.probe(&c)["panes"][&b]["fed"][0], before);
+}
+
 fn tabs_that_wrap(program: &str) {
     let mut e = Env::new(None);
     e.start_daemon();
@@ -2828,6 +2853,8 @@ fn tabs_that_wrap(program: &str) {
     if !program.is_empty() {
         screen.key(0xff0d, 0);
         e.wait(&c, "the program gone", |p| pane_text(p, &b).contains("prompt>").then_some(()));
+        // The app has just asked the server, and asks again after 0.2 s.
+        std::thread::sleep(Duration::from_millis(300));
     }
     screen.key(0xff0d, 0);
     e.wait(&c, "the mark below the prompt", |p| pane_text(p, &b).contains("prompt>\nMARK").then_some(()));
