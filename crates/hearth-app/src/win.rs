@@ -286,8 +286,10 @@ struct Desk {
     said: u64,
     /// Its states were there before the app was.
     old: bool,
-    /// What each terminal says of itself: the reports behind its state.
-    states: HashMap<String, Vec<Value>>,
+    /// The reports of each terminal that are not news any more.
+    told: HashMap<String, Vec<Value>>,
+    /// Notifications sent (shown by the test probe).
+    sent: u64,
     /// On the desktop: whether it asks the user for something, and its text.
     shown: BTreeMap<String, (bool, String)>,
 }
@@ -1366,6 +1368,13 @@ impl Win {
                     p.pty = grid_size(d);
                     p.owner = d["owner"].as_str().map(String::from);
                     refresh_pane_header(p, &s.client_id);
+                    // Another viewer's size: rows go and come back here as
+                    // they do on the server.
+                    let (cols, rows) = (p.pty.0 as i64, p.pty.1 as i64);
+                    if p.owner.as_ref() != Some(&s.client_id) && cols > 1 && rows > 1 && p.term.is_mapped() {
+                        p.term.set_size(cols, rows);
+                        p.term.queue_resize();
+                    }
                 }
             }
             "terminal.lost" => {
@@ -1437,17 +1446,25 @@ impl Win {
     fn news(self: &Rc<Win>, s: &mut State, old: bool) {
         let mut now = HashMap::new();
         for (b, i) in s.sessions.values().filter_map(|v| v["blocks"].as_object()).flatten() {
-            // The reports behind the state name the agent and say why.
-            let of_state = i["status"].as_array().into_iter().flatten().filter(|r| r["state"] == i["status_summary"]);
-            now.insert(b.clone(), of_state.cloned().collect::<Vec<_>>());
+            let state = i["status_summary"].as_str().unwrap_or("").to_string();
+            now.insert(b.clone(), (state, i["status"].as_array().cloned().unwrap_or_default()));
         }
-        let is = |r: &Value, states: &[&str]| states.iter().any(|x| r["state"] == *x);
         let (news, answered) = DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
-            let new = |b: &str, r: &&Value| !old && is(r, &["blocked", "error", "done"]) && !desk.states.get(b).is_some_and(|was| was.contains(r));
-            let news: Vec<_> = now.iter().filter_map(|(b, v)| Some((b.clone(), v.iter().filter(|r| new(b, r)).max_by_key(|r| r["n"].as_u64())?.clone()))).collect();
-            let answered: Vec<_> = desk.shown.iter().filter(|(b, (asks, _))| *asks && !now.get(*b).is_some_and(|v| v.iter().any(|r| is(r, &["blocked"])))).map(|(b, _)| b.clone()).collect();
-            desk.states = now;
+            let answered: Vec<_> = desk.shown.iter().filter(|(b, (asks, _))| *asks && now.get(*b).is_none_or(|x| x.0 != "blocked")).map(|(b, _)| b.clone()).collect();
+            let was = std::mem::take(&mut desk.told);
+            let mut news = vec![];
+            for (b, (state, mut reports)) in now {
+                let known = |r: &Value| old || was.get(&b).is_some_and(|w| w.contains(r));
+                // The reports behind the state name the agent and say why.
+                let new = reports.iter().filter(|r| r["state"] == *state && !known(r)).max_by_key(|r| r["n"].as_u64());
+                if let Some(r) = new.filter(|_| matches!(&*state, "blocked" | "error" | "done")) {
+                    news.push((b.clone(), r.clone()));
+                }
+                // One that waits behind a more urgent one is told after it.
+                reports.retain(|r| r["state"] == *state || known(r));
+                desk.told.insert(b, reports);
+            }
             (news, answered)
         });
         for b in answered {
@@ -1483,6 +1500,12 @@ impl Win {
             "error" => format!("{title} reported an error"),
             _ => format!("{title} is done"),
         };
+        // The same is on the desktop already: said again, or with progress.
+        let text = format!("{head}{}", msg.as_ref().map(|m| format!(" | {m}")).unwrap_or_default());
+        let entry = (summary == "blocked", text);
+        if summary != "notify" && DESKS.with_borrow(|d| d.get(&s.host).is_some_and(|d| d.shown.get(block) == Some(&entry))) {
+            return;
+        }
         let n = gio::Notification::new(&head);
         if let Some(m) = &msg {
             n.set_body(Some(m));
@@ -1491,8 +1514,11 @@ impl Win {
         if let Some(app) = self.ui.window.application() {
             app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
-        let text = format!("{head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default());
-        DESKS.with_borrow_mut(|d| d.entry(s.host.clone()).or_default().shown.insert(block.to_string(), (summary == "blocked", text)));
+        DESKS.with_borrow_mut(|d| {
+            let desk = d.entry(s.host.clone()).or_default();
+            desk.sent += 1;
+            desk.shown.insert(block.to_string(), entry);
+        });
     }
 
     fn pane_visible_and_active(&self, s: &State, block: &str) -> bool {
@@ -2813,7 +2839,7 @@ impl Win {
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
             "find": {"text": self.ui.search_entry.text().to_string(), "open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": self.in_search()},
-            "active": self.ui.window.is_active(), "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": DESKS.with_borrow(|d| d.get(&s.host).map(|d| d.shown.iter().map(|(b, (_, text))| format!("{b}: {text}")).collect::<Vec<_>>())).unwrap_or_default(), "hosts": s.hosts, "config_loaded": !s.config.is_null(),
+            "active": self.ui.window.is_active(), "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": DESKS.with_borrow(|d| d.get(&s.host).map(|d| d.shown.iter().map(|(b, (_, text))| format!("{b}: {text}")).collect::<Vec<_>>())).unwrap_or_default(), "notified_times": DESKS.with_borrow(|d| d.get(&s.host).map_or(0, |d| d.sent)), "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "shown_tabs": self.ui.tab_view.n_pages(), "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),

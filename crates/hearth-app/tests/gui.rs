@@ -919,6 +919,32 @@ fn gui_what_is_typed_into_a_tab_not_looked_at_since_the_link_was_lost_arrives() 
     wait_server_text(&c, &a, "xy");
 }
 
+/// It would be lost.
+#[test]
+fn gui_a_session_chosen_without_a_connection_takes_no_typing() {
+    let mut e = Env::new(Some("hearth.bind('alt+j', 'switch-session')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"name": "one", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let b = call(&c, "session.create", json!({"name": "two", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let at = e.dir.join("link.sock");
+    let link = SlowLink::new(at.clone(), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", at.display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host, "--session", "one"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&a]["sub"].is_u64() && p["panes"][&a]["focused"] == true).then_some(()));
+    // Down for good.
+    std::fs::remove_file(&at).unwrap();
+    link.cut();
+    e.wait(&c, "lost", |p| (p["connected"] == false).then_some(()));
+    screen.key('j' as u32, ALT);
+    e.wait(&c, "the list", |p| p["palette"].as_array().filter(|l| !l.is_empty()).map(|_| ()));
+    screen.text("two\n");
+    let p = e.wait(&c, "the other session", |p| p["panes"][&b].is_object().then(|| p.clone()));
+    assert_eq!((&p["connected"], &p["panes"][&b]["input_enabled"]), (&json!(false), &json!(false)));
+}
+
 /// It never hears of a size that is back before it was told.
 #[test]
 fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
@@ -3346,6 +3372,60 @@ fn gui_each_question_is_told_with_its_own_text() {
     say(&c, &b, "state=blocked:msg=RGVwbG95Pw==");
     e.wait_app(&c);
     e.wait(&c, "the question after the restart", |p| (p["notified"].as_array()?.len() == 1).then_some(()).and(told(&b, "| Deploy?")(p)));
+}
+
+/// Scripts and hooks repeat themselves; the user is called once.
+#[test]
+fn gui_the_same_thing_is_told_once() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    let script = r#"while read -r x; do printf "\033]7501;$x\033\\"; done"#;
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--session", "s1"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then_some(()));
+    let mut n = 0;
+    let mut told = |what: &str, reports: &[&str], more: u64| {
+        for r in reports {
+            call(&c, "terminal.send_text", json!({"block": b, "text": format!("{r}\r")}));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        n += more;
+        assert_eq!(e.probe(&c)["notified_times"], n, "{what}");
+    };
+    told("said again", &["state=blocked:app=deploy"; 5], 1);
+    told("with progress", &["state=blocked:app=deploy:progress=10", "state=blocked:app=deploy:progress=20"], 0);
+    told("done, said again", &["state=clear", "state=done", "state=done"], 1);
+    // An old error behind the questions of another helper is not news.
+    let ask = ["state=blocked:id=x/2", "state=idle:id=x/2"];
+    told("an error, and three questions", &[&["state=clear", "state=error:id=x/1"][..], &ask, &ask, &ask].concat(), 4);
+    // One that ended meanwhile is.
+    told("done behind a question", &["state=clear", "state=blocked:id=x/2", "state=done:id=x/1", "state=idle:id=x/2"], 2);
+}
+
+#[test]
+fn gui_a_shell_has_the_rows_of_the_server_after_another_viewer_had_the_size() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 100; printf '\\033[H\\033[J'; echo top; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let size = e.wait(&c, "the app's size", |p| (p["panes"][&b]["owner"].is_string() && pane_text(p, &b).contains("top")).then(|| p["panes"][&b]["pty"].clone()));
+    let sub = call(&c, "terminal.attach", json!({"block": b, "cols": 80, "rows": 20}))["sub"].clone();
+    call(&c, "block.own", json!({"block": b, "mode": "take"}));
+    call(&c, "terminal.resize", json!({"sub": sub, "cols": 80, "rows": 20}));
+    e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"] == json!([80, 20])).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    e.act(&c, "test-type", json!({"text": "x"}));
+    e.wait(&c, "the app's size again", |p| (p["panes"][&b]["pty"] == size).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_same_screen(&mut e, &c, &b);
 }
 
 /// Random numbers that are the same for the same seed.

@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A second question in the same terminal, from another helper of an agent, was not told, or with the text of the first.
 - A click on a notification goes to a window that shows that host, when the one named shows another by now.
 - Closing the last window on a host takes its notifications away: nothing would have done so any more.
+- An old error or "done" was told again each time another helper in the same terminal had been answered.
+- After another viewer had sized a terminal, a shell showed other rows than the server had, and a menu drawn at the cursor came out in the wrong place.
 - With two windows open, one could take back a question the other had just told about.
 - After a pane had been smaller for a moment, `less`, `vim` or `nano` showed other rows than they should, and a shell was a few rows off from what the server had.
 - A click on a notification now shows a pane that another one, zoomed, was hiding.
