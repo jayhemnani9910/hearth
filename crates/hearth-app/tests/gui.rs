@@ -543,6 +543,31 @@ fn gui_what_is_typed_into_a_new_tab_at_once_arrives() {
     assert!(early > 0, "every pane was attached at once, so this shows nothing");
 }
 
+#[test]
+fn gui_the_tab_bar_starts_at_the_tab_that_is_shown() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let cat = json!(["cat"]);
+    let first = call(&c, "session.create", json!({"command": cat}));
+    for _ in 0..12 {
+        call(&c, "window.create", json!({"session": first["session"], "command": cat}));
+    }
+    call(&c, "window.select", json!({"window": first["window"]}));
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = first["block"].as_str().unwrap();
+    e.wait(&c, "attached", |p| (p["panes"][b]["sub"].is_u64() && p["panes"][b]["focused"] == true).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    // The leftmost one in the bar.
+    screen.click(screen.shown()[0].0, (70, 95), 1, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    let p = e.probe(&c);
+    let selected = p["tabs"].as_array().unwrap().iter().position(|t| t["selected"] == true);
+    assert_eq!(selected, Some(0));
+}
+
 /// Whether the shell asked for pastes to be marked is known with the snapshot.
 #[test]
 fn gui_lines_pasted_into_a_tab_that_opens_are_not_run() {
@@ -2105,7 +2130,7 @@ fn gui_closed_terminals_are_freed() {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    call(&c, "session.create", json!({"command": ["cat"]}));
+    let first = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     e.wait(&c, "attached", |p| (p["panes"].as_object()?.len() == 1).then_some(()));
@@ -2116,7 +2141,7 @@ fn gui_closed_terminals_are_freed() {
     let mut most = before;
     for _ in 0..4 {
         e.act(&c, "new-tab", json!({}));
-        let b = e.wait(&c, "a second tab", |p| p["panes"].as_object().filter(|o| o.len() == 2)?.iter().find(|(_, v)| v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()));
+        let b = e.wait(&c, "a second tab", |p| p["panes"].as_object().filter(|o| o.len() == 2)?.iter().find(|(id, v)| **id != first && v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()));
         send(&c, &b, "seq 1 20000; echo end-$((1+1))");
         e.wait(&c, "its output", |p| pane_text(p, &b).contains("end-2").then_some(()));
         most = most.max(held());

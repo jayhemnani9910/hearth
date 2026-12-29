@@ -33,6 +33,7 @@ const FIRST_RETRY: Duration = Duration::from_millis(500);
 pub struct Ui {
     pub window: adw::ApplicationWindow,
     pub tab_view: adw::TabView,
+    pub tab_bar: adw::TabBar,
     pub banner: adw::Banner,
     pub toasts: adw::ToastOverlay,
     pub title: adw::WindowTitle,
@@ -146,6 +147,15 @@ fn drop_zero_bytes(v: &mut Value) {
         Value::Object(o) => o.values_mut().for_each(drop_zero_bytes),
         _ => {}
     }
+}
+
+/// How far the tab bar is scrolled, when its tabs do not fit.
+fn tab_scroll(w: &gtk::Widget) -> Option<gtk::Adjustment> {
+    let own = w.dynamic_cast_ref::<gtk::Scrollable>().and_then(|s| s.hadjustment());
+    own.filter(|a| a.upper() > a.page_size()).or_else(|| {
+        let mut children = std::iter::successors(w.first_child(), |c| c.next_sibling());
+        children.find_map(|c| tab_scroll(&c))
+    })
 }
 
 /// The size a server reports, no larger than a server of ours makes it: VTE
@@ -1518,6 +1528,18 @@ impl Win {
         }
         self.syncing.set(false);
         let first = std::mem::replace(&mut s.first_show, false);
+        if first {
+            // The tab bar scrolls to the tabs as they come, before it knows
+            // its width. Put right when they have opened (200 ms).
+            let (bar, tabs) = (self.ui.tab_bar.clone(), self.ui.tab_view.clone());
+            glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                if let (Some(a), Some(page)) = (tab_scroll(bar.upcast_ref()), tabs.selected_page()) {
+                    let width = a.upper() / f64::from(tabs.n_pages());
+                    let left = width * f64::from(tabs.page_position(&page));
+                    a.clamp_page(left, left + width);
+                }
+            });
+        }
         let select = s.select_window.take().or_else(|| first.then(|| view["active_window"].as_str().map(String::from)).flatten());
         if let Some(wid) = select
             && let Some(p) = s.pages.get(&wid) {
@@ -2895,7 +2917,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.add_top_bar(&header);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
-    Ui { window, tab_view, banner, toasts, title, stack, session_button, main_menu, session_name, session_list, search, search_entry }
+    Ui { window, tab_view, tab_bar, banner, toasts, title, stack, session_button, main_menu, session_name, session_list, search, search_entry }
 }
 
 #[cfg(test)]
