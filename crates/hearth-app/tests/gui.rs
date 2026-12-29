@@ -579,6 +579,8 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     let mut e = Env::new(Some(
         "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right') hearth.bind('alt+p', 'prev-tab') hearth.bind('alt+m', 'new-session')",
     ));
+    // A name or a directory in the prompt could have the letters looked for.
+    std::fs::write(e.dir.join("home/.bashrc"), "PS1='$ '\n").unwrap();
     e.start_daemon();
     let (c, _rx) = e.client();
     let first = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
@@ -618,21 +620,21 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     // Two of them: the second one splits the pane the first one makes. Little
     // text, or it wraps there: what is typed before the shell runs is in front
     // of the prompt, and bash then wraps in another place than the terminal.
-    keys("ss", "71");
-    let right = shows("71");
+    keys("ss", "zx");
+    let right = shows("zx");
     assert_eq!([&first, &left, &mid, &right].into_iter().collect::<HashSet<_>>().len(), 4);
     keys("hh", "back");
     assert_eq!(shows("back"), mid);
     keys("l", "on");
-    keys("l", "8");
-    assert_eq!(shows("8"), right);
+    keys("l", "qj");
+    assert_eq!(shows("qj"), right);
     // Nothing there: it stays where it is.
-    keys("l", "93");
-    assert_eq!(shows("93"), right);
+    keys("l", "vk");
+    assert_eq!(shows("vk"), right);
     assert_eq!(server_text(&c, &first).trim(), "");
     // On to a new tab and back from it.
-    keys("np", "04");
-    assert_eq!(shows("04"), right);
+    keys("np", "wq");
+    assert_eq!(shows("wq"), right);
     // Keys that are no letters wait as well.
     screen.typed_at_once(&[('n' as u32, ALT), ('a' as u32, 0), (0xff51, 0), ('X' as u32, 0), ('q' as u32, 0)]);
     let arrow = shows("Xq");

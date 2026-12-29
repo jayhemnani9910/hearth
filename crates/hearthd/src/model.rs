@@ -1308,7 +1308,9 @@ fn write_row(grid: &Grid<Cell>, l: i32, more: bool, tabs: bool, out: &mut String
     let row = &grid[Line(l)];
     // A terminal wraps when the next character comes: not into an empty row.
     let next = Some(l + 1).filter(|l| more && written_to(grid, *l) > 0);
+    // A tab where a row has just wrapped goes to its start and no further.
     let mut skip = 0;
+    let wrapped = l > -(grid.history_size() as i32) && wraps(grid, l - 1);
     for c in 0..written_to(grid, l) {
         if c < skip {
             continue;
@@ -1324,7 +1326,7 @@ fn write_row(grid: &Grid<Cell>, l: i32, more: bool, tabs: bool, out: &mut String
         if wide(c) && !spacer(c + 1) || spacer(c) || leads {
             // Half of a wide character, the rest was overwritten.
             out.push(' ');
-        } else if let stop = (c / 8 + 1) * 8 && tabs && cell.c == '\t' && stop < cols && (c..stop).all(|c| is_blank(&row[Column(c)])) {
+        } else if let stop = (c / 8 + 1) * 8 && tabs && cell.c == '\t' && !(c == 0 && wrapped) && stop < cols && (c..stop).all(|c| is_blank(&row[Column(c)])) {
             out.push('\t');
             skip = stop;
         } else {

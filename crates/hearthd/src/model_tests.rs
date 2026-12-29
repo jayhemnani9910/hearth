@@ -202,13 +202,16 @@ fn a_tab_is_still_a_tab() {
     check("over", 40, 5, b"\tone\ttwo\rab\x1b[4Gc\r\n\t\x1b[3Gx", b"!", 1);
     check("color", 40, 5, b"\x1b[41m\ta\tb\x1b[0m\tc\x1b[44m\x1b[K\r\n\x1b[4m\td", b"\te", 1);
     check("edge", 20, 5, b"a\tb\tc\td\r\n0123456789012345\t\tz", b"\r\n\tf", 1);
-    for cols in [7, 11, 13, 30] {
-        let mut a = Model::new(20, 5, 100);
-        feed(&mut a, b"ab\tcd\tef gh\r\n\tx\ty\r\nend");
-        a.resize(cols, 5);
-        let mut b = Model::new(cols, 5, 100);
-        feed(&mut b, &a.snapshot());
-        assert_eq!(dump(&a), dump(&b), "{cols}");
+    check_at("after a wrap", 16, 5, b"0123456789012345 \x08\tx\r\n", b"!", &[22]);
+    for cols in 5..45 {
+        for text in ["ab\tcd\tef gh\r\n\tx\ty\r\nend", "0123456789012345\tx\r\n0123456789\t\tyy\r\nend"] {
+            let mut a = Model::new(30, 5, 100);
+            feed(&mut a, text.as_bytes());
+            a.resize(cols, 5);
+            let mut b = Model::new(cols, 5, 100);
+            feed(&mut b, &a.snapshot());
+            assert_eq!(dump(&a), dump(&b), "{cols}");
+        }
     }
 }
 

@@ -19,6 +19,7 @@ pub const QUEUE_BYTES: usize = 8 << 20;
 /// answer, 8 s at 1 Mbit/s. Output behind a snapshot waits for that as well,
 /// and may take as much more: given up, it would only ask for the next one.
 pub const LIVE_BYTES: usize = 1 << 20;
+const ROOM_BEHIND: usize = 4 << 20;
 /// Bytes of attach replies (snapshots, resumed output) allowed on top: a window
 /// asks for every pane of a tab at once, and may be on a slow link.
 pub const CATCH_UP_BYTES: usize = 128 << 20;
@@ -43,8 +44,6 @@ struct Waiting {
     ahead: usize,
     /// Bytes and frames of live output of each subscription.
     subs: HashMap<u32, (usize, usize)>,
-    /// Given up, and to be told once nothing of theirs waits.
-    lost: Vec<u32>,
 }
 
 impl Waiting {
@@ -58,11 +57,11 @@ impl Waiting {
             return true;
         }
         let mine = self.subs.get(&sub).copied().unwrap_or_default();
-        self.live + n > (LIVE_BYTES + self.ahead).min(most / 4 * 3) && mine.0 > 0 && self.subs.values().all(|s| s.0 <= mine.0)
+        self.live + n > LIVE_BYTES + self.ahead && mine.0 > 0 && self.subs.values().all(|s| s.0 <= mine.0)
             || self.frames >= QUEUE_FRAMES / 2 && mine.1 > 0 && self.subs.values().all(|s| s.1 <= mine.1)
     }
 
-    fn sent(&mut self, frame: &Frame, catch_up: bool) -> Vec<u32> {
+    fn sent(&mut self, frame: &Frame, catch_up: bool) {
         let n = frame_len(frame);
         self.frames -= 1;
         if catch_up {
@@ -80,8 +79,6 @@ impl Waiting {
         if self.frames == 0 {
             self.ahead = 0;
         }
-        let subs = &self.subs;
-        self.lost.extract_if(.., |s| !subs.contains_key(s)).collect()
     }
 }
 
@@ -173,7 +170,7 @@ impl ConnOut {
         w.frames += 1;
         if catch_up {
             w.catch_up += n;
-            w.ahead += n;
+            w.ahead = (w.ahead + n).min(ROOM_BEHIND);
         } else {
             w.live += n;
         }
@@ -213,7 +210,8 @@ impl ConnOut {
         let n = frame_len(frame);
         let mut w = self.waiting.lk();
         if w.too_much(sub, n) {
-            w.lost.push(sub);
+            let lost = json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "viewer queue overflow; re-attach for a fresh snapshot"}});
+            self.queue(&mut w, Frame::Json(lost), false);
             return false;
         }
         let f = match frame {
@@ -243,11 +241,7 @@ impl ConnOut {
                 if let Err(e) = buf.write_all(&bytes) {
                     break Err(e);
                 }
-                let lost = self.waiting.lk().sent(&frame, catch_up);
-                for sub in lost {
-                    let ev = Frame::Json(json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "viewer queue overflow; re-attach for a fresh snapshot"}}));
-                    let _ = buf.write_all(&proto::encode(&ev));
-                }
+                self.waiting.lk().sent(&frame, catch_up);
                 match rx.try_recv() {
                     Ok(q) => Queued { frame, catch_up } = q,
                     Err(_) => break Ok(()),
@@ -351,7 +345,7 @@ mod tests {
         for sub in [2, 3].repeat(500) {
             assert!(out.send_data(sub, &line(sub)), "{sub} pays");
         }
-        // Told once its last piece is out, not when all is.
+        // Told after its last piece.
         out.close("done");
         let mut bytes = Vec::new();
         out.run_writer(rx, &mut bytes);
@@ -365,8 +359,38 @@ mod tests {
             });
         }
         let told = seen.iter().position(|x| *x == 101).expect("told");
-        assert!(!seen[told..].contains(&1) && seen[told..].contains(&2), "{told} of {}", seen.len());
+        assert!(!seen[told..].contains(&1), "{told} of {}", seen.len());
         assert_eq!(seen.iter().filter(|x| **x > 100).count(), 1);
+    }
+
+    /// The same for many short pieces.
+    #[test]
+    fn the_terminal_with_most_pieces_waiting_pays() {
+        let (out, _rx) = ConnOut::new(1);
+        let piece = |sub| Frame::Data { sub, offset: 0, bytes: vec![b'x'] };
+        assert!(out.send_data(2, &piece(2)));
+        while out.send_data(1, &piece(1)) {}
+        assert!((0..1000).all(|_| out.send_data(2, &piece(2))));
+    }
+
+    /// A viewer knows nothing yet of a terminal it is told it has lost, if that
+    /// comes before the screen it asked for.
+    #[test]
+    fn a_terminal_is_lost_after_its_screen() {
+        let (out, rx) = ConnOut::new(1);
+        for sub in 0..QUEUE_FRAMES as u32 / 4 * 3 {
+            out.send_data(sub, &Frame::Data { sub, offset: 0, bytes: vec![b'x'] });
+        }
+        let new = 1 << 20;
+        out.send_catch_up(Frame::Snapshot { sub: new, offset: 0, bytes: vec![b's'; 10] });
+        assert!(!out.send_data(new, &Frame::Data { sub: new, offset: 0, bytes: vec![b'x'] }));
+        out.close("done");
+        let order: Vec<_> = rx.try_iter().filter_map(|q| match q.frame {
+            Frame::Snapshot { .. } => Some("screen"),
+            Frame::Json(v) if v["event"] == "terminal.lost" => Some("lost"),
+            _ => None,
+        }).collect();
+        assert_eq!(order, ["screen", "lost"]);
     }
 
     /// The room a snapshot made is gone when the output behind it is sent, also
@@ -374,7 +398,7 @@ mod tests {
     #[test]
     fn answers_do_not_get_slower_with_every_snapshot() {
         let (out, rx) = ConnOut::new(1);
-        out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 3_000_000] });
+        out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 12_000_000] });
         let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
         let mut most = 0;
         for _ in 0..1000 {
