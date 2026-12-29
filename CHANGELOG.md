@@ -110,7 +110,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth agent setup` crashed on unusual hooks, and could delete your own text from `AGENTS.md` when the end mark of its section was missing; it now stops and says so.
 - Arguments that are not UTF-8 crashed the commands.
 - Reattaching shifted the screen by a row after a line exactly as wide as the terminal with nothing under it, such as a long command being typed.
-- After a window got another size, the server's screen had other rows and the cursor in another place than the window: lines went missing on a reattach, and programs that ask for the cursor position (fzf, some prompts) drew in the wrong row.
+- After a window got another size, in one step or by a slow drag, the server's screen had other rows and the cursor in another place than the window: lines went missing on a reattach, and programs that ask for the cursor position (fzf, some prompts) drew in the wrong row.
 - The server's idea of the screen differed from what the app shows after a program left the full-screen view twice, inserted or deleted lines, cleared up to the second row, or moved the cursor against the end of a scroll region: a reattach moved the cursor, and programs that ask for its position got a wrong answer.
 - A program ringing the bell or setting its title in a loop (or a binary file printed to the terminal) cut off every viewer again and again, and the server's memory grew without limit.
 - `hearth kill`, `close-window` and `close-session` returned while the programs were still ending.

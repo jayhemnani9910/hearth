@@ -510,6 +510,8 @@ fn a_resize_leaves_the_rows_and_the_cursor_where_viewers_have_them() {
         (format!("$ {text}{text}\x1b[A\r"), (10, 6), "", "$ 01234567", "X"),
         // A menu below the cursor's line goes, not the line.
         (format!("\x1b[2J\x1b[H$ cmd\r\n{text}\r\n{text}\r\n{text}\r\n{text}\r\n{text}\x1b[1;6H"), (10, 6), "", "$ cmdX", "$ cmdX"),
+        // The blank after the prompt goes to the next row.
+        (format!("{text}\r\n123456789$ "), (10, 6), "", "0123456789", " X"),
         // The saved cursor stays with its text.
         (format!("{text}\r\n$ \x1b7\r\nmore"), (10, 6), "\x1b8", "0123456789", "$ X"),
         // Narrower and lower at once.
@@ -529,6 +531,84 @@ fn a_resize_leaves_the_rows_and_the_cursor_where_viewers_have_them() {
             }
         }
     }
+}
+
+#[test]
+fn a_line_is_one_row_again_after_narrow_and_wide() {
+    let mut m = Model::new(20, 6, 50);
+    feed(&mut m, b"\x1b[2J\x1b[H\x1b[3J0123456789abcdef$");
+    for cols in [10, 30] {
+        m.resize(cols, 6);
+    }
+    assert_eq!((m.term.grid().history_size(), m.term.grid().cursor.point), (0, Point::new(Line(0), Column(17))));
+    assert!(!wraps(m.term.grid(), 0));
+}
+
+#[test]
+fn a_prompt_is_whole_again_after_a_slow_drag() {
+    for reattach in [false, true] {
+        let mut m = Model::new(20, 6, 50);
+        feed(&mut m, b"some output\r\nuser@host:~$ ");
+        for cols in [13, 12, 11, 12, 13, 14, 20] {
+            m.resize(cols, 6);
+            if reattach {
+                let mut viewer = Model::new(cols, 6, 50);
+                viewer.advance(&m.snapshot());
+                assert_eq!(viewer.term.grid().cursor.point, m.term.grid().cursor.point);
+                m = viewer;
+            }
+        }
+        feed(&mut m, b"X");
+        assert_eq!(m.capture_text(false, false).trim_end(), "some output\nuser@host:~$ X", "{reattach}");
+    }
+}
+
+#[test]
+fn the_cursor_stays_on_its_character_through_resizes() {
+    let mut r = 1u32;
+    let mut next = |n: u32| {
+        r = r.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (r >> 16) % n
+    };
+    let mut checked = 0;
+    for case in 0..1500 {
+        let mut m = Model::new(40, 12, 200);
+        let mut text = ["", "\x1b[2J\x1b[H", "old\r\nrows\r\n\x1b[H\x1b[2J\x1b[3J"][next(3) as usize].to_string();
+        let lines = 1 + next(20);
+        // One that is on the screen, whatever wraps before it.
+        let marked = lines - 1 - next(lines.min(4));
+        for l in 0..lines {
+            for _ in 0..next(70) {
+                text.push_str(["a", "b", "é", "c ", "日"][next(5) as usize]);
+            }
+            if l == marked {
+                text.push_str("\x1b7M");
+            }
+            for _ in 0..next(20) {
+                text.push('d');
+            }
+            if l + 1 < lines {
+                text.push_str("\r\n");
+            }
+        }
+        feed(&mut m, format!("{text}\x1b8").as_bytes());
+        let under = |m: &Model| m.term.grid()[m.term.grid().cursor.point].c;
+        if under(&m) != 'M' {
+            continue;
+        }
+        let mut sizes = vec![];
+        for _ in 0..5 {
+            sizes.push((8 + next(60) as u16, 4 + next(16) as u16));
+            let (cols, rows) = *sizes.last().unwrap();
+            m.resize(cols, rows);
+            if !m.capture_text(false, false).contains('M') {
+                break; // Scrolled out, as the end of its line stays in view.
+            }
+            checked += 1;
+            assert_eq!(under(&m), 'M', "case {case}, {sizes:?}, {text:?}\n{}", m.capture_text(false, false));
+        }
+    }
+    assert!(checked > 2000, "{checked}");
 }
 
 #[test]
