@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A notification could be missing when its program asked for attention while the app was connecting.
+- After a program printed more than the app could show, some of its old output could stay on the screen or in the scrollback.
 - Output that came just as a tab was split or its panes moved did not show until the program printed more.
 - Focusing a pane that a zoomed one hides (`hearth focus`, Alt+arrow) gave the keyboard to a pane that could not be seen. It ends the zoom now.
 - When the pane in use was swapped into another tab, no pane had the keyboard and shortcuts acted on the hidden tab.

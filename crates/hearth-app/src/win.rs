@@ -181,6 +181,8 @@ pub struct State {
     first_show: bool,
     sessions: BTreeMap<String, Value>,
     seq: u64,
+    /// Events that came before the answer to `session.bootstrap`.
+    early_events: Option<Vec<Value>>,
     config: Value,
     /// Host bookmarks from this computer's own server. A remote server's list
     /// is never offered: an address can name a local command (`cmd:`).
@@ -319,6 +321,7 @@ impl Win {
                 first_show: true,
                 sessions: BTreeMap::new(),
                 seq: 0,
+                early_events: None,
                 config: Value::Null,
                 hosts: vec![],
                 keymap: Keymap::default(),
@@ -974,11 +977,24 @@ impl Win {
         // Before a session can be created, so its first program sees it.
         self.send_theme(s);
         self.load_config(s);
-        self.call(s, "session.bootstrap", json!({"subscribe": true}), |w, s, r| match r {
-            Ok(v) => w.on_bootstrap(s, v),
-            Err(e) => w.toast(s, &format!("bootstrap failed: {}", e.message)),
-        });
+        self.bootstrap(s);
         self.refresh_title(s);
+    }
+
+    /// Asks for everything there is, and from then on for what changes. Such
+    /// events can be here before the answer is.
+    fn bootstrap(self: &Rc<Win>, s: &mut State) {
+        s.early_events = Some(vec![]);
+        self.call(s, "session.bootstrap", json!({"subscribe": true}), |w, s, r| {
+            let early = s.early_events.take();
+            match r {
+                Ok(v) => w.on_bootstrap(s, v),
+                Err(e) => w.toast(s, &format!("bootstrap failed: {}", e.message)),
+            }
+            for v in early.into_iter().flatten() {
+                w.on_event(s, v);
+            }
+        });
     }
 
     /// Programs ask the server for the background color. An older server
@@ -1095,7 +1111,9 @@ impl Win {
                         p.term.set_size(cols, rows);
                     }
                     p.filter = QueryFilter::new();
-                    p.term.reset(true, true);
+                    // A reset in the stream, as VTE may have output from
+                    // before still to read, which `reset()` would leave.
+                    p.term.feed(b"\x18\x1bc");
                     p.term.feed(&p.filter.push(&bytes));
                     if resize {
                         p.term.queue_resize();
@@ -1145,16 +1163,16 @@ impl Win {
 
     fn on_event(self: &Rc<Win>, s: &mut State, v: Value) {
         if let Some(seq) = v["seq"].as_u64() {
+            if let Some(early) = &mut s.early_events {
+                early.push(v);
+                return;
+            }
             if seq <= s.seq {
                 return;
             }
             if seq != s.seq + 1 {
                 s.note(format!("event gap ({} -> {seq}); bootstrapping again", s.seq));
-                self.call(s, "session.bootstrap", json!({"subscribe": true}), |w, s, r| {
-                    if let Ok(v) = r {
-                        w.on_bootstrap(s, v);
-                    }
-                });
+                self.bootstrap(s);
                 return;
             }
             s.seq = seq;
@@ -2457,6 +2475,7 @@ impl State {
     /// Drops what belongs to one connection: calls without an answer, and
     /// the numbers of its terminal streams.
     fn forget_connection(&mut self) {
+        self.early_events = None;
         self.pending.clear();
         self.subs.clear();
         self.orphans.clear();

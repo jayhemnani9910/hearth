@@ -1104,6 +1104,29 @@ fn gui_p03_a_flood_ends_with_the_right_screen() {
     e.wait(&c, "goes on", |p| (p["panes"][&b]["text"].as_str()?.contains("still-42") && p["panes"][&b]["input_enabled"] == true).then_some(()));
 }
 
+/// The same in the full-screen view: nothing of it stays on the shell's screen.
+#[test]
+fn gui_p03_a_flood_in_the_full_screen_view_leaves_nothing_behind() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
+    send(&c, &b, "clear; echo before; printf '\\033[?1049h'; yes flood | head -c 30000000; echo all; sleep 2; printf '\\033[?1049l'; echo after-$((40+2))");
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "flood", "timeout_ms": 10000}));
+    // Too busy for a moment, so that it is cut off.
+    let app = e.app.as_ref().unwrap().id().to_string();
+    let signal = |s: &str| assert!(Command::new("kill").args([s, &app]).status().unwrap().success());
+    signal("-STOP");
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "all", "timeout_ms": 60000}));
+    signal("-CONT");
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "after-42", "timeout_ms": 60000}));
+    let text = e.wait(&c, "the end of it", |p| p["panes"][&b]["text"].as_str().filter(|t| t.contains("after-42")).map(String::from));
+    assert_eq!(e.probe(&c)["panes"][&b]["fed"][0], 2, "snapshots");
+    assert!(text.starts_with("before\nafter-42\n"), "{text}");
+}
+
 /// A slow link: the viewer is cut off for falling behind and the answer to
 /// its new attach takes a while. Ctrl-C typed meanwhile must arrive.
 #[test]
@@ -2267,8 +2290,14 @@ fn gui_the_header_by_mouse() {
     e.wait(&c, "the terminal again", |p| (p["keyboard"] == "VteTerminal").then_some(()));
     screen.text("typed-after\n");
     wait_server_text(&c, &left, "typed-after");
-    // This display loses clicks after a menu, for every GTK program.
-    e.act(&c, "test-session-menu", json!({}));
+    // This display loses clicks after a menu, for every GTK program, and now
+    // and then a menu opened right after another.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !e.probe(&c)["keyboard"].as_str().is_some_and(|k| k.starts_with("session:")) {
+        assert!(Instant::now() < deadline, "no menu");
+        e.act(&c, "test-session-menu", json!({}));
+        std::thread::sleep(Duration::from_millis(300));
+    }
     let one = first_session(&c)["id"].as_str().unwrap().to_string();
     let two = view(&c).as_array().unwrap().iter().find(|s| s["name"] == "two").unwrap()["id"].as_str().unwrap().to_string();
     // Choosing the one shown changes nothing: not even its stream.
@@ -2380,6 +2409,33 @@ fn gui_attention_ends_when_the_tab_is_shown() {
     screen.click(screen.shown()[0].0, (300, 400), 1, 0);
     call(&c, "window.close", json!({"window": other}));
     e.wait(&c, "seen", |p| (p["tabs"].as_array()?.len() == 1 && p["tabs"][0]["needs_attention"] == false).then_some(()));
+}
+
+/// Events come before the answer to the app's first question.
+#[test]
+fn gui_what_happens_while_the_app_connects_is_not_lost() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let s = call(&c, "session.create", json!({"command": ["cat"]}))["session"].clone();
+    e.start_app(&["--remote-control"]);
+    let connected = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|t| {
+        for _ in 0..4 {
+            let (c, _rx) = e.client();
+            let (s, connected) = (&s, &connected);
+            t.spawn(move || {
+                while !connected.load(Ordering::Relaxed) {
+                    call(&c, "session.rename", json!({"session": s, "name": "a"}));
+                }
+            });
+        }
+        e.wait_app(&c);
+        std::thread::sleep(Duration::from_millis(500));
+        connected.store(true, Ordering::Relaxed);
+    });
+    let p = e.wait(&c, "the tab", |p| (p["tabs"].as_array()?.len() == 1).then(|| p.clone()));
+    assert_eq!(p["log"], json!([]));
 }
 
 #[test]
