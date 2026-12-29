@@ -1514,7 +1514,7 @@ impl Win {
             let wid = self.focused_window(s);
             // One that is zoomed hides the others.
             let zoom = wid.as_ref().and_then(|w| s.window_view(w)).and_then(|w| w["zoom"].as_str().map(String::from));
-            s.focus_block = zoom.or_else(|| self.focused_block(s).filter(|b| s.window_of_block(b) == wid));
+            s.focus_block = zoom.or_else(|| self.focused_block(s));
         }
         if let Some(b) = s.focus_block.take() {
             if s.panes.contains_key(&b) {
@@ -1664,6 +1664,10 @@ impl Win {
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_child(Some(&term));
         root.append(&scroll);
+
+        // VTE stops reading what it was fed when its widget moves in the
+        // layout, until more comes. Setting this again makes it go on.
+        term.connect_map(|t| t.set_scrollback_lines(t.scrollback_lines()));
 
         let id = block.to_string();
         let weak = Rc::downgrade(self);
@@ -2029,12 +2033,12 @@ impl Win {
     // ------------------------------------------------------------ actions
 
     pub fn focused_block(&self, s: &State) -> Option<String> {
-        if let Some(f) = s.focused.clone().filter(|b| s.panes.contains_key(b)) {
+        let shown = self.focused_window(s);
+        // It may have been moved to another tab.
+        if let Some(f) = s.focused.clone().filter(|b| s.panes.contains_key(b) && (shown.is_none() || s.window_of_block(b) == shown)) {
             return Some(f);
         }
-        let page = self.ui.tab_view.selected_page()?.child();
-        let wid = s.window_of_holder(&page)?;
-        s.window_view(&wid)?["focus"].as_str().map(String::from)
+        s.window_view(&shown?)?["focus"].as_str().map(String::from)
     }
 
     fn focused_window(&self, s: &State) -> Option<String> {

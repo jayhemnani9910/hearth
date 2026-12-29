@@ -2280,6 +2280,54 @@ fn gui_the_header_by_mouse() {
     e.wait(&c, "the other session", |p| (p["session"] == two).then_some(()));
 }
 
+/// The pane in use is swapped into a tab that is not shown.
+#[test]
+fn gui_the_keyboard_stays_in_the_tab_that_is_shown() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let s = call(&c, "session.create", json!({}));
+    let first = s["block"].as_str().unwrap().to_string();
+    let second = call(&c, "window.create", json!({"session": s["session"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "the keyboard in the second tab", |p| (p["panes"][&second]["focused"] == true).then_some(()));
+    call(&c, "block.swap", json!({"block": first, "other": second}));
+    let p = e.wait(&c, "the keyboard in the pane that is there now", |p| (p["panes"][&first]["focused"] == true).then(|| p.clone()));
+    assert_eq!((&p["focused"], &p["panes"][&first]["mapped"]), (&json!(first), &json!(true)));
+    // Also when the tab has only just opened.
+    for _ in 0..5 {
+        let new = call(&c, "window.create", json!({"session": s["session"]}))["block"].as_str().unwrap().to_string();
+        call(&c, "block.swap", json!({"block": first, "other": new}));
+        std::thread::sleep(Duration::from_millis(300));
+        let p = e.probe(&c);
+        let focused = p["focused"].as_str().unwrap();
+        assert_eq!(p["panes"][focused]["mapped"], true, "{focused}");
+    }
+}
+
+/// VTE leaves what it has not read yet when its widget moves.
+#[test]
+fn gui_output_shows_when_the_layout_changes_at_once() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    // Prints nothing by itself after a resize, which would hide it.
+    let s = call(&c, "session.create", json!({"command": ["/bin/cat"]}));
+    let block = s["block"].as_str().unwrap().to_string();
+    let other = call(&c, "block.split", json!({"block": block, "direction": "right", "command": ["/bin/cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "both panes", |p| (p["panes"][&block]["mapped"] == true && p["panes"][&other]["mapped"] == true).then_some(()));
+    for i in 0..20 {
+        let mark = format!("mark-{i}-");
+        call(&c, "terminal.send_text", json!({"block": block, "text": format!("{mark}\r")}));
+        std::thread::sleep(Duration::from_millis(i % 10 * 2));
+        call(&c, "block.swap", json!({"block": block, "other": other}));
+        e.wait(&c, &mark, |p| (p["panes"][&block]["text"].as_str()?.matches(&mark).count() == 2).then_some(()));
+    }
+}
+
 #[test]
 fn gui_narrow_splits_come_to_rest() {
     let mut e = Env::new(None);
