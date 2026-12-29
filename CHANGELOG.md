@@ -45,6 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a lost connection, the first letters typed in a tab not looked at since were lost.
 - What is typed right after pasting no longer comes before what is pasted.
 - The find bar keeps the keyboard when the session shown is closed from elsewhere: letters and Enter went into the shell of the next one.
+- A second question in the same terminal, from another helper of an agent, was not told, or with the text of the first.
+- A click on a notification goes to a window that shows that host, when the one named shows another by now.
+- Closing the last window on a host takes its notifications away: nothing would have done so any more.
 - With two windows open, one could take back a question the other had just told about.
 - After a pane had been smaller for a moment, `less`, `vim` or `nano` showed other rows than they should, and a shell was a few rows off from what the server had.
 - A click on a notification now shows a pane that another one, zoomed, was hiding.

@@ -58,9 +58,9 @@ pub fn focus_from_notification(target: &str) {
     let (Some(id), Some(block), host) = (parts.next(), parts.next(), parts.next().unwrap_or("local").to_string()) else { return };
     let win = WINDOWS.with(|ws| {
         let ws = ws.borrow();
-        let its = ws.iter().find(|(i, _)| i.to_string() == id);
-        // That window was closed: another one on the host will do.
-        its.or_else(|| ws.iter().find(|(_, w)| w.st.try_borrow().is_ok_and(|s| s.host == host))).map(|(_, w)| w.clone())
+        let mut on_host = ws.iter().filter(|(_, w)| w.st.try_borrow().is_ok_and(|s| s.host == host));
+        // That window was closed or shows another host: another one will do.
+        on_host.clone().find(|(i, _)| i.to_string() == id).or_else(|| on_host.next()).map(|(_, w)| w.clone())
     });
     if let Some(w) = win {
         w.ui.window.present();
@@ -284,8 +284,10 @@ struct Desk {
     /// window that has just connected knows all states, but no messages.
     seq: u64,
     said: u64,
-    /// What each terminal says of itself: its state, and why.
-    states: HashMap<String, [String; 3]>,
+    /// Its states were there before the app was.
+    old: bool,
+    /// What each terminal says of itself: the reports behind its state.
+    states: HashMap<String, Vec<Value>>,
     /// On the desktop: whether it asks the user for something, and its text.
     shown: BTreeMap<String, (bool, String)>,
 }
@@ -1057,13 +1059,20 @@ impl Win {
         if !s.incarnation.is_empty() && s.incarnation != inc {
             s.note("server restarted: terminals start from a fresh snapshot".into());
         }
-        DESKS.with_borrow_mut(|d| {
+        let gone = DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
-            if desk.incarnation != inc {
-                (desk.incarnation, desk.seq, desk.said) = (inc.clone(), 0, 0);
-                desk.states.clear();
+            if desk.incarnation == inc {
+                return vec![];
             }
+            let old = desk.incarnation.is_empty();
+            let shown = std::mem::take(&mut desk.shown);
+            *desk = Desk { incarnation: inc.clone(), old, shown, ..Desk::default() };
+            desk.shown.keys().cloned().collect()
         });
+        // Its terminals have ended, and others can have their ids.
+        for b in gone {
+            self.take_back(s, &b);
+        }
         s.incarnation = inc;
         s.reason.clear();
         self.ui.banner.set_revealed(false);
@@ -1415,10 +1424,10 @@ impl Win {
     /// The same after everything was asked for: what is new since the last
     /// event. Seen for the first time, all of it is old.
     fn catch_up(self: &Rc<Win>, s: &mut State) {
-        let known = DESKS.with_borrow(|d| d.get(&s.host).map_or(0, |d| d.seq));
+        let (known, old) = DESKS.with_borrow_mut(|d| d.get_mut(&s.host).map_or((0, true), |d| (d.seq, std::mem::take(&mut d.old))));
         if s.seq >= known {
             self.hears_first(s, false);
-            self.news(s, known == 0);
+            self.news(s, old);
         }
     }
 
@@ -1428,26 +1437,25 @@ impl Win {
     fn news(self: &Rc<Win>, s: &mut State, old: bool) {
         let mut now = HashMap::new();
         for (b, i) in s.sessions.values().filter_map(|v| v["blocks"].as_object()).flatten() {
-            let state = i["status_summary"].as_str().unwrap_or("");
-            // The record behind the summary names the agent and says why.
-            let rec = i["status"].as_array().and_then(|r| r.iter().find(|x| x["state"] == state));
-            let text = |k: &str| rec.and_then(|r| r[k].as_str()).unwrap_or("").to_string();
-            now.insert(b.clone(), [state.to_string(), text("app"), text("msg")]);
+            // The reports behind the state name the agent and say why.
+            let of_state = i["status"].as_array().into_iter().flatten().filter(|r| r["state"] == i["status_summary"]);
+            now.insert(b.clone(), of_state.cloned().collect::<Vec<_>>());
         }
+        let is = |r: &Value, states: &[&str]| states.iter().any(|x| r["state"] == *x);
         let (news, answered) = DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
-            let told = |x: &[String; 3]| matches!(x[0].as_str(), "blocked" | "error" | "done");
-            let news: Vec<_> = now.iter().filter(|(b, x)| !old && told(x) && desk.states.get(*b) != Some(x)).map(|(b, x)| (b.clone(), x.clone())).collect();
-            let answered: Vec<_> = desk.shown.iter().filter(|(b, (asks, _))| *asks && now.get(*b).is_none_or(|x| x[0] != "blocked")).map(|(b, _)| b.clone()).collect();
+            let new = |b: &str, r: &&Value| !old && is(r, &["blocked", "error", "done"]) && !desk.states.get(b).is_some_and(|was| was.contains(r));
+            let news: Vec<_> = now.iter().filter_map(|(b, v)| Some((b.clone(), v.iter().filter(|r| new(b, r)).max_by_key(|r| r["n"].as_u64())?.clone()))).collect();
+            let answered: Vec<_> = desk.shown.iter().filter(|(b, (asks, _))| *asks && !now.get(*b).is_some_and(|v| v.iter().any(|r| is(r, &["blocked"])))).map(|(b, _)| b.clone()).collect();
             desk.states = now;
             (news, answered)
         });
         for b in answered {
             self.take_back(s, &b);
         }
-        for (b, [state, app, msg]) in news {
-            let some = |t: String| Some(t).filter(|t| !t.is_empty());
-            self.notify(s, &b, &state, some(app), some(msg));
+        for (b, r) in news {
+            let text = |k: &str| r[k].as_str().filter(|t| !t.is_empty()).map(String::from);
+            self.notify(s, &b, r["state"].as_str().unwrap_or(""), text("app"), text("msg"));
         }
     }
 

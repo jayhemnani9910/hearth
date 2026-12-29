@@ -86,6 +86,9 @@ Bus events: `session.changed`, `session.closed`, `terminal.title`,
 the terminal), `client.connected`, `client.disconnected`,
 `config.reloaded`, `server.stopping`.
 
+A status record has `n`, the number of the report it comes from (0.1.3 and older send none):
+the newest record has the highest, and the same report sent again has another.
+
 Per-connection events have no `seq` and travel in order with that
 connection's Data frames:
 

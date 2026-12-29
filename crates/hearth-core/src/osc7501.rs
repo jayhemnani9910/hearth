@@ -35,8 +35,9 @@ pub struct Record {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msg: Option<String>,
-    /// Monotonic update counter, used for least-recently-updated eviction.
-    #[serde(skip)]
+    /// Counts the reports of the terminal: which was last, and whether the same
+    /// was said again.
+    #[serde(rename = "n")]
     pub touched: u64,
 }
 

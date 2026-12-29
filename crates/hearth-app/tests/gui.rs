@@ -3294,6 +3294,60 @@ fn gui_a_tab_dropped_on_another_window_comes_back() {
     e.wait(&c, "the tab again", |p| (p["log"].as_array()?.iter().any(|l| l == "moving a tab") && p["shown_tabs"] == 2 && p["tabs"][0]["window"] == first.as_str()).then_some(()));
 }
 
+#[test]
+fn gui_each_question_is_told_with_its_own_text() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let script = r#"while read -r x; do printf "\033]7501;$x\033\\"; done"#;
+    let talker = |c: &Client| {
+        let v = call(c, "session.create", json!({"command": ["sh", "-c", script]}));
+        (v["session"].clone(), v["block"].as_str().unwrap().to_string())
+    };
+    let say = |c: &Client, b: &str, x: &str| call(c, "terminal.send_text", json!({"block": b, "text": format!("{x}\r")}));
+    let (one, _) = talker(&c);
+    let (two, b) = talker(&c);
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--session", one.as_str().unwrap()]);
+    e.wait_app(&c);
+    // What is there before the app is not news.
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then_some(()));
+    let told = |b: &str, end: &str| {
+        let (b, end) = (format!("{b}: "), end.to_string());
+        move |p: &Value| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap().starts_with(&b) && n.as_str().unwrap().ends_with(&end)).then_some(())
+    };
+    let nothing = |p: &Value| (p["notified"] == json!([])).then_some(());
+    // Seen, and asked once more with nothing in between.
+    for _ in 0..2 {
+        say(&c, &b, "state=blocked:kind=permission");
+        e.wait(&c, "the question", told(&b, "needs your attention"));
+        e.act(&c, "switch-session-to", json!({"session": two}));
+        e.wait(&c, "seen", nothing);
+        e.act(&c, "switch-session-to", json!({"session": one}));
+        e.wait(&c, "back", |p| (p["session"] == one).then_some(()));
+    }
+    // Two helpers in one terminal: "Deploy?" and "Drop table?".
+    say(&c, &b, "state=blocked:id=x/1:msg=RGVwbG95Pw==");
+    e.wait(&c, "the first", told(&b, "| Deploy?"));
+    say(&c, &b, "state=blocked:id=x/2:msg=RHJvcCB0YWJsZT8=");
+    e.wait(&c, "the second", told(&b, "| Drop table?"));
+    say(&c, &b, "state=clear");
+    e.wait(&c, "answered", nothing);
+    say(&c, &b, "state=done:id=x/1:msg=RGVwbG95Pw==");
+    e.wait(&c, "one is done", told(&b, "is done | Deploy?"));
+    say(&c, &b, "state=done:id=x/2:msg=RHJvcCB0YWJsZT8=");
+    e.wait(&c, "so is the other", told(&b, "is done | Drop table?"));
+    // Asked of a server that has just started, before the window is back.
+    kill(e.daemon.as_mut().unwrap());
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    talker(&c);
+    let (_, b) = talker(&c);
+    say(&c, &b, "state=blocked:msg=RGVwbG95Pw==");
+    e.wait_app(&c);
+    e.wait(&c, "the question after the restart", |p| (p["notified"].as_array()?.len() == 1).then_some(()).and(told(&b, "| Deploy?")(p)));
+}
+
 /// Random numbers that are the same for the same seed.
 struct Dice(u64);
 
@@ -3552,7 +3606,6 @@ fn gui_notifications_are_what_nobody_has_seen_yet() {
         } else if busy {
             unsafe { libc::kill(pid, libc::SIGSTOP) };
         }
-        let was = states.get(&b).copied().unwrap_or("");
         let name = match dice.of(8) {
             0 if live.len() > 3 => {
                 call(&c, "terminal.send_text", json!({"block": b, "text": "q\r"}));
@@ -3594,8 +3647,9 @@ fn gui_notifications_are_what_nobody_has_seen_yet() {
                             assert!(Instant::now() < end);
                             std::thread::sleep(Duration::from_millis(5));
                         }
-                        let new = states.insert(b.clone(), x) != Some(x);
-                        if new && !gone && !before.contains(&b) {
+                        // Said again, it is asked again.
+                        states.insert(b.clone(), x);
+                        if !gone && !before.contains(&b) {
                             match *x {
                                 "blocked" => _ = want.insert(b.clone(), "needs your attention"),
                                 "done" => _ = want.insert(b.clone(), "is done"),
@@ -3609,7 +3663,7 @@ fn gui_notifications_are_what_nobody_has_seen_yet() {
                 }
                 // Only what it is now was there to be asked for.
                 let now = states.get(&b).copied().unwrap_or("");
-                if gone && now != was {
+                if gone && says.iter().any(|x| *x != "m") {
                     match now {
                         "blocked" => _ = want.insert(b.clone(), "needs your attention"),
                         "done" => _ = want.insert(b.clone(), "is done"),
