@@ -498,3 +498,68 @@ fn narrowing_keeps_the_first_rows_on_the_screen() {
         }
     }
 }
+
+#[test]
+fn a_resize_leaves_the_rows_and_the_cursor_where_viewers_have_them() {
+    let text = "0123456789abcdefgh";
+    // (before, new size, after): the first row, and what `X` typed next is after.
+    for (before, (cols, rows), leave, first, typed) in [
+        // zsh clears below its prompt, which makes the empty rows count.
+        (format!("{text}\r\n$ \x1b[J"), (10, 6), "", "abcdefgh", "$ X"),
+        // The cursor in the middle of a wrapped command.
+        (format!("$ {text}{text}\x1b[A\r"), (10, 6), "", "$ 01234567", "X"),
+        // A menu below the cursor's line goes, not the line.
+        (format!("\x1b[2J\x1b[H$ cmd\r\n{text}\r\n{text}\r\n{text}\r\n{text}\r\n{text}\x1b[1;6H"), (10, 6), "", "$ cmdX", "$ cmdX"),
+        // The saved cursor stays with its text.
+        (format!("{text}\r\n$ \x1b7\r\nmore"), (10, 6), "\x1b8", "0123456789", "$ X"),
+        // Narrower and lower at once.
+        (format!("{text}\r\n{text}\r\n$ "), (10, 3), "", "0123456789", "$ X"),
+        // Wider: wrapped rows become one again.
+        (format!("{text}{text}{text}\r\n$ "), (60, 6), "", &*[text; 3].concat(), "$ X"),
+    ] {
+        for (enter, exit) in [("", ""), ("\x1b[?47h", "\x1b[?47l")] {
+            let mut m = Model::new(20, 6, 50);
+            feed(&mut m, format!("{before}{enter}").as_bytes());
+            m.resize(cols, rows);
+            feed(&mut m, format!("{exit}{leave}X").as_bytes());
+            let shown = m.capture_text(false, false);
+            assert!(shown.lines().any(|l| l.starts_with(typed)), "{before:?} {enter:?}: {shown:?}");
+            if rows == 6 {
+                assert!(shown.starts_with(first) || typed == "X" && shown.starts_with('X'), "{before:?} {enter:?}: {shown:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_resize_of_any_screen_keeps_the_cursor_in_it() {
+    for (n, start) in ["", "a\r\nb", "\x1b[?1049h", "\x1b[2;3r\x1b[?6h", "日本日本日本日本日本日本"].iter().enumerate() {
+        let mut m = Model::new(20, 6, 30);
+        feed(&mut m, start.as_bytes());
+        let mut r = n as u32 + 7;
+        for _ in 0..400 {
+            r = r.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let (cols, rows) = (1 + (r >> 8) % 45, 1 + (r >> 16) % 14);
+            m.resize(cols as u16, rows as u16);
+            feed(&mut m, [&b"word "[..], "é──".as_bytes(), b"\r\n", b"\x1b[A", b"\x1b[J", b"\x1b7", b"\x1b8", b"\x1b[30;40H"][(r >> 24) as usize % 8]);
+            let mut again = Model::new(m.cols(), m.rows(), 30);
+            again.advance(&m.snapshot());
+            assert_eq!(again.capture_text(false, false), m.capture_text(false, false));
+        }
+    }
+}
+
+#[test]
+fn modes_in_one_sequence_apply_in_order() {
+    let mut m = Model::new(10, 6, 50);
+    feed(&mut m, b"ab\r\ncd\x1b[?1049h\x1b[?6;1049lX");
+    assert_eq!(m.capture_text(false, false).trim_end(), "ab\ncdX");
+    // Up and down in a scroll region, with the cursor counted from its top.
+    let mut m = Model::new(10, 6, 50);
+    feed(&mut m, b"\x1b[2;4r\x1b[?6h\x1b[BX");
+    assert_eq!(m.capture_text(false, false).trim_end(), "\n\nX");
+    // A region of one row is ignored.
+    let mut m = Model::new(10, 6, 50);
+    feed(&mut m, b"\x1b[2;4r\x1b[5;5r\x1b[3;1H\x1b[9BX");
+    assert_eq!(m.capture_text(false, false).trim_end(), "\n\n\nX");
+}

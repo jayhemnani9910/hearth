@@ -5,7 +5,7 @@
 use crate::sync::Lock;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -197,46 +197,162 @@ fn limit_marks(mut text: Vec<u8>, run: &mut usize) -> Vec<u8> {
 /// Bytes of a title that are kept.
 const MAX_TITLE: usize = 4096;
 
-/// Makes `t` narrower. The rows that lines then need more push the first ones
-/// into the history, also when there is empty space below. VTE, which the
-/// viewers use, keeps them on the screen: all that fit when nothing was in the
-/// history yet (and the screen never cleared, which fills it with empty rows),
-/// or else as many as were above the end of the cursor's line.
-fn narrow(t: &mut Term<Listener>, cols: u16, fresh: bool) {
-    let rows = t.screen_lines() as u16;
-    let fresh = fresh && t.grid().history_size() == 0;
-    let before = cursor_line_end(t.grid());
-    t.resize(size(cols, rows));
+/// Gives the primary screen `t` another size the way VTE does, which the
+/// viewers use: lines are wrapped again, and when not all rows fit, some at the
+/// bottom go so that the cursor's line stays where it is, if it can. The
+/// emulator alone pushes the first rows out, also when there are empty ones.
+/// `made`: rows that exist also when nothing is in them (see `Model::made`).
+fn resize_primary(t: &mut Term<Listener>, cols: usize, rows: usize, made: usize) {
+    let old = t.screen_lines();
     let grid = t.grid();
-    let end = cursor_line_end(grid);
-    let last = (0..rows as i32).rev().find(|l| (&grid[Line(*l)]).into_iter().any(|c| !is_blank(c))).unwrap_or(0).max(end);
-    let wanted = if fresh { grid.history_size() } else { (before - end).max(0) as usize };
-    let back = wanted.min(grid.history_size()).min((rows as i32 - 1 - last) as usize) as u16;
-    if back > 0 {
-        // Fewer rows drops the empty ones, more takes from the history.
-        t.resize(size(cols, rows - back));
-        t.resize(size(cols, rows));
+    let cursor = grid.cursor.point;
+    let text_end = (0..old).rev().find(|l| filled(grid, *l as i32) > 0).map_or(0, |l| l + 1);
+    let unused = if grid.history_size() == 0 { old - text_end.max(made).max(cursor.line.0 as usize + 1).min(old) } else { 0 };
+    let at = rewrapped(grid, cursor.line.0, cursor.column.0 + grid.cursor.input_needs_wrap as usize, cols);
+    let saved = rewrapped(grid, grid.saved_cursor.point.line.0, grid.saved_cursor.point.column.0, cols);
+    let mut line_end = cursor.line.0 as usize + 1;
+    while line_end < old && wraps(grid, line_end as i32 - 1) {
+        line_end += 1;
+    }
+
+    // Else it makes rows for the cursor's empty ones before it.
+    t.grid_mut().cursor.point.column = Column(0);
+    t.grid_mut().cursor.input_needs_wrap = false;
+    // All rows there are, counted from the first in the history. With fewer
+    // than a screen the emulator adds empty ones.
+    let few = if t.grid().history_size() <= old * (cols / t.columns()) { row_count(t.grid(), cols) } else { usize::MAX };
+    t.resize(TermSize::new(cols, old));
+    let in_grid = t.grid().history_size() + old;
+    let all = in_grid.min(few);
+
+    let used = all - unused;
+    let top = if used <= rows {
+        0
+    } else {
+        let below = at.below - unused.min(at.below);
+        let moved_up = (line_end + below).saturating_sub(rows);
+        used - rows - (used - rows).min(below).min(moved_up)
+    };
+    // Rows after the last one to show go. Fewer rows drops them from the
+    // bottom while the cursor is at the top, more takes from the history.
+    let mut drop = in_grid.saturating_sub(top + rows);
+    while drop > 0 {
+        t.grid_mut().cursor.point.line = Line(0);
+        let n = drop.min(t.screen_lines() - 1);
+        if n == 0 {
+            let more = t.grid().history_size().min(old);
+            if more == 0 {
+                break;
+            }
+            t.resize(TermSize::new(cols, 1 + more));
+            continue;
+        }
+        t.resize(TermSize::new(cols, t.screen_lines() - n));
+        drop -= n;
+    }
+    // From the bottom, fewer rows pushes the first ones into the history.
+    t.grid_mut().cursor.point.line = Line(t.screen_lines() as i32 - 1);
+    t.resize(TermSize::new(cols, rows));
+
+    let place = |p: &Rewrapped| {
+        let line = (all as i32 - 1 - p.up as i32 - top as i32).clamp(0, rows as i32 - 1);
+        Point::new(Line(line), Column(p.column.min(cols - 1)))
+    };
+    let grid = t.grid_mut();
+    grid.cursor.point = place(&at);
+    grid.cursor.input_needs_wrap = at.column >= cols;
+    grid.saved_cursor.point = place(&saved);
+}
+
+/// Rows of the history and the screen when lines are wrapped at `cols`.
+fn row_count(grid: &Grid<Cell>, cols: usize) -> usize {
+    let (mut l, mut n) = (-(grid.history_size() as i32), 0);
+    while l < grid.screen_lines() as i32 {
+        let (rows, next, _) = rewrap_line(grid, l, cols, None);
+        n += rows;
+        l = next;
+    }
+    n
+}
+
+/// Where a place on the screen goes when lines are wrapped at another width.
+struct Rewrapped {
+    /// Rows from the bottom of the screen.
+    up: usize,
+    column: usize,
+    /// Rows below the line the place is in.
+    below: usize,
+}
+
+fn rewrapped(grid: &Grid<Cell>, line: i32, column: usize, cols: usize) -> Rewrapped {
+    let mut first = line;
+    while first > -(grid.history_size() as i32) && wraps(grid, first - 1) {
+        first -= 1;
+    }
+    let (rows, mut next, (row, column)) = rewrap_line(grid, first, cols, Some((line, column)));
+    let mut below = 0;
+    while next < grid.screen_lines() as i32 {
+        let (n, after, _) = rewrap_line(grid, next, cols, None);
+        below += n;
+        next = after;
+    }
+    Rewrapped { up: below + rows - 1 - row, column, below }
+}
+
+/// For the line that starts in row `l`: the rows it takes in `cols` columns,
+/// the row after it now, and the new row and column of `place`.
+fn rewrap_line(grid: &Grid<Cell>, mut l: i32, cols: usize, place: Option<(i32, usize)>) -> (usize, i32, (usize, usize)) {
+    let (mut row, mut col, mut found) = (0, 0, (0, 0));
+    loop {
+        let more = l + 1 < grid.screen_lines() as i32 && wraps(grid, l);
+        let text = filled(grid, l);
+        for c in 0..text {
+            let flags = grid[Line(l)][Column(c)].flags;
+            let width = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let skip = flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+            if !skip && col + width > cols {
+                row += 1;
+                col = 0;
+            }
+            if place == Some((l, c)) {
+                found = (row, col);
+            }
+            if !skip {
+                col += width;
+            }
+        }
+        if let Some((_, c)) = place.filter(|p| p.0 == l && p.1 >= text) {
+            found = (row, (col + c - text).min(cols));
+        }
+        l += 1;
+        if !more {
+            return (row + 1, l, found);
+        }
     }
 }
 
-/// The last row of the line the cursor is in, which may be wrapped.
-fn cursor_line_end(grid: &Grid<Cell>) -> i32 {
-    let last = Column(grid.columns() - 1);
-    let mut l = grid.cursor.point.line.0;
-    while l + 1 < grid.screen_lines() as i32 && grid[Line(l)][last].flags.contains(Flags::WRAPLINE) {
-        l += 1;
-    }
-    l
+fn wraps(grid: &Grid<Cell>, l: i32) -> bool {
+    grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE)
+}
+
+/// Columns of a row that hold something.
+fn filled(grid: &Grid<Cell>, l: i32) -> usize {
+    let cols = grid.columns();
+    if wraps(grid, l) { cols } else { (0..cols).rev().find(|c| !is_blank(&grid[Line(l)][Column(*c)])).map_or(0, |c| c + 1) }
 }
 
 /// Contents (with up to `keep` history lines), saved cursor and cursor
-/// of a grid.
-fn screen_state(grid: &Grid<Cell>, keep: usize) -> String {
+/// of a grid. `full`: also the empty rows at the end are there (see `Model::made`).
+fn screen_state(grid: &Grid<Cell>, keep: usize, full: bool) -> String {
     let mut out = String::new();
     out.push_str("\x1b[0m");
     let mut pen = Pen::default();
     write_grid(grid, keep, &mut out, &mut pen);
     pen.reset(&mut out);
+    let rows = grid.screen_lines();
+    if full && filled(grid, rows as i32 - 1) == 0 {
+        let _ = write!(out, "\x1b[{rows};1H\x1b[K\x1b[J");
+    }
     // Saved cursor (DECSC slot), with its rendition.
     let sc = &grid.saved_cursor;
     let _ = write!(out, "\x1b[{};{}H", sc.point.line.0 + 1, sc.point.column.0 + 1);
@@ -258,8 +374,9 @@ pub struct Model {
     /// Tab stops by column once a program changed them (the emulator keeps
     /// its own copy private); None while they are the usual every 8.
     tabs: Option<Vec<bool>>,
-    /// The primary screen was cleared as a whole (see `narrow`).
-    cleared: bool,
+    /// Rows of the primary screen that exist in VTE even if they are empty: a
+    /// new screen has none, clearing and scroll regions make them.
+    made: usize,
     /// Marks in a row so far (`limit_marks`).
     marks: usize,
     pub cwd: Option<String>,
@@ -291,7 +408,7 @@ impl Model {
             consumed: 0,
             scroll_region: None,
             tabs: None,
-            cleared: false,
+            made: 0,
             marks: 0,
             cwd: None,
             hostname: None,
@@ -358,11 +475,18 @@ impl Model {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        if (cols as usize) < self.term.columns() {
-            let fresh = !self.cleared;
-            self.with_primary(|t| narrow(t, cols, fresh));
-        }
+        let made = self.made;
+        self.with_primary(|t| resize_primary(t, cols.max(2) as usize, rows.max(1) as usize, made));
+        let cursor = &self.term.grid().cursor;
+        let column = cursor.point.column.0 + cursor.input_needs_wrap as usize;
         self.term.resize(size(cols, rows));
+        if self.alt_screen() {
+            // Lines are not wrapped again here, but the next character still
+            // goes where it would have gone, or to the next line.
+            let cursor = &mut self.term.grid_mut().cursor;
+            cursor.point.column = Column(column.min(cols as usize - 1));
+            cursor.input_needs_wrap = column >= cols as usize;
+        }
         self.scroll_region = None;
         if let Some(t) = &mut self.tabs {
             t.truncate(self.term.columns());
@@ -435,13 +559,30 @@ impl Model {
     }
 
     fn apply_seq(&mut self, seq: &Seq, raw: &[u8]) {
+        if let Seq::Csi { private: Some(b'?'), params, inter, fin: fin @ (b'h' | b'l') } = seq
+            && inter.is_empty()
+            && params.contains(&b';')
+        {
+            // Each mode for itself, in order.
+            for p in params.split(|b| *b == b';') {
+                let one = Seq::Csi { private: Some(b'?'), params: p.to_vec(), inter: vec![], fin: *fin };
+                self.apply_seq(&one, &[b"\x1b[?", p, &[*fin]].concat());
+            }
+            return;
+        }
         match seq {
             Seq::Csi { private: None, inter, fin: b'r', .. } if inter.is_empty() => {
                 let p = seq.csi_params();
                 let rows = self.rows();
                 let top = p.first().copied().filter(|v| *v > 0).unwrap_or(1) as u16;
                 let bot = p.get(1).copied().filter(|v| *v > 0).unwrap_or(rows as u32) as u16;
-                self.scroll_region = if top == 1 && bot >= rows || top >= bot { None } else { Some((top, bot.min(rows))) };
+                // One without two rows is ignored.
+                if top < bot {
+                    self.scroll_region = (top > 1 || bot < rows).then_some((top, bot.min(rows)));
+                    if self.scroll_region.is_some() && !self.alt_screen() {
+                        self.made = usize::MAX;
+                    }
+                }
             }
             Seq::Csi { private: None, inter, fin: b'g', .. } if inter.is_empty() => match seq.csi_params()[0] {
                 0 => self.set_tab(false),
@@ -449,7 +590,10 @@ impl Model {
                 _ => {}
             },
             Seq::Esc { inter, fin: b'H' } if inter.is_empty() => self.set_tab(true),
-            Seq::Csi { private: None, inter, fin: b'J', .. } if inter.is_empty() && seq.csi_params()[0] == 2 && !self.alt_screen() => self.cleared = true,
+            Seq::Csi { private: None, inter, fin: b'J', .. } if inter.is_empty() && matches!(seq.csi_params()[0], 0 | 2) && !self.alt_screen() => self.made = usize::MAX,
+            Seq::Csi { private: None, inter, fin: b'K', .. } if inter.is_empty() && !self.alt_screen() => {
+                self.made = self.made.max(self.term.grid().cursor.point.line.0 as usize + 1);
+            }
             Seq::Csi { private: Some(b'?'), params, fin: b'h' | b'l', .. } if params.as_slice() == b"2026" => {
                 // Synchronized output only affects rendering timing; the
                 // model applies updates immediately so snapshots stay exact.
@@ -516,7 +660,7 @@ impl Model {
             }
             Seq::Esc { inter, fin: b'c' } if inter.is_empty() => {
                 self.scroll_region = None;
-                self.cleared = false;
+                self.made = 0;
                 self.tabs = None;
                 self.stop_9_4 = false;
                 if self.status.reset() {
@@ -533,10 +677,11 @@ impl Model {
                 let line = self.term.grid().cursor.point.line.0 as u32 + 1;
                 let down = matches!(fin, b'B' | b'E');
                 let (inside, room) = if down { (line <= bottom as u32, (bottom as u32).saturating_sub(line)) } else { (line >= top as u32, line.saturating_sub(top as u32)) };
-                let n = seq.csi_params()[0].max(1).min(if inside { room } else { u32::MAX });
-                if n > 0 {
-                    self.parser.advance(&mut self.term, format!("\x1b[{n}{}", if down { 'B' } else { 'A' }).as_bytes());
-                }
+                let n = seq.csi_params()[0].max(1).min(if inside { room } else { self.rows() as u32 }) as i32;
+                let last = self.rows() as i32 - 1;
+                let cursor = &mut self.term.grid_mut().cursor;
+                cursor.point.line = Line((cursor.point.line.0 + if down { n } else { -n }).clamp(0, last));
+                cursor.input_needs_wrap = false;
                 if matches!(fin, b'E' | b'F') {
                     self.parser.advance(&mut self.term, b"\r");
                 }
@@ -614,11 +759,12 @@ impl Model {
     pub fn snapshot_within(&mut self, max: usize) -> Vec<u8> {
         let alt = self.alt_screen().then(|| {
             // The cursor stays where it was in the primary screen.
-            String::from("\x1b[?1049h\x1b[H") + &screen_state(self.term.grid(), 0)
+            String::from("\x1b[?1049h\x1b[H") + &screen_state(self.term.grid(), 0, false)
         });
+        let made = self.made;
         let mut keep = self.with_primary(|t| t.grid().history_size());
         loop {
-            let mut out = self.tab_bytes() + &self.with_primary(|t| screen_state(t.grid(), keep));
+            let mut out = self.tab_bytes() + &self.with_primary(|t| screen_state(t.grid(), keep, made == usize::MAX || t.grid().history_size() > 0));
             out.push_str(alt.as_deref().unwrap_or(""));
             self.modes(&mut out);
             if out.len() <= max || keep == 0 {
@@ -1031,12 +1177,10 @@ fn write_grid(grid: &Grid<Cell>, keep: usize, out: &mut String, pen: &mut Pen) {
     let lines: Vec<i32> = (-(grid.history_size().min(keep) as i32)..grid.screen_lines() as i32).collect();
     for (n, &l) in lines.iter().enumerate() {
         let row = &grid[Line(l)];
-        let wraps = |l: i32| grid[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let filled = |l: i32| if wraps(l) { cols } else { (0..cols).rev().find(|c| !is_blank(&grid[Line(l)][Column(*c)])).map_or(0, |c| c + 1) };
         // A terminal wraps when the next character comes: not into an empty row.
-        let next = lines.get(n + 1).copied().filter(|l| filled(*l) > 0);
-        let wrapped = wraps(l) && next.is_some();
-        for c in 0..filled(l) {
+        let next = lines.get(n + 1).copied().filter(|l| filled(grid, *l) > 0);
+        let wrapped = wraps(grid, l) && next.is_some();
+        for c in 0..filled(grid, l) {
             let cell = &row[Column(c)];
             let wide = |c: usize| row[Column(c)].flags.contains(Flags::WIDE_CHAR);
             let spacer = |c: usize| c < cols && row[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
