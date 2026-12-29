@@ -15,16 +15,21 @@ pub const ALT: i32 = 8;
 type Surfaces = Arc<Mutex<BTreeMap<i32, ([i32; 4], bool)>>>;
 
 pub struct Screen {
-    out: Arc<Mutex<TcpStream>>,
+    out: Arc<Mutex<Out>>,
     surfaces: Surfaces,
     started: Instant,
 }
 
-fn send(out: &Mutex<TcpStream>, words: &[i32]) {
+/// The way to the display, and the number of its last command.
+struct Out(TcpStream, i32);
+
+/// The second word of every message is that number.
+fn send(out: &Mutex<Out>, words: &[i32]) {
+    let mut out = out.lock().unwrap();
     // One masked binary message; a mask of zero leaves it as it is.
     let mut m = vec![0x82, 0x80 | (words.len() * 4) as u8, 0, 0, 0, 0];
-    words.iter().for_each(|w| m.extend(w.to_be_bytes()));
-    out.lock().unwrap().write_all(&m).unwrap();
+    words.iter().enumerate().for_each(|(i, w)| m.extend(if i == 1 { out.1 } else { *w }.to_be_bytes()));
+    out.0.write_all(&m).unwrap();
 }
 
 fn message(s: &mut impl Read) -> std::io::Result<Vec<u8>> {
@@ -48,7 +53,7 @@ fn message(s: &mut impl Read) -> std::io::Result<Vec<u8>> {
 }
 
 /// Follows the commands for a browser: answers what has to be answered.
-fn follow(m: &[u8], surfaces: &Surfaces, out: &Mutex<TcpStream>) {
+fn follow(m: &[u8], surfaces: &Surfaces, out: &Mutex<Out>) {
     let mut at = 0;
     let mut take = |n: usize| {
         at += n;
@@ -57,7 +62,7 @@ fn follow(m: &[u8], surfaces: &Surfaces, out: &Mutex<TcpStream>) {
     let mut left = m.len();
     while left > 0 {
         let op = take(1);
-        take(4);
+        out.lock().unwrap().1 = take(4);
         let mut used = 5;
         let mut surfaces = surfaces.lock().unwrap();
         let mut n16 = || {
@@ -65,7 +70,9 @@ fn follow(m: &[u8], surfaces: &Surfaces, out: &Mutex<TcpStream>) {
             take(2) as i16 as i32
         };
         match op {
-            1 => {}
+            // The end of a grab, and below its start: a menu keeps the mouse
+            // until it hears that it has let go.
+            1 => send(out, &[10, 0, 0]),
             2 => {
                 let id = n16();
                 surfaces.insert(id, ([n16(), n16(), n16(), n16()], false));
@@ -94,6 +101,7 @@ fn follow(m: &[u8], surfaces: &Surfaces, out: &Mutex<TcpStream>) {
                 n16();
                 used += 1;
                 take(1);
+                send(out, &[9, 0, 0]);
             }
             13 => {
                 take(4);
@@ -133,7 +141,7 @@ impl Screen {
             head.push(b[0]);
         }
         assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
-        let out = Arc::new(Mutex::new(s.try_clone().unwrap()));
+        let out = Arc::new(Mutex::new(Out(s.try_clone().unwrap(), 0)));
         let surfaces = Surfaces::default();
         let (o, su) = (out.clone(), surfaces.clone());
         std::thread::spawn(move || {

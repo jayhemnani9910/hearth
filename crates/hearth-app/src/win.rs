@@ -1886,7 +1886,7 @@ impl Win {
                     if prog.get() || resized || p.max_position() <= 0 || !p.is_mapped() || p.position() == position_at(p, r.get()) {
                         return;
                     }
-                    let ratio = p.position() as f64 / p.max_position() as f64;
+                    let ratio = p.position() as f64 / room(p) as f64;
                     r.set(ratio);
                     moves.set(true);
                     if let Some(t) = timer.take() {
@@ -2782,7 +2782,10 @@ impl Win {
             }
             "reload-config" => {
                 self.call(s, "config.reload", json!({}), |w, s, r| match r {
-                    Ok(v) if v["ok"] == true => w.toast(s, "Configuration reloaded"),
+                    Ok(v) if v["ok"] == true => match v["diagnostics"][0].as_str() {
+                        Some(d) => w.toast(s, &format!("Configuration reloaded, but: {d}")),
+                        None => w.toast(s, "Configuration reloaded"),
+                    },
                     Ok(v) => w.toast(s, &format!("config: {} (previous configuration kept)", v["error"].as_str().unwrap_or("load failed"))),
                     Err(e) => w.toast(s, &format!("config: {}", e.message)),
                 });
@@ -2867,7 +2870,7 @@ impl Win {
                 // Moves a divider through the same signal path as a mouse drag.
                 let (Some(wid), path) = (window, args["path"].as_str().unwrap_or("")) else { return };
                 if let Some(d) = s.pages.get(&wid).and_then(|p| p.dividers.iter().find(|d| d.path == path)) {
-                    let pos = (d.paned.max_position() as f64 * args["ratio"].as_f64().unwrap_or(0.5)).round() as i32;
+                    let pos = (room(&d.paned) as f64 * args["ratio"].as_f64().unwrap_or(0.5)).round() as i32;
                     d.paned.set_position(pos);
                 }
             }
@@ -2971,7 +2974,7 @@ impl Win {
             .map(|i| {
                 let page = self.ui.tab_view.nth_page(i);
                 let wid = s.window_of_holder(&page.child()).unwrap_or_default();
-                let dividers: Vec<Value> = s.pages.get(&wid).map(|p| p.dividers.iter().map(|d| json!({"path": d.path, "ratio": d.ratio.get(), "position": d.paned.position(), "max": d.paned.max_position()})).collect()).unwrap_or_default();
+                let dividers: Vec<Value> = s.pages.get(&wid).map(|p| p.dividers.iter().map(|d| json!({"path": d.path, "ratio": d.ratio.get(), "position": d.paned.position(), "max": room(&d.paned)})).collect()).unwrap_or_default();
                 json!({
                     "window": wid, "title": page.title().to_string(), "selected": page.is_selected(),
                     "loading": page.is_loading(), "needs_attention": page.needs_attention(),
@@ -3166,8 +3169,13 @@ fn ratio_at(node: &Value, path: &str) -> Option<f64> {
 
 /// Where a ratio puts the divider: on a pixel, and leaving both sides room.
 fn position_at(p: &gtk::Paned, ratio: f64) -> i32 {
-    let max = p.max_position();
-    ((max as f64 * ratio).round() as i32).max(p.min_position()).min(max)
+    ((room(p) as f64 * ratio).round() as i32).max(p.min_position()).min(p.max_position())
+}
+
+/// What both sides share. GTK's furthest position leaves out the least that
+/// the second one needs; before the first layout it is the largest number.
+fn room(p: &gtk::Paned) -> i32 {
+    p.max_position().saturating_add(p.end_child().map_or(0, |c| c.measure(p.orientation(), -1).0))
 }
 
 fn apply_ratio(p: &gtk::Paned, ratio: f64) {
@@ -3406,6 +3414,8 @@ fn build_ui(app: &adw::Application) -> Ui {
     for (icon, tip, up) in [("go-up-symbolic", "Older (Enter)", true), ("go-down-symbolic", "Newer (Shift+Enter)", false)] {
         let b = gtk::Button::from_icon_name(icon);
         b.set_tooltip_text(Some(tip));
+        // The entry keeps the keyboard: it takes Escape, and what is pasted.
+        b.set_focus_on_click(false);
         let e = search_entry.clone();
         // The same signals as the keys.
         b.connect_clicked(move |_| if up { e.emit_activate() } else { e.emit_by_name("next-match", &[]) });

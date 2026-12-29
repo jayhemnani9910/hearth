@@ -160,6 +160,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
 - Ctrl+Home and Ctrl+End, also with Shift, changed or moved the tab instead of reaching the program.
+- A new split was not half and half (13 and 18 rows of 33), and Balance did not make panes alike.
+- After a click on an arrow of the find bar Escape did not close it, and Paste went into the terminal.
+- "Configuration reloaded" is no longer all it says when a line of config.lua was not taken.
 - Escape did not close the command palette.
 - What was typed right after the command palette, the session list or a rename box opened was lost.
 - A program that switched to the full-screen view and back over and over, with a long history, held up every terminal and command for many seconds.

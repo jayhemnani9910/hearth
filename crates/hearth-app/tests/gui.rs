@@ -2810,6 +2810,67 @@ fn gui_tabs_that_wrap_do_not_put_a_program_in_the_wrong_row() {
     tabs_that_wrap("printf '\\033[?1049hfull'; read x; printf '\\033[?1049l'; ");
 }
 
+#[test]
+fn gui_a_split_is_half_and_balance_makes_panes_alike() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    for (action, panes, size) in [("split-down", 2, "rows"), ("split-down", 3, ""), ("balance", 3, "rows"), ("new-tab", 1, ""), ("split-right", 2, "cols")] {
+        e.act(&c, action, json!({}));
+        e.wait(&c, action, |p| {
+            let there: Vec<_> = p["panes"].as_object()?.values().filter(|x| x["mapped"] == true && x["sub"].is_u64()).collect();
+            let sizes: Vec<i64> = there.iter().filter_map(|x| x[size].as_i64()).collect();
+            (there.len() == panes && sizes.iter().max().zip(sizes.iter().min()).is_none_or(|(a, b)| a - b <= 1)).then_some(())
+        });
+    }
+}
+
+/// Escape would do nothing, and what is pasted would go into the shell.
+#[test]
+fn gui_the_find_bar_keeps_the_keyboard_after_a_click_on_its_arrows() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq -f row-%g 200; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| pane_text(p, &b).contains("row-200").then_some(()));
+    let window = screen.shown()[0].0;
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the bar", |p| (p["find"]["focused"] == true).then_some(()));
+    screen.text("row-1");
+    let found = |p: &Value| Some((p["panes"][&b]["scroll"].clone(), p["panes"][&b]["selected"] == true)).filter(|f| f.1);
+    e.wait(&c, "typed", |p| (p["find"]["text"] == "row-1").then_some(()));
+    // The bar slides open first.
+    std::thread::sleep(Duration::from_millis(600));
+    screen.click(window, (685, 135), 1, 0);
+    e.wait(&c, "found", |p| found(p));
+    assert_eq!(e.probe(&c)["find"]["focused"], true);
+    screen.key(0xff1b, 0);
+    e.wait(&c, "closed", |p| (p["find"]["open"] == false).then_some(()));
+}
+
+#[test]
+fn gui_a_reload_tells_what_it_did_not_take() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    for (config, told) in [("hearth.set{ background = 'blue' }", "Configuration reloaded, but: "), ("", "Configuration reloaded")] {
+        std::fs::write(e.dir.join("cfg/config.lua"), config).unwrap();
+        e.act(&c, "reload-config", json!({}));
+        let last = |p: &Value| p["log"].as_array()?.last()?.as_str().map(String::from);
+        let said = e.wait(&c, "the message", |p| last(p).filter(|l| if config.is_empty() { l == told } else { l.starts_with(told) }));
+        assert!(config.is_empty() || said.contains("background"), "{said}");
+    }
+}
+
 /// A dialog shows its content two frames after it opens. What is typed until
 /// then belongs to it.
 #[test]
@@ -3313,14 +3374,8 @@ fn gui_the_header_by_mouse() {
     e.wait(&c, "the terminal again", |p| (p["keyboard"] == "VteTerminal").then_some(()));
     screen.text("typed-after\n");
     wait_server_text(&c, &left, "typed-after");
-    // This display loses clicks after a menu, for every GTK program, and now
-    // and then a menu opened right after another.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !e.probe(&c)["keyboard"].as_str().is_some_and(|k| k.starts_with("session:")) {
-        assert!(Instant::now() < deadline, "no menu");
-        e.act(&c, "test-session-menu", json!({}));
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    screen.click(window, (45, 48), 1, 0);
+    e.wait(&c, "the menu again", |p| p["keyboard"].as_str().filter(|k| k.starts_with("session:")).map(|_| ()));
     let one = first_session(&c)["id"].as_str().unwrap().to_string();
     let two = view(&c).as_array().unwrap().iter().find(|s| s["name"] == "two").unwrap()["id"].as_str().unwrap().to_string();
     // Choosing the one shown changes nothing: not even its stream.
