@@ -26,7 +26,8 @@ const CSS: &str = "
 
 fn main() {
     let mut args = vec![];
-    for a in std::env::args().skip(1) {
+    for a in std::env::args_os().skip(1) {
+        let Ok(a) = a.into_string() else { usage() };
         match a.as_str() {
             "--version" => {
                 println!("hearth-app {}", env!("CARGO_PKG_VERSION"));

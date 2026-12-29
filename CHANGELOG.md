@@ -88,6 +88,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A viewer that was stopped (not closed) kept its connection, and the size of its terminals, for ever.
 - Programs started by the config with `os.execute` could not be ended with `kill`.
 - A second server started by hand with only another socket restored and overwrote the first one's saved layout.
+- Typing jumped to another pane when a pane was added or closed from outside the app (`hearth split`, a coding agent, a program that ended).
+- Messages and the banner were empty when their text had `<` or `&` in it, such as most config errors.
+- A tab dropped on the tab bar of another Hearth window was stuck there; it now goes back.
+- A clicked notification did nothing when its window was closed, though another one was open, and one came for a terminal that was in view in another window.
+- Choosing a session that had just closed showed "No session" though others were open.
+- `hearth attach` hung for half a minute when detaching from a dead connection, and left mouse reporting and the full-screen view on when it was ended by a signal.
+- `hearth attach` lost its detach key when a program asked for other key codes, and with its output in a pipe it made the terminal 80x24 for everyone.
+- `hearth lua FILE` kept options and `--` from the script.
+- `hearth agent setup` crashed on unusual hooks, and could delete your own text from `AGENTS.md` when the end mark of its section was missing; it now stops and says so.
+- Arguments that are not UTF-8 crashed the commands.
 - A program ringing the bell or setting its title in a loop (or a binary file printed to the terminal) cut off every viewer again and again, and the server's memory grew without limit.
 - `hearth kill`, `close-window` and `close-session` returned while the programs were still ending.
 - The attention mark of a tab stayed after the window was looked at again, and so did its desktop notification.

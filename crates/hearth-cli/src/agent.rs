@@ -131,7 +131,7 @@ fn remove_hooks(v: &mut Value, which: &[(&str, &str)]) {
         // get_mut, not indexing: indexing a mutable Value inserts nulls.
         if let Some(groups) = v.get_mut("hooks").and_then(|h| h.get_mut(*event)).and_then(|g| g.as_array_mut()) {
             for g in groups.iter_mut() {
-                if let Some(hs) = g["hooks"].as_array_mut() {
+                if let Some(hs) = g.get_mut("hooks").and_then(|h| h.as_array_mut()) {
                     hs.retain(|h| h["command"] != *cmd);
                 }
             }
@@ -157,9 +157,16 @@ fn agents_md(path: &Path, install: bool) -> Result<Option<String>, String> {
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let section = format!("{MARK_BEGIN}\n## Hearth terminal\n\n{GUIDE}{MARK_END}\n");
-    let existing = match (text.find(MARK_BEGIN), text.find(MARK_END)) {
-        (Some(a), Some(b)) if b > a => Some((a, b + MARK_END.len())),
-        _ => None,
+    let existing = match text.find(MARK_BEGIN) {
+        Some(a) => {
+            let rest = &text[a + MARK_BEGIN.len()..];
+            // Without its end, what follows may be the user's own.
+            match rest.find(MARK_END) {
+                Some(b) if !rest[..b].contains(MARK_BEGIN) => Some((a, a + MARK_BEGIN.len() + b + MARK_END.len())),
+                _ => return Err(format!("{}: the Hearth section has no end ({MARK_END}); not touching it", path.display())),
+            }
+        }
+        None => None,
     };
     let out = match (install, existing) {
         (true, Some((a, b))) => {
@@ -341,6 +348,33 @@ mod tests {
         assert!(claude_settings(&f, true).unwrap_err().contains("not an object"));
         std::fs::write(&f, r#"{"hooks": null}"#).unwrap();
         assert!(claude_settings(&f, true).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hooks_of_others_stay_as_they_are() {
+        let d = tmp("odd");
+        let f = d.join("settings.json");
+        std::fs::write(&f, r#"{"hooks": {"Stop": ["x", {"matcher": "y"}]}}"#).unwrap();
+        let text = claude_settings(&f, true).unwrap().unwrap();
+        std::fs::write(&f, text).unwrap();
+        let back: Value = serde_json::from_str(&claude_settings(&f, false).unwrap().unwrap()).unwrap();
+        assert_eq!(back, json!({"hooks": {"Stop": ["x", {"matcher": "y"}]}}));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_section_without_its_end_is_not_guessed() {
+        let d = tmp("md");
+        let f = d.join("AGENTS.md");
+        std::fs::write(&f, format!("mine\n{MARK_BEGIN}\nalso mine\n")).unwrap();
+        assert!(agents_md(&f, true).unwrap_err().contains("no end"));
+        // An older version appended a second one.
+        std::fs::write(&f, format!("mine\n{MARK_BEGIN}\nalso mine\n{MARK_BEGIN}\n{MARK_END}\n")).unwrap();
+        assert!(agents_md(&f, false).is_err());
+        std::fs::write(&f, format!("{MARK_END}\nmine\n")).unwrap();
+        std::fs::write(&f, agents_md(&f, true).unwrap().unwrap()).unwrap();
+        assert!(agents_md(&f, false).unwrap().unwrap().contains("mine"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

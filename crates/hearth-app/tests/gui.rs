@@ -1227,6 +1227,7 @@ fn gui_p16_a_zero_byte_from_a_program_does_not_end_the_app() {
     wait_server_text(&c, &b, "sent-2");
     call(&c, "session.rename", json!({"session": "s1", "name": "a\u{0}b"}));
     e.wait(&c, "still there", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    e.wait(&c, "copied", |p| p["log"].as_array()?.iter().any(|l| l.as_str().is_some_and(|l| l.contains("to the clipboard"))).then_some(()));
     e.act(&c, "test-clipboard", json!({}));
     e.wait(&c, "the clipboard", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=ab").then_some(()));
 }
@@ -2326,4 +2327,51 @@ fn gui_attention_ends_when_the_tab_is_shown() {
     screen.click(screen.shown()[0].0, (300, 400), 1, 0);
     call(&c, "window.close", json!({"window": other}));
     e.wait(&c, "seen", |p| (p["tabs"].as_array()?.len() == 1 && p["tabs"][0]["needs_attention"] == false).then_some(()));
+}
+
+#[test]
+fn gui_the_keyboard_stays_when_others_change_the_layout() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["cat"]}));
+    let a = ids["block"].as_str().unwrap().to_string();
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "both shown", |p| [&a, &b].iter().all(|x| p["panes"][x]["sub"].is_u64()).then_some(()));
+    let (window, [_, _, w, _]) = screen.shown()[0];
+    screen.click(window, (w - 100, 300), 1, 0);
+    screen.text("one\n");
+    wait_server_text(&c, &b, "one");
+    let new = call(&c, "block.split", json!({"block": a, "direction": "down", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    e.wait(&c, "the new one", |p| p["panes"][&new]["sub"].is_u64().then_some(()));
+    screen.text("two\n");
+    wait_server_text(&c, &b, "two");
+    call(&c, "block.close", json!({"block": new}));
+    e.wait(&c, "gone", |p| (p["panes"].as_object()?.len() == 2).then_some(()));
+    screen.text("three\n");
+    wait_server_text(&c, &b, "three");
+}
+
+#[test]
+fn gui_a_tab_dropped_on_another_window_comes_back() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let first = e.wait(&c, "first session", |p| p["tabs"][0]["window"].as_str().map(String::from));
+    call(&c, "window.create", json!({"session": "s1", "command": ["cat"]}));
+    e.wait(&c, "two tabs", |p| (p["shown_tabs"] == 2).then_some(()));
+    assert_eq!(e.act(&c, "new-window", json!({})), 1);
+    let end = Instant::now() + Duration::from_secs(10);
+    while call(&c, "session.list", json!({})).as_array().unwrap().len() < 2 {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    e.act(&c, "test-tab-to-other-window", json!({"window": first}));
+    std::thread::sleep(Duration::from_millis(500));
+    e.wait(&c, "the tab again", |p| (p["shown_tabs"] == 2 && p["tabs"][0]["window"] == first.as_str()).then_some(()));
 }

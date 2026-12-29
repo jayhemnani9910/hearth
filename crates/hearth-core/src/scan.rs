@@ -439,6 +439,9 @@ pub fn is_query(seq: &Seq) -> bool {
             (Some(b'>'), [], b'q') => true,
             // kitty keyboard query
             (Some(b'?'), [], b'u') => true,
+            // Not questions, but they change what keys send, which the server
+            // says it cannot do: `hearth attach` would miss its detach key.
+            (Some(b'>' | b'<' | b'='), [], b'u') | (Some(b'>'), [], b'm') => true,
             // XTWINOPS reports (13..21 are queries)
             (None, [], b't') => {
                 let n: u32 = std::str::from_utf8(params)
@@ -470,7 +473,6 @@ pub fn is_query(seq: &Seq) -> bool {
 }
 
 /// Client-side stream filter: holds incomplete sequences and drops queries.
-#[derive(Default)]
 pub struct QueryFilter {
     seg: Segmenter,
     pieces: Vec<Piece>,

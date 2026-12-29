@@ -40,7 +40,7 @@ pub fn dirs(core: &Core) -> HashMap<String, String> {
     ids.filter_map(|id| {
         let b = core.blocks.get(&id)?;
         let reported = b.inner.lk().model.cwd.clone();
-        let dir = reported.or_else(|| crate::pty::proc_cwd(b.foreground_pgrp().unwrap_or(b.pid))).or_else(|| core.saved_dirs.get(&id).cloned())?;
+        let dir = reported.or_else(|| b.proc_cwd()).or_else(|| core.saved_dirs.get(&id).cloned())?;
         Some((id, dir))
     })
     .collect()

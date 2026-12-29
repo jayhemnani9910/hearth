@@ -55,10 +55,15 @@ thread_local! {
 pub fn focus_from_notification(target: &str) {
     let mut parts = target.splitn(3, '/');
     let (Some(id), Some(block), host) = (parts.next(), parts.next(), parts.next().unwrap_or("local").to_string()) else { return };
-    let win = WINDOWS.with(|ws| ws.borrow().iter().find(|(i, _)| i.to_string() == id).map(|(_, w)| w.clone()));
+    let win = WINDOWS.with(|ws| {
+        let ws = ws.borrow();
+        let its = ws.iter().find(|(i, _)| i.to_string() == id);
+        // That window was closed: another one on the host will do.
+        its.or_else(|| ws.iter().find(|(_, w)| w.st.try_borrow().is_ok_and(|s| s.host == host))).map(|(_, w)| w.clone())
+    });
     if let Some(w) = win {
         w.ui.window.present();
-        let block = block.to_string();
+        let (block, host) = (block.to_string(), host.clone());
         w.with(move |w, s| match s.session_of_block(&block) {
             // It shows another host by now, where the same id is something else.
             _ if s.host != host => w.toast(s, &format!("That was a terminal on {host}")),
@@ -503,6 +508,25 @@ impl Win {
                 }
             });
         });
+        // A tab dropped on the tab bar of another window belongs to the window
+        // it came from: a session's tabs are together.
+        let w = Rc::downgrade(self);
+        ui.tab_view.connect_page_attached(move |tv, page, _| {
+            if w.upgrade().is_none_or(|w| w.syncing.get()) {
+                return;
+            }
+            let (tv, page) = (tv.clone(), page.clone());
+            glib::idle_add_local_once(move || {
+                let holder = page.child();
+                let owner = WINDOWS.with(|ws| ws.borrow().iter().find(|(_, w)| w.st.try_borrow().is_ok_and(|s| s.window_of_holder(&holder).is_some())).map(|(_, w)| w.clone()));
+                if let Some(o) = owner.filter(|o| o.ui.tab_view != tv) {
+                    o.syncing.set(true);
+                    tv.transfer_page(&page, &o.ui.tab_view, o.ui.tab_view.n_pages());
+                    o.syncing.set(false);
+                    o.with(|w, s| w.sync(s));
+                }
+            });
+        });
         let w = Rc::downgrade(self);
         ui.banner.connect_button_clicked(move |_| {
             if let Some(w) = w.upgrade() {
@@ -725,7 +749,7 @@ impl Win {
             return;
         }
         s.toasted = Some((text.to_string(), Instant::now()));
-        self.ui.toasts.add_toast(adw::Toast::new(text));
+        self.ui.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
     // --------------------------------------------------------------- tick
@@ -1257,7 +1281,7 @@ impl Win {
     }
 
     fn notify(self: &Rc<Win>, s: &mut State, block: &str, summary: &str, app: Option<String>, msg: Option<String>) {
-        if self.pane_visible_and_active(s, block) || !self.speaks_for(s, block) {
+        if self.pane_visible_and_active(s, block) || self.seen_elsewhere(s, block) || !self.speaks_for(s, block) {
             return;
         }
         let title = app.unwrap_or_else(|| match s.panes.get(block) {
@@ -1298,6 +1322,15 @@ impl Win {
         })
     }
 
+    /// The user looks at it in another window.
+    fn seen_elsewhere(&self, s: &State, block: &str) -> bool {
+        WINDOWS.with(|ws| {
+            ws.borrow().iter().filter(|(id, _)| *id != self.id).any(|(_, w)| {
+                w.st.try_borrow().is_ok_and(|o| o.host == s.host && w.pane_visible_and_active(&o, block))
+            })
+        })
+    }
+
     fn pane_visible_and_active(&self, s: &State, block: &str) -> bool {
         if !self.ui.window.is_active() {
             return false;
@@ -1318,8 +1351,14 @@ impl Win {
         s.first_show = true;
         if !s.sessions.contains_key(&sid) {
             // Just created: the view may not have arrived as an event yet.
-            self.call(s, "session.view", json!({"session": sid}), |w, s, r| {
-                if let Ok(v) = r {
+            self.call(s, "session.view", json!({"session": sid.clone()}), move |w, s, r| {
+                if r.as_ref().is_err_and(|e| e.code == "not_found") && s.session.as_ref() == Some(&sid) {
+                    // Closed while it was being chosen.
+                    s.session = None;
+                    if let Some(n) = s.first_session() {
+                        w.switch_session(s, n);
+                    }
+                } else if let Ok(v) = r {
                     let id = v["id"].as_str().unwrap_or("").to_string();
                     let newer = s.sessions.get(&id).is_none_or(|old| old["revision"].as_u64() <= v["revision"].as_u64());
                     if newer {
@@ -1381,6 +1420,8 @@ impl Win {
             return;
         };
         self.ui.stack.set_visible_child_name("tabs");
+        let typing = gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.is::<vte::Terminal>());
+        let mut rebuilt = false;
         self.syncing.set(true);
         let mut windows = view["windows"].as_array().cloned().unwrap_or_default();
         let mut wanted: HashSet<String> = HashSet::new();
@@ -1437,6 +1478,8 @@ impl Win {
             }
             let key = layout_key(w);
             if s.pages[&wid].key != key {
+                // Of a tab that was there, and is the one shown.
+                rebuilt |= !s.pages[&wid].key.is_empty() && self.focused_window(s).as_ref() == Some(&wid);
                 self.rebuild_layout(s, &wid, w, key);
             } else {
                 let p = &s.pages[&wid];
@@ -1463,6 +1506,10 @@ impl Win {
                     s.focus_block = s.window_view(&wid).and_then(|w| w["focus"].as_str().map(String::from));
                 }
             }
+        if typing && rebuilt && s.focus_block.is_none() {
+            // Moving the panes moved the keyboard to one of them.
+            s.focus_block = self.focused_block(s).filter(|b| s.window_of_block(b) == self.focused_window(s));
+        }
         if let Some(b) = s.focus_block.take() {
             if s.panes.contains_key(&b) {
                 self.focus_pane(s, &b);
@@ -2305,6 +2352,12 @@ impl Win {
                     });
                 }
             }
+            // What dropping the first tab on another window's tab bar does.
+            "test-tab-to-other-window" if probe_path().is_some() && args["window"].as_str().is_some_and(|w| s.pages.contains_key(w)) => {
+                let other = WINDOWS.with(|ws| ws.borrow().iter().find(|(i, _)| *i != self.id).map(|(_, w)| w.ui.tab_view.clone()));
+                let mine = self.ui.tab_view.clone();
+                glib::idle_add_local_once(move || mine.transfer_page(&mine.nth_page(0), &other.unwrap(), 0));
+            }
             "test-form" if probe_path().is_some() => {
                 if let Some(d) = self.ui.window.visible_dialog() {
                     let (values, button) = (args["values"].clone(), args["button"].as_str().unwrap_or("").to_string());
@@ -2371,7 +2424,7 @@ impl Win {
             "find": {"text": self.ui.search_entry.text().to_string(), "open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": self.in_search()},
             "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
-            "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
+            "shown_tabs": self.ui.tab_view.n_pages(), "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
         });
         let tmp = format!("{path}.tmp");
@@ -2749,7 +2802,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     let main_menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").build();
     header.pack_end(&main_menu);
 
-    let banner = adw::Banner::new("");
+    let banner = adw::Banner::builder().use_markup(false).build();
     let empty = adw::StatusPage::builder().icon_name("utilities-terminal-symbolic").title("No session").description("Every session on this host is closed.").build();
     let new_btn = gtk::Button::with_label("New Session");
     new_btn.add_css_class("pill");

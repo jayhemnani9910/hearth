@@ -7,7 +7,7 @@ use hearth_core::scan::QueryFilter;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -22,7 +22,15 @@ pub fn ctrl_key(s: &str) -> Option<u8> {
 
 fn winsize() -> Option<(u16, u16)> {
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    (unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row))
+    // The output may go to a file (`| tee log`).
+    [1, 0, 2].into_iter().find_map(|fd| (unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row)))
+}
+
+/// The signal that asked this command to end.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn on_signal(sig: i32) {
+    SIGNAL.store(sig, Ordering::Relaxed);
 }
 
 struct Raw(Option<libc::termios>);
@@ -54,6 +62,9 @@ impl Drop for Raw {
 /// screen is asked for instead: about 5 s at 200 kB/s.
 const MAX_BEHIND: usize = 1 << 20;
 
+/// For answers that are only a courtesy.
+const LINK_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Exit status as a shell reports it, like `hearth wait`: 128 + signal.
 fn status(exit: &serde_json::Value) -> i32 {
     match (exit["code"].as_i64(), exit["signal"].as_i64()) {
@@ -66,8 +77,11 @@ fn status(exit: &serde_json::Value) -> i32 {
 pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Option<u8>) -> i32 {
     // Asked again when resynchronizing: the window may have changed since.
     let attach = |c: &Client| {
-        let (cols, rows) = winsize().unwrap_or((80, 24));
-        c.call("terminal.attach", json!({"block": block, "cols": cols, "rows": rows}))
+        let mut p = json!({"block": block});
+        if let Some((cols, rows)) = winsize() {
+            (p["cols"], p["rows"]) = (cols.into(), rows.into());
+        }
+        c.call("terminal.attach", p)
     };
     c.limit_backlog(MAX_BEHIND);
     // terminal.exit and terminal.eof are bus events; without this, attach never ends.
@@ -78,7 +92,13 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
     let (exited, eof) = (before["exit"].is_object(), before["eof"] == true);
     let sub = Arc::new(std::sync::atomic::AtomicU32::new(info["sub"].as_u64().unwrap_or(0) as u32));
     // Typing into this terminal claims size ownership.
-    let _ = c.call("block.own", json!({"block": block, "mode": "take"}));
+    if winsize().is_some() {
+        let _ = c.call("block.own", json!({"block": block, "mode": "take"}));
+    }
+    // The terminal is put right before it ends.
+    for s in [libc::SIGTERM, libc::SIGHUP] {
+        unsafe { libc::signal(s, on_signal as extern "C" fn(i32) as usize) };
+    }
     let raw = Raw::enter();
     let done = Arc::new(AtomicBool::new(false));
     let code = Arc::new(std::sync::atomic::AtomicI32::new(if exited { status(&before["exit"]) } else { 0 }));
@@ -152,7 +172,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
                 let now = winsize();
                 if now != last {
                     if let Some((cols, rows)) = now {
-                        let _ = c.call("terminal.resize", json!({"sub": s3.load(Ordering::Relaxed), "cols": cols, "rows": rows}));
+                        let _ = c.call_timeout("terminal.resize", json!({"sub": s3.load(Ordering::Relaxed), "cols": cols, "rows": rows}), LINK_TIMEOUT);
                     }
                     last = now;
                 }
@@ -161,7 +181,7 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
         // Input: stdin -> input frames (poll so we notice exit).
         let mut seq = 0u64;
         let mut buf = [0u8; 4096];
-        while !done.load(Ordering::Relaxed) {
+        while !done.load(Ordering::Relaxed) && SIGNAL.load(Ordering::Relaxed) == 0 {
             let mut pfd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut pfd, 1, 100) } <= 0 {
                 continue;
@@ -187,12 +207,16 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
         done.store(true, Ordering::Relaxed);
     });
     drop(raw);
-    let _ = c.call("terminal.detach", json!({"sub": sub.load(Ordering::Relaxed)}));
     // Leave our own terminal sane: main screen, cursor visible, modes off (also
     // focus reports), whole screen scrolls, usual cursor shape and colors.
     let _ = write!(std::io::stdout(), "\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?6l\x1b[?7h\x1b[4l\x1b7\x1b[r\x1b8\x1b[0 q\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b[0m\r\n[detached from {block}]\r\n");
     let _ = std::io::stdout().flush();
-    code.load(Ordering::Relaxed)
+    // Last: the link may be dead, and that must not keep the terminal as it was.
+    let _ = c.call_timeout("terminal.detach", json!({"sub": sub.load(Ordering::Relaxed)}), LINK_TIMEOUT);
+    match SIGNAL.load(Ordering::Relaxed) {
+        0 => code.load(Ordering::Relaxed),
+        sig => 128 + sig,
+    }
 }
 
 pub fn proxy() -> ! {

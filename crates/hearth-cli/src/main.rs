@@ -322,7 +322,8 @@ fn wait_cmd(c: &Client, block: &str, timeout: Option<u64>, text: Option<String>)
 }
 
 fn main() {
-    let mut raw: Vec<String> = std::env::args().skip(1).collect();
+    let text = |a: std::ffi::OsString| a.into_string().unwrap_or_else(|a| die(2, format!("{a:?} is not valid UTF-8")));
+    let mut raw: Vec<String> = std::env::args_os().skip(1).map(text).collect();
     let mut args = Args { json: false, host: None, rest: vec![] };
     while let Some(first) = raw.first() {
         match first.as_str() {
@@ -339,6 +340,12 @@ fn main() {
             }
             _ => break,
         }
+    }
+    // What follows a script is for the script.
+    if raw.first().is_some_and(|c| c == "lua") && raw.get(1).is_some_and(|a| !matches!(a.as_str(), "-h" | "--help" | "--")) {
+        forget_own_terminal_elsewhere(&args.host);
+        let (c, rx) = connect(&args.host, "cli");
+        exit(script::run(c, rx, &raw[1..]));
     }
     // --json is accepted after the command too.
     if let Some(i) = raw.iter().position(|a| a == "--json") {

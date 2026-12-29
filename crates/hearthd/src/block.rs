@@ -341,6 +341,12 @@ impl Block {
         self.master.lk().as_ref().map(|m| f(m.as_raw_fd()))
     }
 
+    /// Where the program in the foreground is, or the shell when that one has
+    /// just ended.
+    pub fn proc_cwd(&self) -> Option<String> {
+        self.foreground_pgrp().and_then(pty::proc_cwd).or_else(|| pty::proc_cwd(self.pid))
+    }
+
     pub fn foreground_pgrp(&self) -> Option<i32> {
         self.with_master(pty::foreground_pgrp).flatten()
     }
@@ -562,7 +568,7 @@ impl Block {
         let inner = self.inner.lk();
         let fg = self.foreground_pgrp();
         let fg_name = fg.and_then(pty::proc_name);
-        let proc_cwd = if inner.exit.is_none() { pty::proc_cwd(fg.unwrap_or(self.pid)) } else { None };
+        let proc_cwd = if inner.exit.is_none() { self.proc_cwd() } else { None };
         json!({
             "id": self.id,
             "generation": self.generation,

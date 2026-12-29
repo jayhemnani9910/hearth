@@ -7,7 +7,7 @@ use hearth_core::proto::{self, Frame};
 use hearthd::model::Model;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -2220,10 +2220,17 @@ fn programs_the_config_starts_can_be_ended() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let blocked = std::fs::read_to_string(format!("/proc/{}/status", pid.trim())).unwrap();
-    let line = blocked.lines().find(|l| l.starts_with("SigBlk")).unwrap().to_string();
+    // All are, for a moment, while it is being started.
+    let clear = || {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", pid.trim())).unwrap();
+        status.lines().any(|l| l.starts_with("SigBlk") && l.ends_with("0000000000000000"))
+    };
+    while !clear() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let clear = clear();
     unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
-    assert!(line.ends_with("0000000000000000"), "{line}");
+    assert!(clear);
 }
 
 #[test]
@@ -2252,4 +2259,42 @@ fn a_second_server_leaves_the_saved_layout_alone() {
     second.wait().unwrap();
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(saved.contains("mine") && !saved.contains("theirs"), "{saved}");
+}
+
+#[test]
+fn cli_attach_into_a_pipe_leaves_the_size_alone_and_ends_cleanly() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = call(&c, "session.create", json!({"command": sh("printf '\\033[?1003h\\033[>4;2mready'; cat"), "cols": 133, "rows": 41}))["block"].as_str().unwrap().to_string();
+    wait_text(&c, &b, "ready");
+    let mut child = Command::new(bin("hearth")).args(["attach", "-t", &b]).env_remove("HEARTH_BLOCK").envs(Daemon::env_for(&d.dir)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0; 4096];
+    while !String::from_utf8_lossy(&got).contains("ready") {
+        let n = out.read(&mut buf).unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&got));
+        got.extend(&buf[..n]);
+    }
+    let info = call(&c, "block.info", json!({"block": b}));
+    assert_eq!((&info["cols"], &info["rows"]), (&json!(133), &json!(41)));
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    out.read_to_end(&mut got).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(128 + 15));
+    let got = String::from_utf8_lossy(&got);
+    assert!(got.contains("\x1b[?1003l"), "{got:?}");
+    assert!(!got.contains("\x1b[>4"), "{got:?}");
+}
+
+#[test]
+fn cli_lua_scripts_get_their_arguments_as_typed() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = Daemon::new(None);
+    let file = d.dir.join("args.lua");
+    std::fs::write(&file, "print(table.concat(arg, '|'))").unwrap();
+    let out = d.cli(&["lua", file.to_str().unwrap(), "-v", "--json", "--", "-h"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "-v|--json|--|-h\n", "{out:?}");
+    // Not a crash.
+    let out = Command::new(bin("hearth")).arg("send").arg(std::ffi::OsStr::from_bytes(b"\xff")).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
 }
