@@ -52,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After another viewer had sized a terminal, a shell showed other rows than the server had, and a menu drawn at the cursor came out in the wrong place.
 - Two windows on a far host no longer take the size from each other without end when a program (vim, tmux) asks for focus reports.
 - Pane → Take Size also shows the rows the server has, not only from the next key on.
+- On a slow link, a program that prints many short lines no longer ends the connection again and again, and Ctrl+C after a lot of output is heard after about 8 s at 1 Mbit/s, not a minute.
+- A server on another host stays stopped while a window is open on it, and `hearth --host ssh:… server stop` does not start one there. This needs the new version on that host.
 - Web addresses longer than 64 characters are links again.
 - Copy with nothing selected leaves the clipboard alone; it emptied it.
 - After `cd proj && vim`, a split or new tab opens in `proj`, also when the shell reports its directory.

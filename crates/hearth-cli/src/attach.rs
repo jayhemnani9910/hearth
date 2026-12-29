@@ -252,11 +252,15 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
     }
 }
 
-pub fn proxy() -> ! {
-    if let Err(e) = hearth_core::conn::ensure_local_server() {
+pub fn proxy(start: bool) -> ! {
+    let sock = hearth_core::paths::socket_path();
+    if !start {
+        if std::os::unix::net::UnixStream::connect(&sock).is_err() {
+            die(7, hearth_core::conn::NOT_RUNNING);
+        }
+    } else if let Err(e) = hearth_core::conn::ensure_local_server() {
         die(7, e);
     }
-    let sock = hearth_core::paths::socket_path();
     let s = std::os::unix::net::UnixStream::connect(&sock).unwrap_or_else(|e| die(7, format!("{}: {e}", sock.display())));
     let mut r = s.try_clone().unwrap();
     let mut w = s;

@@ -6,7 +6,8 @@ Any reliable byte stream works:
 
 - the Unix socket `$XDG_RUNTIME_DIR/hearth/server.sock`;
 - TCP, if the listener is enabled;
-- stdio of `hearth proxy`, which is how the SSH transport connects.
+- stdio of `hearth proxy`, which is how the SSH transport connects. With
+  `--no-start` it does not start a server that is not running.
 
 Each frame is laid out as follows. All integers are little-endian.
 
@@ -112,8 +113,8 @@ connection's Data frames:
    answers them.
 5. Input frames are acknowledged with `input.ack`. After a disconnect, input
    that was never acknowledged is not resent automatically.
-6. A slow viewer whose queue exceeds 8 MiB loses that subscription
-   (`terminal.lost`). Snapshots and resumed output have a budget of their
+6. A slow viewer for whom more than 1 MiB or 2048 frames wait loses that
+   subscription (`terminal.lost`). Snapshots and resumed output have a budget of their
    own, 128 MiB. Overflow of that or of the control queue closes the connection. The
    program and the other viewers are not slowed.
 

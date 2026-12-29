@@ -330,8 +330,11 @@ pub fn target_for(host: &str) -> Result<Target, String> {
 fn connect_blocking(host: String, start: bool) -> Connected {
     let target = target_for(&host).map_err(ConnectError::Io)?;
     let local_default = matches!(&target, Target::Unix(p) if *p == hearth_core::paths::socket_path());
+    if !start {
+        return Client::connect_running(&target, "app", "hearth-app");
+    }
     match Client::connect(&target, "app", "hearth-app") {
-        Err(ConnectError::NoServer(_)) if local_default && start => {
+        Err(ConnectError::NoServer(_)) if local_default => {
             hearth_core::conn::ensure_local_server()?;
             Client::connect(&target, "app", "hearth-app")
         }
@@ -1069,11 +1072,13 @@ impl Win {
             v.sort();
             text.push_str(&format!(" Input sent to {} was not confirmed.", v.join(", ")));
         }
-        if s.stopped && s.host == "local" {
+        // Where a connection starts one: here and at the other end of ssh.
+        let starts = s.stopped && !s.host.starts_with("tcp:") && !s.host.starts_with("unix:");
+        if starts {
             text = "The server was stopped.".into();
         }
         self.ui.banner.set_title(&text);
-        self.ui.banner.set_button_label(Some(if s.stopped && s.host == "local" { "Start it" } else { "Reconnect now" }));
+        self.ui.banner.set_button_label(Some(if starts { "Start it" } else { "Reconnect now" }));
         self.ui.banner.set_revealed(true);
         if was_up {
             s.note(text);

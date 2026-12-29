@@ -2879,6 +2879,12 @@ fn stopping_a_stopped_server_does_not_start_one() {
     let out = d.cli(&["server", "stop"]);
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim()), (Some(0), "not running"), "{out:?}");
     assert!(std::os::unix::net::UnixStream::connect(&d.sock).is_err());
+    // Nor one behind a proxy, which starts one for everybody else.
+    let env: Vec<String> = Daemon::env_for(&d.dir).iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let far = format!("cmd:env {} {} proxy", env.join(" "), bin("hearth").display());
+    let out = d.cli(&["--host", &far, "server", "stop"]);
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim()), (Some(0), "not running"), "{out:?}");
+    assert!(std::os::unix::net::UnixStream::connect(&d.sock).is_err());
 }
 
 #[test]

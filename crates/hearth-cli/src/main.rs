@@ -56,7 +56,7 @@ automation
   agent setup|remove [--agent claude|codex|all] [--dry-run] | agent context
 server
   server status | server stop [--force] | server start
-  proxy                                bridge stdio to the local server (for ssh)
+  proxy [--no-start]                   bridge stdio to the local server (for ssh)
   version
 
 Targets default to $HEARTH_BLOCK / $HEARTH_SESSION when run inside Hearth, not with
@@ -388,7 +388,7 @@ fn main() {
     match cmd.as_str() {
         "help" | "-h" | "--help" => outln!("{HELP}"),
         "version" | "--version" => outln!("hearth {}", env!("CARGO_PKG_VERSION")),
-        "proxy" => attach::proxy(),
+        "proxy" => attach::proxy(!f.has(&["--no-start"]) && std::env::var_os(hearth_core::conn::NO_START_ENV).is_none()),
         "agent" => agent::main(&args, &rest),
         "lua" => {
             let pos = f.positional();
@@ -456,7 +456,7 @@ fn main() {
                 }
                 Some("stop") => {
                     // Not `connect`, which would start one.
-                    let (c, rx) = match Client::connect(&target(&args.host), "cli", "hearth-cli") {
+                    let (c, rx) = match Client::connect_running(&target(&args.host), "cli", "hearth-cli") {
                         Ok(c) => c,
                         Err(ConnectError::NoServer(_)) => {
                             print(&args, &json!({"running": false}), |_| outln!("not running"));

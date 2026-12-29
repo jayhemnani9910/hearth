@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex};
 pub const QUEUE_FRAMES: usize = 4096;
 /// Bytes of queued frames allowed per connection before overflow.
 pub const QUEUE_BYTES: usize = 8 << 20;
+/// Of these and of the frames, what live output may take. All that waits is
+/// sent before the next answer, 8 s at 1 Mbit/s, and there is always room for
+/// control frames, however short the pieces are that a program writes.
+pub const LIVE_BYTES: usize = 1 << 20;
 /// Bytes of attach replies (snapshots, resumed output) allowed on top: a window
 /// asks for every pane of a tab at once, and may be on a slow link.
 pub const CATCH_UP_BYTES: usize = 128 << 20;
@@ -28,6 +32,9 @@ pub struct Queued {
 pub struct ConnOut {
     pub id: u64,
     tx: SyncSender<Queued>,
+    /// Frames in the queue, and how many of them stop live output.
+    frames: AtomicUsize,
+    live_frames: usize,
     closed: AtomicBool,
     lost: Mutex<Vec<u32>>,
     queued: AtomicUsize,
@@ -98,7 +105,7 @@ impl ConnOut {
 
     pub fn with_capacity(id: u64, cap: usize) -> (Arc<ConnOut>, Receiver<Queued>) {
         let (tx, rx) = mpsc::sync_channel(cap);
-        (Arc::new(ConnOut { id, tx, closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
+        (Arc::new(ConnOut { id, tx, frames: AtomicUsize::new(0), live_frames: cap / 2, closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -127,7 +134,9 @@ impl ConnOut {
     /// can take the frame, and subtract it, before `try_send` returns here.
     fn queue(&self, frame: Frame, n: usize, catch_up: bool) -> Result<(), TrySendError<Queued>> {
         self.count(catch_up).fetch_add(n, Ordering::Relaxed);
+        self.frames.fetch_add(1, Ordering::Relaxed);
         self.tx.try_send(Queued { frame, catch_up }).inspect_err(|_| {
+            self.frames.fetch_sub(1, Ordering::Relaxed);
             self.count(catch_up).fetch_sub(n, Ordering::Relaxed);
         })
     }
@@ -169,7 +178,7 @@ impl ConnOut {
             return false;
         }
         let n = frame_len(frame);
-        if self.queued.load(Ordering::Relaxed) + n > QUEUE_BYTES {
+        if self.queued.load(Ordering::Relaxed) + n > LIVE_BYTES || self.frames.load(Ordering::Relaxed) >= self.live_frames {
             self.lost.lk().push(sub);
             return false;
         }
@@ -199,6 +208,7 @@ impl ConnOut {
                     said_close = true;
                 } else {
                     self.count(catch_up).fetch_sub(frame_len(&frame), Ordering::Relaxed);
+                    self.frames.fetch_sub(1, Ordering::Relaxed);
                 }
                 let mut bytes = proto::encode(&frame);
                 if bytes.len() > proto::MAX_FRAME && let Frame::Json(v) = &frame && v["type"] == "response" {
@@ -262,6 +272,25 @@ mod tests {
         }
         out.close("done");
         w.join().unwrap();
+    }
+
+    /// A program that prints a letter at a time, for a viewer on a slow link,
+    /// costs it that terminal and not the connection.
+    #[test]
+    fn short_pieces_of_output_leave_room_for_control_frames() {
+        let (out, rx) = ConnOut::new(1);
+        let mut sent = 0;
+        while out.send_data(1, &Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'] }) {
+            sent += 1;
+            assert!(sent < QUEUE_FRAMES, "all the room is taken");
+        }
+        for i in 0..1000 {
+            out.send_ordered(Frame::Json(json!({"n": i})));
+        }
+        assert!(!out.is_closed(), "{:?}", out.close_reason.lk());
+        out.close("done");
+        out.clone().run_writer(rx, std::io::sink());
+        assert_eq!((out.frames.load(Ordering::Relaxed), out.queued.load(Ordering::Relaxed)), (0, 0));
     }
 
     /// A viewer whose queue is full still has to hear that it was cut off.

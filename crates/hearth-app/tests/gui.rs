@@ -2521,7 +2521,7 @@ fn gui_plain_addresses_are_links_and_dropped_files_become_paths() {
     let b = ids["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (pane_text(p, &b).contains("here") && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    e.wait(&c, "attached", |p| (pane_text(p, &b).contains("\nhttps://.") && p["panes"][&b]["sub"].is_u64()).then_some(()));
     for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none"), (3, 60, &long), (4, 20, &longer), (5, 3, &longer), (7, 3, "none")] {
         e.act(&c, "test-link-at", json!({"row": row, "col": col}));
         let p = e.probe(&c);
@@ -2718,22 +2718,27 @@ fn gui_copy_and_paste_in_the_find_bar_are_about_its_text() {
 
 #[test]
 fn gui_a_stopped_server_is_not_started_again_unasked() {
-    let mut e = Env::new(None);
-    e.start_daemon();
-    let (c, _rx) = e.client();
-    e.start_app(&["--remote-control"]);
-    e.wait_app(&c);
-    let screen = Screen::new(e.display);
-    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then_some(()));
-    call(&c, "server.stop", json!({"force": true}));
-    let _ = e.daemon.take().unwrap().wait();
-    std::thread::sleep(Duration::from_secs(3));
-    assert!(std::os::unix::net::UnixStream::connect(e.sock()).is_err(), "it runs again");
-    // The app goes on when it is there again.
-    e.start_daemon();
-    let (c, _rx) = e.client();
-    e.wait_app(&c);
-    drop(screen);
+    // Here, and at the other end of a proxy, which starts one when asked.
+    for far in [false, true] {
+        let mut e = Env::new(None);
+        e.start_daemon();
+        let (c, _rx) = e.client();
+        let host = format!("cmd:{} proxy", bin("hearth").display());
+        let args = ["--remote-control", "--host", &host];
+        e.start_app(&args[..if far { 3 } else { 1 }]);
+        e.wait_app(&c);
+        let screen = Screen::new(e.display);
+        e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then_some(()));
+        call(&c, "server.stop", json!({"force": true}));
+        let _ = e.daemon.take().unwrap().wait();
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(std::os::unix::net::UnixStream::connect(e.sock()).is_err(), "it runs again, far: {far}");
+        // The app goes on when it is there again.
+        e.start_daemon();
+        let (c, _rx) = e.client();
+        e.wait_app(&c);
+        drop(screen);
+    }
 }
 
 /// The middle of a cell of a pane, on its window.

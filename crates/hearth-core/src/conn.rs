@@ -233,7 +233,13 @@ impl Drop for Helper {
     }
 }
 
-fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>, Option<Helper>, Shutdown), ConnectError> {
+/// What `hearth proxy --no-start` says when there is no server.
+pub const NOT_RUNNING: &str = "no Hearth server is running";
+/// The same as `--no-start`, for a proxy that is started by another command.
+pub const NO_START_ENV: &str = "HEARTH_NO_START";
+
+/// `start`: a proxy may start the server on its side.
+fn open(target: &Target, start: bool) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>, Option<Helper>, Shutdown), ConnectError> {
     match target {
         Target::Unix(path) => {
             if let Err(e) = paths::check_socket_owner(path) {
@@ -277,7 +283,8 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
             }
             Err(ConnectError::Unreachable(format!("{addr}: {}", last.map(|e| e.to_string()).unwrap_or("no address".into()))))
         }
-        Target::Ssh(dest) => open(&Target::Command(vec![
+        // An older hearth there ignores the option.
+        Target::Ssh(dest) => open(&Target::Command([
             "ssh".into(),
             "-T".into(),
             "-o".into(),
@@ -288,11 +295,12 @@ fn open(target: &Target) -> Result<(Box<dyn Read + Send>, Box<dyn Write + Send>,
             dest.clone(),
             "hearth".into(),
             "proxy".into(),
-        ])),
+        ].into_iter().chain((!start).then(|| "--no-start".into())).collect()), start),
         Target::Command(argv) => {
             let (prog, args) = argv.split_first().ok_or(ConnectError::Io("empty command".into()))?;
             let mut child = Command::new(prog)
                 .args(args)
+                .envs((!start).then_some((NO_START_ENV, "1")))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -314,11 +322,18 @@ impl Client {
     /// of events and terminal data.
     pub fn connect(target: &Target, kind: &str, name: &str) -> Result<(Client, Receiver<Incoming>), ConnectError> {
         let limit = if matches!(target, Target::Ssh(_) | Target::Command(_)) { HANDSHAKE_SSH } else { HANDSHAKE };
-        Client::connect_within(limit, target, kind, name)
+        Client::connect_within(limit, target, kind, name, true)
     }
 
-    fn connect_within(limit: Duration, target: &Target, kind: &str, name: &str) -> Result<(Client, Receiver<Incoming>), ConnectError> {
-        let (r, w, helper, shutdown) = open(target)?;
+    /// Like `connect`, but a server that is not running stays so, also at the
+    /// other end of ssh: `NoServer`.
+    pub fn connect_running(target: &Target, kind: &str, name: &str) -> Result<(Client, Receiver<Incoming>), ConnectError> {
+        let limit = if matches!(target, Target::Ssh(_) | Target::Command(_)) { HANDSHAKE_SSH } else { HANDSHAKE };
+        Client::connect_within(limit, target, kind, name, false)
+    }
+
+    fn connect_within(limit: Duration, target: &Target, kind: &str, name: &str, start: bool) -> Result<(Client, Receiver<Incoming>), ConnectError> {
+        let (r, w, helper, shutdown) = open(target, start)?;
         let mut reader = BufReader::with_capacity(1 << 16, r);
         let writer: Box<dyn Write + Send> = Box::new(BufWriter::new(w));
         let writer = Arc::new(Mutex::new(writer));
@@ -352,6 +367,7 @@ impl Client {
             Ok(None) => {
                 let why = helper.as_ref().and_then(|h| h.said.lock().unwrap().recv_timeout(Duration::from_secs(1)).ok()).filter(|l| !l.is_empty());
                 return Err(match why {
+                    Some(l) if l.ends_with(NOT_RUNNING) => ConnectError::NoServer("the other side".into()),
                     Some(l) => ConnectError::Unreachable(l),
                     None => ConnectError::Rejected("server closed the connection during handshake".into()),
                 });
@@ -580,7 +596,7 @@ mod tests {
         let ssh = Target::Command(vec!["sleep".into(), "30".into()]);
         for t in [Target::Tcp(l.local_addr().unwrap().to_string()), ssh] {
             let t0 = std::time::Instant::now();
-            match Client::connect_within(Duration::from_secs(1), &t, "app", "t") {
+            match Client::connect_within(Duration::from_secs(1), &t, "app", "t", true) {
                 Err(ConnectError::Unreachable(m)) => assert_eq!(m, "no answer in 1 s"),
                 Err(e) => panic!("{e}"),
                 Ok(_) => panic!("connected"),
