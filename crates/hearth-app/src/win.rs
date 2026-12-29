@@ -193,8 +193,9 @@ impl Pane {
     /// there is the text in sight. More than one row if that repeats itself.
     fn cursor_rows(&self) -> Vec<i64> {
         let (at, rows) = (self.term.cursor_position().1, self.term.row_count());
-        let seen = self.term.text_format(vte::Format::Text);
-        (0..rows).filter(|r| self.term.text_range_format(vte::Format::Text, at - r, 0, at - r + rows, 0).0 == seen).collect()
+        let text = |from: i64, to: i64| self.term.text_range_format(vte::Format::Text, from, 0, to, 0).0.unwrap_or_default();
+        let seen = self.term.text_format(vte::Format::Text).unwrap_or_default();
+        (0..rows).filter(|r| seen.starts_with(text(at - r, at - r + 1).as_str()) && text(at - r, at - r + rows) == seen).collect()
     }
 }
 

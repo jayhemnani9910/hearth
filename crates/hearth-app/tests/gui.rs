@@ -2818,6 +2818,7 @@ fn gui_a_split_is_half_and_balance_makes_panes_alike() {
     call(&c, "session.create", json!({"command": ["cat"]}));
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
+    e.wait(&c, "a pane", |p| p["panes"].as_object()?.values().any(|x| x["sub"].is_u64() && x["focused"] == true).then_some(()));
     for (action, panes, size) in [("split-down", 2, "rows"), ("split-down", 3, ""), ("balance", 3, "rows"), ("new-tab", 1, ""), ("split-right", 2, "cols")] {
         e.act(&c, action, json!({}));
         e.wait(&c, action, |p| {
@@ -2842,13 +2843,13 @@ fn gui_the_find_bar_keeps_the_keyboard_after_a_click_on_its_arrows() {
     let window = screen.shown()[0].0;
     screen.key('F' as u32, CTRL | SHIFT);
     e.wait(&c, "the bar", |p| (p["find"]["focused"] == true).then_some(()));
-    screen.text("row-1");
-    let found = |p: &Value| Some((p["panes"][&b]["scroll"].clone(), p["panes"][&b]["selected"] == true)).filter(|f| f.1);
-    e.wait(&c, "typed", |p| (p["find"]["text"] == "row-1").then_some(()));
+    // In row 200, and far above it in row 100.
+    screen.text("00");
+    let first = e.wait(&c, "typed", |p| (p["find"]["text"] == "00" && p["panes"][&b]["selected"] == true).then(|| p["panes"][&b]["scroll"].clone()));
     // The bar slides open first.
     std::thread::sleep(Duration::from_millis(600));
     screen.click(window, (685, 135), 1, 0);
-    e.wait(&c, "found", |p| found(p));
+    e.wait(&c, "the older one", |p| (p["panes"][&b]["scroll"] != first).then_some(()));
     assert_eq!(e.probe(&c)["find"]["focused"], true);
     screen.key(0xff1b, 0);
     e.wait(&c, "closed", |p| (p["find"]["open"] == false).then_some(()));
@@ -2935,6 +2936,9 @@ fn tabs_that_wrap(program: &str) {
     e.wait(&c, "attached", |p| pane_text(p, &b).contains(if program.is_empty() { "prompt>" } else { "full" }).then_some(()));
     e.act(&c, "split-right", json!({}));
     e.wait(&c, "split", |p| (p["panes"].as_object()?.len() == 2 && p["panes"][&b]["cols"].as_i64()? < 70).then_some(()));
+    // Half is 56 columns, a tab stop: no tab crosses that edge.
+    e.act(&c, "test-drag", json!({"path": "", "ratio": 0.47}));
+    e.wait(&c, "an edge between tab stops", |p| p["panes"][&b]["cols"].as_i64().filter(|n| (50..56).contains(n)).map(|_| ()));
     std::thread::sleep(Duration::from_millis(500));
     e.act(&c, "focus-left", json!({}));
     e.wait(&c, "focus", |p| (p["panes"][&b]["focused"] == true).then_some(()));
