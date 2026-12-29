@@ -2382,6 +2382,9 @@ impl Win {
                     return w.attach(s, &id, false);
                 }
                 p.rewrapped |= cols != p.sent_size.0;
+                // What a full-screen program painted for the old width has
+                // wrapped, and VTE goes on taking such rows for one line.
+                p.stale |= cols < p.sent_size.0 && no_scrollback(&p.term);
                 let mut params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
                 p.sent_size = (cols, rows);
                 if cut {

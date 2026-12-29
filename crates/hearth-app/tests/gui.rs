@@ -984,6 +984,33 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
     }
 }
 
+/// Editors paint rows as wide as the pane, also while it gets narrower. VTE
+/// keeps that such a row went on in the next one, and copies them as one line.
+#[test]
+fn gui_rows_of_a_full_screen_program_stay_apart_when_its_pane_gets_narrower() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let program = "printf '\\033[?1049h'; while :; do s=$(stty size); i=1; while [ $i -le ${s% *} ]; do printf '\\033[%d;1H%-*s' $i ${s#* } \"row $i\"; i=$((i+1)); done; sleep 0.01; done";
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", program]}))["block"].as_str().unwrap().to_string();
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "the program", |p| (p["panes"][&b]["focused"] == true && pane_text(p, &b).contains("row 9")).then_some(()));
+    for _ in 0..4 {
+        e.act(&c, "split-right", json!({}));
+        let other = e.wait(&c, "split", |p| p["focused"].as_str().filter(|f| *f != b).map(String::from));
+        std::thread::sleep(Duration::from_millis(900));
+        let p = e.probe(&c);
+        let text = pane_text(&p, &b);
+        assert!(p["panes"][&b]["cols"].as_i64().unwrap() < 70 && text.contains("row 9"), "{text}");
+        assert!(text.lines().all(|l| l.matches("row ").count() < 2), "joined: {text}");
+        call(&c, "block.close", json!({"block": other}));
+        e.wait(&c, "whole again", |p| (p["panes"][&b]["cols"].as_i64()? > 100).then_some(()));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 #[test]
 fn gui_a_window_with_a_smaller_viewer_is_at_rest() {
     let mut e = Env::new(None);
