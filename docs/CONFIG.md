@@ -32,7 +32,8 @@ hearth.set{
 | `allow` | `{}` | tailnet logins that may connect. Empty: nobody |
 | `whois` | `"tailscale"` | program that names a tailnet peer (`PROGRAM whois --json ADDR`) |
 
-`listen` and `allow` take effect on reload, also for logins that are connected; so do font and colors, except in
+`listen` and `allow` take effect on reload. A login taken off `allow` is
+disconnected; an address taken off `listen` only takes no new connections. Font and colors also change on reload, except in
 a window opened with `--host`, which reads them once. `history` is for
 terminals started after it.
 
@@ -51,7 +52,10 @@ hearth.bind("ctrl+shift+l", "send-text", { args = { text = "clear\n" } })
 - Keys: a character, or `return` (`enter`), `tab`, `escape`, `space`,
   `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `left`,
   `right`, `up`, `down`, `plus`, `minus`, `comma`, `period`, `f1` to `f12`.
-- A binding for the same keys replaces the built-in one.
+- A binding for the same keys replaces the built-in one, and so does one that
+  starts with them.
+- `H` is Shift and h. With other characters Shift is not written: `ctrl+!`, not
+  `ctrl+shift+1`.
 - With a layout without Latin letters, the letter in the same place counts.
 
 A mode is a set of keys that work until you leave it (Escape, or `exit-mode`).
@@ -103,7 +107,8 @@ For `hearth.bind`, the command palette and, when remote control is on,
 ## Your own actions
 
 An action shows in the palette, can be bound to keys, and runs from scripts
-with `hearth action run NAME key=value`. The app asks for `args` in a form.
+with `hearth action run NAME key=value`. The app asks for `args` in a form when a
+required one is missing.
 
 ```lua
 hearth.action{ name = "dev", title = "Dev layout",

@@ -285,7 +285,11 @@ fn ls(args: &Args, c: &Client) {
                 let name = info["process"]["name"].as_str().unwrap_or("?");
                 let cwd = info["cwd"]["reported"].as_str().or(info["cwd"]["process"].as_str()).unwrap_or("");
                 let st = info["status_summary"].as_str().map(|s| format!(" [{s}]")).unwrap_or_default();
-                let ex = if info["exit"].is_null() { String::new() } else { format!(" (exited {})", info["exit"]["code"]) };
+                let ex = match (&info["exit"]["code"], &info["exit"]["signal"]) {
+                    (Value::Null, Value::Null) => String::new(),
+                    (Value::Null, signal) => format!(" (killed by signal {signal})"),
+                    (code, _) => format!(" (exited {code})"),
+                };
                 outln!("    {focus}{b} {}x{} pid {} {name} {cwd}{st}{ex}", info["cols"], info["rows"], info["pid"]);
             }
         }
@@ -413,11 +417,13 @@ fn main() {
             let force = f.has(&["--force"]);
             let sub = f.at_most(1);
             match sub.first().map(|s| s.as_str()) {
-                Some("start") => match conn::ensure_local_server() {
-                    Ok(true) => outln!("started"),
-                    Ok(false) => outln!("already running"),
-                    Err(e) => die(7, e),
-                },
+                Some("start") => {
+                    if !matches!(target(&args.host), Target::Unix(_)) {
+                        die(2, "server start is for this computer; other hosts start theirs when you connect");
+                    }
+                    let started = conn::ensure_local_server().unwrap_or_else(|e| die(7, e));
+                    print(&args, &json!({"started": started}), |_| outln!("{}", if started { "started" } else { "already running" }));
+                }
                 Some("status") | None => {
                     let (c, _rx) = connect(&args.host, "cli");
                     let v = call(&c, "server.status", json!({}));
@@ -437,7 +443,16 @@ fn main() {
                     });
                 }
                 Some("stop") => {
-                    let (c, rx) = connect(&args.host, "cli");
+                    // Not `connect`, which would start one.
+                    let (c, rx) = match Client::connect(&target(&args.host), "cli", "hearth-cli") {
+                        Ok(c) => c,
+                        Err(ConnectError::NoServer(_)) => {
+                            print(&args, &json!({"running": false}), |_| outln!("not running"));
+                            return;
+                        }
+                        Err(e @ ConnectError::Rejected(_)) => die(6, e),
+                        Err(e) => die(7, e),
+                    };
                     let pid = call(&c, "server.status", json!({}))["pid"].as_u64().unwrap_or(0);
                     call(&c, "server.stop", json!({"force": force}));
                     // Until its programs have ended and it is gone: a command
@@ -616,13 +631,21 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
         "close-window" => {
             let pos = f.at_most(1);
             let id = pos.first().unwrap_or_else(|| die(2, "close-window WINDOW"));
-            let mut blocks = vec![];
+            // By id, or by name when no id is the same.
+            let (mut blocks, mut named) = (vec![], vec![]);
             for s in call(c, "session.list", json!({})).as_array().into_iter().flatten() {
                 // One that is closed meanwhile is not an error.
                 let v = c.call("session.view", json!({"session": s["id"]})).unwrap_or_default();
-                for w in v["windows"].as_array().into_iter().flatten().filter(|w| w["id"] == id.as_str()) {
-                    leaves(&w["layout"], &mut blocks);
+                for w in v["windows"].as_array().into_iter().flatten() {
+                    if w["id"] == id.as_str() {
+                        leaves(&w["layout"], &mut blocks);
+                    } else if w["name"] == id.as_str() {
+                        leaves(&w["layout"], &mut named);
+                    }
                 }
+            }
+            if blocks.is_empty() {
+                blocks = named;
             }
             call(c, "window.close", json!({"window": id}));
             wait_ended(c, &blocks);

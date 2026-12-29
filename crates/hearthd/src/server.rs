@@ -161,8 +161,14 @@ impl Server {
     /// The same, with `before` on the screen when the program starts.
     pub fn create_block_after(&self, core: &mut Core, sid: &str, p: &Value, before: Vec<u8>) -> Result<Arc<Block>, ApiError> {
         let id = core.s.alloc('b');
+        // Lua and JSON have numbers: `{"sleep", 5}`, `env = { PORT = 3000 }`.
+        let text = |what: &str, v: &Value| match v {
+            Value::String(s) => Ok(s.clone()),
+            Value::Number(n) => Ok(n.to_string()),
+            _ => Err(ApiError::new(code::INVALID, format!("{what} must be text or a number, got {v}"))),
+        };
         let argv: Vec<String> = match &p["command"] {
-            Value::Array(a) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+            Value::Array(a) => a.iter().map(|v| text("command", v)).collect::<Result<_, _>>()?,
             Value::String(s) => vec![s.clone()],
             _ => vec![],
         };
@@ -186,9 +192,7 @@ impl Server {
         ];
         if let Some(obj) = p["env"].as_object() {
             for (k, v) in obj {
-                if let Some(v) = v.as_str() {
-                    env.push((k.clone(), v.to_string()));
-                }
+                env.push((k.clone(), text(&format!("env {k}"), v)?));
             }
         }
         let cwd = p["cwd"].as_str().map(PathBuf::from).or_else(|| self.lua.settings().default_cwd.map(PathBuf::from));
@@ -416,8 +420,8 @@ impl Server {
             let mut core = self.core.lk();
             core.subscribers.retain(|c| c.id != conn_id);
             core.clients.remove(&conn_id).map(|c| {
-                let blocks: Vec<Arc<Block>> = c.subs.values().filter_map(|b| core.blocks.get(b).cloned()).collect();
-                (c.id, blocks)
+                // All: it can own the size of one it does not view.
+                (c.id, core.blocks.values().cloned().collect::<Vec<Arc<Block>>>())
             })
         };
         if let Some((cid, blocks)) = info {

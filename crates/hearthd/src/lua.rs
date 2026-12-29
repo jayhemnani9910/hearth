@@ -186,6 +186,11 @@ impl Engine {
 /// When the running action must end; blocking `hearth.call`s are capped to it.
 struct ActionDeadline(Instant);
 
+/// JSON null is nil: the null value of mlua would count as true.
+fn to_lua(lua: &Lua, v: &Value) -> mlua::Result<LV> {
+    lua.to_value_with(v, mlua::serde::SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false))
+}
+
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::RuntimeError(e.to_string())
 }
@@ -265,6 +270,9 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
             if dd.actions.iter().any(|a| a["name"] == name) {
                 dd.diagnostics.push(format!("action {name}: defined twice; keeping the first"));
                 return Ok(());
+            }
+            if hearth_core::actions::BUILTIN.iter().any(|(b, _)| *b == name) {
+                dd.diagnostics.push(format!("action {name}: the app has one of that name and runs its own"));
             }
             let mut args = vec![];
             if let Some(a) = t.get::<Option<Table>>("args")? {
@@ -418,7 +426,7 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
             }
             let server = SERVER.get().and_then(|w| w.upgrade()).ok_or_else(|| lerr("server gone"))?;
             match server.call(&Ctx::internal(), &method, &params) {
-                Ok(v) => lua.to_value(&v),
+                Ok(v) => to_lua(lua, &v),
                 Err(e) if capped && e.code == code::TIMEOUT => Err(lerr("action timed out")),
                 Err(e) => Err(lerr(format!("{}: {}", e.code, e.message))),
             }
@@ -437,7 +445,7 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
             };
             let server = SERVER.get().and_then(|w| w.upgrade()).ok_or_else(|| lerr("server gone"))?;
             match server.call(&Ctx::internal(), "client.action", &json!({"action": action, "args": args})) {
-                Ok(v) => lua.to_value(&v),
+                Ok(v) => to_lua(lua, &v),
                 Err(e) => Err(lerr(format!("{}: {}", e.code, e.message))),
             }
         })?,
@@ -494,7 +502,9 @@ fn load(path: &PathBuf) -> Result<(Lua, Loaded), String> {
         lua.remove_global_hook();
     }
     in_config.store(false, Ordering::Relaxed);
-    let d = decl.lk();
+    let mut d = decl.lk();
+    let clashes = clashes(&d.bindings);
+    d.diagnostics.extend(clashes);
     Ok((
         lua,
         Loaded {
@@ -509,6 +519,19 @@ fn load(path: &PathBuf) -> Result<(Lua, Loaded), String> {
             settings: d.settings.clone(),
         },
     ))
+}
+
+/// Bindings of which one is the start of another: only one of them can work.
+fn clashes(bindings: &[Value]) -> Vec<String> {
+    let seq = |b: &Value| hearth_core::keys::parse_sequence(b["keys"].as_str().unwrap_or("")).unwrap_or_default();
+    let all: Vec<_> = bindings.iter().map(|b| (b, seq(b))).collect();
+    let mut out = vec![];
+    for (a, first) in &all {
+        for (b, _) in all.iter().filter(|(b, s)| s.len() > first.len() && s.starts_with(first) && b["mode"] == a["mode"]) {
+            out.push(format!("bind: '{}' and '{}' cannot both work; the later one does", a["keys"].as_str().unwrap_or(""), b["keys"].as_str().unwrap_or("")));
+        }
+    }
+    out
 }
 
 fn check_args(spec: &Value, args: &Value) -> Result<(), ApiError> {
@@ -572,8 +595,8 @@ fn run(lua: &Lua, name: &str, args: Value, context: Value, timeout: Duration, ca
         }
         Ok(VmState::Continue)
     });
-    let largs = lua.to_value(&args).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
-    let ctx = lua.to_value(&context).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
+    let largs = to_lua(lua, &args).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
+    let ctx = to_lua(lua, &context).map_err(|e| ApiError::new(code::FAILED, e.to_string()))?;
     lua.set_app_data(ActionDeadline(deadline));
     let r = f.call::<LV>((largs, ctx));
     lua.remove_global_hook();
@@ -605,6 +628,24 @@ mod tests {
         let l = r.map(|(_, l)| l).unwrap();
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         assert_eq!((l.actions.len(), l.hosts.len(), l.modes.len()), (2, 1, 1));
+    }
+
+    #[test]
+    fn bindings_and_actions_that_cannot_work_are_told() {
+        let file = std::env::temp_dir().join(format!("hearth-clash-{}.lua", std::process::id()));
+        let src = r#"
+            hearth.bind("ctrl+a", "zoom") hearth.bind("ctrl+a c", "new-tab") hearth.bind("ctrl+b c", "new-tab")
+            hearth.bind("ctrl+shift+1", "zoom")
+            hearth.action{ name = "find", run = function() end }
+        "#;
+        std::fs::write(&file, src).unwrap();
+        let r = load(&file);
+        let _ = std::fs::remove_file(&file);
+        let d = r.map(|(_, l)| l.diagnostics).unwrap();
+        assert_eq!(d.len(), 3, "{d:?}");
+        for (d, part) in d.iter().zip(["ctrl+shift+1", "action find", "'ctrl+a' and 'ctrl+a c'"]) {
+            assert!(d.contains(part), "{d}");
+        }
     }
 
     #[test]

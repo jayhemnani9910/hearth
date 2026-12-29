@@ -61,7 +61,12 @@ _hearth() {
         action) [[ -z $sub ]] && words="list run" ;;
         config) [[ -z $sub ]] && words="show reload" ;;
         server) if [[ -z $sub ]]; then words="status stop start"; elif [[ $sub == stop ]]; then words="--force"; fi ;;
-        agent) if [[ -z $sub ]]; then words="setup remove context status"; else words="--agent --dry-run"; fi ;;
+        agent)
+            case $sub in
+                "") words="setup remove context status" ;;
+                status) words="idle working blocked done error --app -m" ;;
+                setup | remove) words="--agent --dry-run" ;;
+            esac ;;
         lua) compopt -o default 2>/dev/null; return ;;
     esac
     COMPREPLY=($(compgen -W "$words" -- "$cur"))

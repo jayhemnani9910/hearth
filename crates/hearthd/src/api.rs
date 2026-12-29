@@ -349,8 +349,11 @@ impl Server {
                 let name = core.s.session(&sid)?.name.clone();
                 eprintln!("hearthd: closed session {sid} {name:?} ({}) by {}", Self::describe_blocks(&core, &ids), Self::who(&core, ctx));
                 Self::kill_blocks(&mut core, &ids);
-                core.s.sessions.retain(|x| x.id != sid);
-                Server::emit_session(&mut core, &sid);
+                // Closed, and announced, with its last terminal.
+                if core.s.session(&sid).is_ok() {
+                    core.s.sessions.retain(|x| x.id != sid);
+                    Server::emit_session(&mut core, &sid);
+                }
                 ok()
             }
             "window.create" => {
@@ -477,7 +480,10 @@ impl Server {
             }
             "block.own" => {
                 let b = self.block(p)?;
-                let client = ctx.client.clone().unwrap_or_else(|| "internal".into());
+                let Some(client) = ctx.client.clone() else {
+                    // It would keep the size for ever.
+                    return Err(ApiError::new(code::INVALID, "only a connected viewer can own the size of a terminal"));
+                };
                 match s(p, "mode")? {
                     "take" => {
                         b.set_owner_and_size(&client);

@@ -398,7 +398,7 @@ impl Win {
     fn wire(self: &Rc<Win>) {
         let ui = &self.ui;
         // Window actions, used by menus, the context menu and notifications.
-        for name in crate::actions::SIMPLE {
+        for name in hearth_core::actions::SIMPLE {
             let a = gio::SimpleAction::new(name, None);
             let w = Rc::downgrade(self);
             a.connect_activate(move |_, _| {

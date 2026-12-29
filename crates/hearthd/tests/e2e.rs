@@ -1932,6 +1932,7 @@ fn bash_completes_commands_options_and_ids() {
     assert_eq!(complete(&["hearth", "split", "-t", ""]), [b.as_str()]);
     assert_eq!(complete(&["hearth", "--json", "capture", "--f"]), ["--format"]);
     assert_eq!(complete(&["hearth", "server", "st"]), ["status", "stop", "start"]);
+    assert_eq!(complete(&["hearth", "agent", "status", "b"]), ["blocked"]);
     let host = format!("unix:{}", d.dir.join("s.sock").display());
     assert_eq!(complete(&["hearth", "-H", &host, "split", "-t", ""]), [b.as_str()]);
     assert_eq!(complete(&["hearth", "--host", "ssh:nowhere.invalid", "split", "-t", ""]), [""; 0]);
@@ -2331,4 +2332,88 @@ fn input_a_program_never_reads_is_refused_at_some_point() {
     let text = "x".repeat(4 << 20);
     let sent = (0..40).take_while(|_| c.call("terminal.send_text", json!({"block": b, "text": text})).is_ok()).count();
     assert!((10..30).contains(&sent), "{sent}");
+}
+
+#[test]
+fn stopping_a_stopped_server_does_not_start_one() {
+    let mut d = Daemon::new(None);
+    d.stop(libc::SIGTERM);
+    let out = d.cli(&["server", "stop"]);
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim()), (Some(0), "not running"), "{out:?}");
+    assert!(std::os::unix::net::UnixStream::connect(&d.sock).is_err());
+}
+
+#[test]
+fn null_is_nil_in_lua() {
+    let config = r#"hearth.action{ name = "exit", args = { { name = "b", type = "string" } }, run = function(a)
+        local i = hearth.api.block_info{ block = a.b }
+        return i.exit and "ended" or "runs"
+    end }"#;
+    let d = Daemon::new(Some(config));
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("sleep 60"));
+    assert_eq!(call(&c, "action.run", json!({"name": "exit", "args": {"b": b}})).to_string().contains("runs"), true);
+    let file = d.dir.join("null.lua");
+    std::fs::write(&file, "print(hearth.api.block_info{ block = arg[1] }.exit)").unwrap();
+    let out = d.cli(&["lua", file.to_str().unwrap(), &b]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "nil\n", "{out:?}");
+    // A server that goes away has an exit status of its own.
+    std::fs::write(&file, "hearth.call('server.stop', { force = true }) hearth.on('*', print) hearth.run()").unwrap();
+    assert_eq!(d.cli(&["lua", file.to_str().unwrap()]).status.code(), Some(7));
+}
+
+#[test]
+fn numbers_in_commands_and_env_are_passed_on() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let v = call(&c, "session.create", json!({"command": ["sh", "-c", "echo $PORT-$0; sleep 60", 5], "env": {"PORT": 3000}}));
+    wait_text(&c, v["block"].as_str().unwrap(), "3000-5");
+    for bad in [json!({"command": ["sh", null]}), json!({"env": {"A": {}}})] {
+        assert_eq!(c.call("session.create", bad).unwrap_err().code, "invalid_params");
+    }
+    assert_eq!(call(&c, "server.status", json!({}))["blocks"], 1);
+}
+
+#[test]
+fn closing_says_so_once_and_waits_for_a_tab_given_by_name() {
+    let d = Daemon::new(None);
+    let (c, rx) = d.client();
+    call(&c, "events.subscribe", json!({}));
+    let s = call(&c, "session.create", json!({"command": sh("sleep 60")}))["session"].clone();
+    let pids = d.dir.join("pid");
+    let slow = sh(&format!("trap 'sleep 0.5; exit' HUP; echo $$ > {}; echo up; while :; do sleep 0.1; done", pids.display()));
+    let b = call(&c, "window.create", json!({"session": s, "name": "slow", "command": slow}))["block"].as_str().unwrap().to_string();
+    wait_text(&c, &b, "up");
+    let pid = std::fs::read_to_string(&pids).unwrap();
+    assert!(d.cli(&["close-window", "slow"]).status.success());
+    assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists(), "still running");
+    call(&c, "session.close", json!({"session": s}));
+    call(&c, "session.create", json!({"name": "after"}));
+    let mut closed = 0;
+    while let Ok(m) = rx.recv_timeout(Duration::from_secs(5)) {
+        let Incoming::Event(v) = m else { continue };
+        closed += (v["event"] == "session.closed") as i32;
+        if v["event"] == "session.changed" && v["data"]["session"]["name"] == "after" {
+            break;
+        }
+    }
+    assert_eq!(closed, 1);
+}
+
+#[test]
+fn the_size_does_not_stay_with_one_who_is_gone() {
+    let d = Daemon::new(None);
+    let (viewer, _rxv) = d.client();
+    let (other, _rxo) = d.client();
+    let b = new_session(&viewer, sh("sleep 60"));
+    let sub = call(&viewer, "terminal.attach", json!({"block": b}))["sub"].clone();
+    call(&viewer, "terminal.resize", json!({"sub": sub, "cols": 70, "rows": 20}));
+    // Takes it without viewing the terminal, and leaves.
+    call(&other, "block.own", json!({"block": b, "mode": "take"}));
+    drop(other);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while call(&viewer, "block.info", json!({"block": b}))["owner"] != viewer.welcome["client_id"] {
+        assert!(Instant::now() < deadline, "the size stays with a client that is gone");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `hearth server stop` started a server that was not running, with all its saved shells.
+- A missing value (`exit` of a running terminal, `zoom` of a tab without one) counted as true in Lua actions and scripts. It is `nil` now.
+- Key bindings that could never run: `H` in a mode, `ctrl+,`, `ctrl+.` and `ctrl+-`, and sequences that start with a built-in binding. Others that cannot work are listed by `hearth config show`.
+- Numbers in `command` and `env` given by Lua or the API were dropped without a word.
+- After closing a pane the keyboard went to the first pane of the tab, not to the one beside it.
+- `hearth close-window NAME` did not wait until the programs had ended, and `session.closed` was sent twice.
+- A client that took the size of a terminal it does not show kept it after it was gone.
+- `hearth --json server start` prints JSON, `hearth ls` names the signal that ended a program, and `hearth lua` exits with 7 when the server is gone.
 - No terminal opened when the program in `$SHELL` or the home directory was missing. The account's shell or bash, and `/`, are used then.
 - The app never freed the memory and scrollback files of closed terminals, nor a closed window in which the command palette had been used.
 - Clicking a notification did nothing on GNOME. It now shows the terminal, also when that is in another session or tab.

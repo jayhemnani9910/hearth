@@ -1,6 +1,6 @@
 //! Command palette, text prompts and argument forms for config actions.
 
-use crate::actions::BUILTIN;
+use hearth_core::actions::BUILTIN;
 use crate::win::{State, Win};
 use adw::prelude::*;
 use gtk::glib;

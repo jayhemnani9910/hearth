@@ -83,7 +83,8 @@ impl Keymap {
         if action.is_empty() {
             return;
         }
-        self.bindings.retain(|b| !(b.seq == seq && b.mode == mode));
+        // One for only the first keys of these would run before they are complete.
+        self.bindings.retain(|b| !(seq.starts_with(&b.seq) && b.mode == mode));
         let args = if args.is_object() { args } else { json!({}) };
         self.bindings.push(Binding { keys: keys.into(), seq, action: action.into(), args, mode });
     }
@@ -226,6 +227,13 @@ mod tests {
     }
 
     #[test]
+    fn a_sequence_may_start_with_a_built_in_binding() {
+        let mut k = Keymap::from_config(&json!({"bindings": [{"keys": "ctrl+shift+d h", "action": "split-left"}]}));
+        assert_eq!(k.press(ch("ctrl+shift+d")), Outcome::Pending);
+        assert_eq!(k.press(ch("h")), Outcome::Run("split-left".into(), json!({})));
+    }
+
+    #[test]
     fn a_non_latin_layout_uses_the_same_keys() {
         let mut k = Keymap::from_config(&json!({"bindings": [{"keys": "ctrl+a c", "action": "new-tab"}, {"keys": "ctrl+я", "action": "zoom"}]}));
         let new_tab = Outcome::Run("new-tab".into(), json!({}));
@@ -241,7 +249,7 @@ mod tests {
     fn every_action_and_key_is_in_the_config_reference() {
         let doc = include_str!("../../../docs/CONFIG.md");
         let rows: Vec<&str> = doc.lines().filter(|l| l.starts_with('|')).collect();
-        for (action, _) in crate::actions::BUILTIN {
+        for (action, _) in hearth_core::actions::BUILTIN {
             assert!(rows.iter().any(|l| l.contains(&format!("`{action}`"))), "{action} is not in docs/CONFIG.md");
         }
         for (keys, action) in DEFAULTS {

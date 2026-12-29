@@ -1,4 +1,5 @@
-//! Built-in GUI actions: name and palette title.
+//! Built-in GUI actions: name and palette title. The server knows them too, to
+//! tell when an action in config.lua has the name of one.
 
 pub const BUILTIN: &[(&str, &str)] = &[
     ("new-tab", "New Tab"),

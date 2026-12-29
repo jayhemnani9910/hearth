@@ -119,9 +119,25 @@ pub fn parse_chord(s: &str) -> Result<Chord, String> {
     if c.key.is_empty() || !(c.key.chars().count() == 1 || NAMED.contains(&c.key.as_str())) {
         return Err(format!("unknown key '{key}' in '{s}'"));
     }
-    if c.key == "enter" {
-        c.key = "return".into();
+    // As the key press is named.
+    c.key = match c.key.as_str() {
+        "enter" => "return",
+        "," => "comma",
+        "." => "period",
+        "-" => "minus",
+        k => k,
     }
+    .into();
+    if let Some(k) = c.key.chars().next().filter(|_| c.key.chars().count() == 1) {
+        if k.is_alphabetic() {
+            // `H` alone is Shift and h; `Ctrl+C` is how people write ctrl+c.
+            c.shift |= mods.is_empty() && key.chars().any(char::is_uppercase);
+        } else if c.shift {
+            return Err(format!("'{s}' never happens: write the character Shift gives, like 'ctrl+!' for Ctrl+Shift+1"));
+        }
+    }
+    // Shift may be needed to type it.
+    c.shift &= c.key != "plus";
     Ok(c)
 }
 
@@ -144,6 +160,15 @@ mod tests {
         assert!(s[0].ctrl && s[0].key == "a" && s[1].shift);
         assert!(parse_sequence("hyper+x").is_err());
         assert!(parse_sequence("ctrl+notakey").is_err());
+    }
+    #[test]
+    fn chords_are_named_like_the_key_press() {
+        let one = |s: &str| parse_sequence(s).unwrap().remove(0);
+        assert_eq!((one("H").key.as_str(), one("H").shift, one("h").shift, one("Ctrl+C").shift), ("h", true, false, false));
+        for (a, b) in [("ctrl+,", "ctrl+comma"), ("ctrl+.", "ctrl+period"), ("ctrl+-", "ctrl+minus"), ("ctrl+shift+plus", "ctrl+plus"), ("Enter", "return")] {
+            assert_eq!(one(a), one(b));
+        }
+        assert!(parse_sequence("ctrl+shift+1").unwrap_err().contains("ctrl+!"));
     }
     #[test]
     fn keys() {

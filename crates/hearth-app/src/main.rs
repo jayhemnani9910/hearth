@@ -1,6 +1,5 @@
 //! Hearth desktop app: GTK4 + libadwaita + VTE client for hearthd.
 
-mod actions;
 mod keymap;
 mod palette;
 mod win;

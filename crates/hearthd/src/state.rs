@@ -101,6 +101,22 @@ impl Node {
     }
 
     /// Remove leaf `id`; returns the remaining tree (None if it was the only leaf).
+    /// The pane that gets the space when `id` is removed, or the nearest of them.
+    fn beside(&self, id: &str) -> Option<String> {
+        let Node::Split { a, b, .. } = self else { return None };
+        let is = |n: &Node| matches!(n, Node::Leaf { block } if block == id);
+        let mut l = vec![];
+        if is(a) {
+            b.leaves(&mut l);
+            return l.first().cloned();
+        }
+        if is(b) {
+            a.leaves(&mut l);
+            return l.last().cloned();
+        }
+        a.beside(id).or_else(|| b.beside(id))
+    }
+
     fn remove(self, id: &str) -> Option<Node> {
         match self {
             Node::Leaf { ref block } if block == id => None,
@@ -367,15 +383,14 @@ impl Structure {
         let s = self.session_mut(&sid).ok()?;
         let wi = s.windows.iter().position(|w| w.id == wid)?;
         let w = &mut s.windows[wi];
+        let beside = w.layout.beside(block);
         let layout = std::mem::replace(&mut w.layout, Node::Leaf { block: String::new() });
         let mut window_closed = false;
         match layout.remove(block) {
             Some(rest) => {
                 w.layout = rest;
                 if w.focus == block {
-                    let mut l = vec![];
-                    w.layout.leaves(&mut l);
-                    w.focus = l.first().cloned().unwrap_or_default();
+                    w.focus = beside.unwrap_or_default();
                 }
                 if w.zoom.as_deref() == Some(block) {
                     w.zoom = None;
@@ -538,6 +553,20 @@ mod tests {
             assert!((ratio - want).abs() < 0.001, "{block}: {ratio}, not {want}");
         }
         assert!(st.grow("b1", Dir::Up, 0.1).is_err());
+    }
+
+    #[test]
+    fn closing_a_pane_goes_to_the_one_beside_it() {
+        for (close, then) in [("b4", "b3"), ("b3", "b4"), ("b2", "b3"), ("b1", "b2")] {
+            let mut st = Structure::default();
+            st.new_session("s1".into(), None, "b1", 0);
+            st.split("b1", "b2", Dir::Right, 0.5).unwrap();
+            st.split("b2", "b3", Dir::Right, 0.5).unwrap();
+            st.split("b3", "b4", Dir::Down, 0.5).unwrap();
+            st.sessions[0].windows[0].focus = close.into();
+            st.remove_block(close).unwrap();
+            assert_eq!(st.sessions[0].windows[0].focus, then, "after {close}");
+        }
     }
 
     #[test]
