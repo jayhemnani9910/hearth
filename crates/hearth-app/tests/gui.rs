@@ -556,8 +556,8 @@ fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
     for font in ["No Such Font Anywhere 13", "13"] {
         std::fs::write(e.dir.join("cfg/config.lua"), format!("hearth.set{{ font = '{font}' }}")).unwrap();
         call(&c, "config.reload", json!({}));
-        let family = font.trim_end_matches("13").trim();
-        let got = e.wait(&c, "the new font", |p| p["panes"][&b]["font"].as_str().filter(|f| f.starts_with(family) && *f != "Monospace 13").map(|_| cell(p)));
+        let set = if font == "13" { "monospace 13" } else { "No Such Font Anywhere,monospace 13" };
+        let got = e.wait(&c, "the new font", |p| (p["panes"][&b]["font"] == set).then(|| cell(p)));
         assert_eq!(got, mono, "{font}");
     }
 }

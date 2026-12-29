@@ -1530,14 +1530,22 @@ impl Win {
         let first = std::mem::replace(&mut s.first_show, false);
         if first {
             // The tab bar scrolls to the tabs as they come, before it knows
-            // its width. Put right when they have opened (200 ms).
-            let (bar, tabs) = (self.ui.tab_bar.clone(), self.ui.tab_view.clone());
-            glib::timeout_add_local_once(Duration::from_millis(300), move || {
-                if let (Some(a), Some(page)) = (tab_scroll(bar.upcast_ref()), tabs.selected_page()) {
-                    let width = a.upper() / f64::from(tabs.n_pages());
-                    let left = width * f64::from(tabs.page_position(&page));
-                    a.clamp_page(left, left + width);
+            // its width. Put right when they have opened, 200 ms after the
+            // window is drawn.
+            let (tabs, drawn) = (self.ui.tab_view.clone(), Cell::new(None));
+            self.ui.tab_bar.add_tick_callback(move |bar, clock| {
+                let start = drawn.get().unwrap_or(clock.frame_time());
+                drawn.set(Some(start));
+                if clock.frame_time() - start < 300_000 {
+                    return glib::ControlFlow::Continue;
                 }
+                if let (Some(a), Some(page)) = (tab_scroll(bar.upcast_ref()), tabs.selected_page()) {
+                    let (n, i) = (tabs.n_pages(), tabs.page_position(&page));
+                    let from_left = if bar.direction() == gtk::TextDirection::Rtl { n - 1 - i } else { i };
+                    let width = a.upper() / f64::from(n);
+                    a.clamp_page(width * f64::from(from_left), width * f64::from(from_left + 1));
+                }
+                glib::ControlFlow::Break
             });
         }
         let select = s.select_window.take().or_else(|| first.then(|| view["active_window"].as_str().map(String::from)).flatten());
