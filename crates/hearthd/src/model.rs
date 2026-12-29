@@ -577,12 +577,42 @@ impl Model {
             match p {
                 Piece::Text(t) => {
                     let t = limit_marks(t, &mut self.marks);
-                    self.parser.advance(&mut self.term, &t);
+                    self.write(&t);
                 }
                 Piece::Seq(seq, raw) => self.apply_seq(&seq, &raw),
             }
         }
         self.pieces = pieces;
+    }
+
+    /// Text and its colors. A row that a line feed scrolls in has the background
+    /// color of the text, one that a wrap scrolls in has not: here it has.
+    fn write(&mut self, mut text: &[u8]) {
+        let plain = Color::Named(NamedColor::Background);
+        while !text.is_empty() {
+            let at = &self.term.grid().cursor;
+            let painted = at.template.bg != plain;
+            let n = if painted {
+                // What cannot reach the end of the row, or one character.
+                let room = if at.input_needs_wrap { 0 } else { self.term.columns() - 1 - at.point.column.0 };
+                let run = text.iter().take(room).take_while(|b| (b' '..=b'~').contains(*b)).count();
+                run.max(1 + text[1..].iter().take_while(|b| **b & 0xc0 == 0x80).count())
+            } else {
+                // To the end of the next color.
+                let esc = text.iter().position(|b| *b == 0x1b).unwrap_or(text.len());
+                text[esc..].iter().position(|b| *b == b'm').map_or(text.len(), |m| esc + m + 1)
+            };
+            let last = self.scroll_region.map_or(self.rows(), |r| r.1) as i32 - 1;
+            let scrolls = painted && text[0] >= b' ' && at.input_needs_wrap && at.point.line == Line(last);
+            self.parser.advance(&mut self.term, &text[..n]);
+            text = &text[n..];
+            let at = &self.term.grid().cursor;
+            if scrolls && !at.input_needs_wrap {
+                let (line, from) = (at.point.line, at.point.column.0);
+                let row = &mut self.term.grid_mut()[line];
+                (from..row.len()).for_each(|c| row[Column(c)].bg = plain);
+            }
+        }
     }
 
     /// Runs `f` on the emulator showing its primary screen. The emulator keeps

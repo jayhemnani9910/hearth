@@ -801,3 +801,30 @@ fn only_new_text_is_waited_for() {
         assert!(!m.shows("MARK", &mut last), "{a} {b} {c}, again");
     }
 }
+
+/// Checked with VTE: a wrap at the bottom brings a plain row, a line feed one
+/// in the background color of the text.
+#[test]
+fn a_wrap_at_the_bottom_does_not_paint_the_new_row() {
+    let painted = |m: &Model, line: i32| (0..20).filter(|c| m.term().grid()[Line(line)][Column(*c)].bg != Color::Named(NamedColor::Background)).count();
+    for (text, want) in [
+        ("\x1b[41m0123456789012345678901234", 5),
+        ("0123456789012345678\x1b[42mtmp\x1b[0m\tusr", 2),
+        ("\x1b[41m012345678901234567字字字", 4),
+        ("\x1b[41m01234567890123456789\r\n", 20),
+        // The last row but one of the screen, the last of the part that scrolls.
+        ("\x1b[1;3r\x1b[3H\x1b[41m0123456789012345678901234", 5),
+    ] {
+        // In one piece, and a byte at a time.
+        for step in [usize::MAX, 1] {
+            let mut m = Model::new(20, 4, 100);
+            (0..10).for_each(|i| feed(&mut m, format!("line {i}\r\n").as_bytes()));
+            text.as_bytes().chunks(step).for_each(|b| feed(&mut m, b));
+            let line = m.term().grid().cursor.point.line.0;
+            assert_eq!(painted(&m, line), want, "{text:?} by {step}");
+            let mut again = Model::new(20, 4, 100);
+            feed(&mut again, &m.snapshot());
+            assert_eq!(dump(&again), dump(&m), "{text:?} by {step}");
+        }
+    }
+}
