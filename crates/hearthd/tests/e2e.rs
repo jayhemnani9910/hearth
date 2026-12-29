@@ -1774,6 +1774,7 @@ fn server_stop_ends_programs_but_keeps_the_layout() {
 /// stop must still keep the newest layout.
 #[test]
 fn a_stop_during_a_slow_save_keeps_the_newest_layout() {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let dir = Daemon::dir();
     let state = dir.join("state");
     std::fs::create_dir(&state).unwrap();
@@ -1788,8 +1789,10 @@ fn a_stop_during_a_slow_save_keeps_the_newest_layout() {
     std::thread::scope(|t| {
         t.spawn(|| call(&c, "server.stop", json!({"force": true})));
         std::thread::sleep(Duration::from_millis(300));
-        let end = std::fs::File::open(&pipe).unwrap();
+        // Gone before the first save goes on, so that the next one makes a file.
+        let end = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(&pipe).unwrap();
         std::fs::remove_file(&pipe).unwrap();
+        let end = std::fs::File::open(format!("/proc/self/fd/{}", end.as_raw_fd())).unwrap();
         std::io::copy(&mut std::io::BufReader::new(end), &mut std::io::sink()).unwrap();
     });
     d.child.take().unwrap().wait().unwrap();

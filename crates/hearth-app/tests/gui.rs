@@ -1113,13 +1113,13 @@ fn gui_p03_a_flood_in_the_full_screen_view_leaves_nothing_behind() {
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
-    send(&c, &b, "clear; echo before; printf '\\033[?1049h'; yes flood | head -c 30000000; echo all; sleep 2; printf '\\033[?1049l'; echo after-$((40+2))");
-    call(&c, "terminal.wait_text", json!({"block": b, "text": "flood", "timeout_ms": 10000}));
+    send(&c, &b, "clear; echo before; printf '\\033[?1049h'; yes flood-$((40+1)) | head -c 30000000; echo all-$((40+3)); sleep 2; printf '\\033[?1049l'; echo after-$((40+2))");
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "flood-41", "timeout_ms": 10000}));
     // Too busy for a moment, so that it is cut off.
     let app = e.app.as_ref().unwrap().id().to_string();
     let signal = |s: &str| assert!(Command::new("kill").args([s, &app]).status().unwrap().success());
     signal("-STOP");
-    call(&c, "terminal.wait_text", json!({"block": b, "text": "all", "timeout_ms": 60000}));
+    call(&c, "terminal.wait_text", json!({"block": b, "text": "all-43", "timeout_ms": 60000}));
     signal("-CONT");
     call(&c, "terminal.wait_text", json!({"block": b, "text": "after-42", "timeout_ms": 60000}));
     let text = e.wait(&c, "the end of it", |p| p["panes"][&b]["text"].as_str().filter(|t| t.contains("after-42")).map(String::from));
@@ -2425,7 +2425,8 @@ fn gui_what_happens_while_the_app_connects_is_not_lost() {
             let (c, _rx) = e.client();
             let (s, connected) = (&s, &connected);
             t.spawn(move || {
-                while !connected.load(Ordering::Relaxed) {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !connected.load(Ordering::Relaxed) && Instant::now() < deadline {
                     call(&c, "session.rename", json!({"session": s, "name": "a"}));
                 }
             });

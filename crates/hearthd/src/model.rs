@@ -197,8 +197,8 @@ fn limit_marks(mut text: Vec<u8>, run: &mut usize) -> Vec<u8> {
 /// Bytes of a title that are kept.
 const MAX_TITLE: usize = 4096;
 
-/// Stands for a blank while lines are wrapped again: no program prints it.
-const MARK: char = '\u{10fffd}';
+/// Stands for a blank while lines are wrapped again: a program cannot print it.
+const MARK: char = '\0';
 
 /// Gives the primary screen `t` another size the way VTE does, which the
 /// viewers use: lines are wrapped again, and when not all rows fit, some at the
@@ -216,8 +216,7 @@ fn resize_primary(t: &mut Term<Listener>, cols: usize, rows: usize, made: usize)
         t.grid_mut()[cursor.line][Column(c)].c = MARK;
     }
     let grid = t.grid();
-    let text_end = (0..old).rev().find(|l| filled(grid, *l as i32) > 0).map_or(0, |l| l + 1);
-    let unused = if grid.history_size() == 0 { old - text_end.max(made).max(cursor.line.0 as usize + 1).min(old) } else { 0 };
+    let unused = if grid.history_size() == 0 { old - (old - empty_at_the_end(grid)).max(made).max(cursor.line.0 as usize + 1).min(old) } else { 0 };
     let at = rewrapped(grid, cursor.line.0, cursor.column.0 + grid.cursor.input_needs_wrap as usize, cols);
     let saved = rewrapped(grid, grid.saved_cursor.point.line.0, grid.saved_cursor.point.column.0, cols);
     let mut line_end = cursor.line.0 as usize + 1;
@@ -230,14 +229,17 @@ fn resize_primary(t: &mut Term<Listener>, cols: usize, rows: usize, made: usize)
     let first = (0..=cursor.line.0).rev().find(|l| *l == -(t.grid().history_size() as i32) || !wraps(t.grid(), l - 1));
     t.grid_mut().cursor.point = Point::new(Line(first.unwrap_or(line_end as i32).min(old as i32 - 1)), Column(0));
     t.grid_mut().cursor.input_needs_wrap = false;
-    let empty = empty_at_the_end(t.grid());
-    t.resize(TermSize::new(cols, old));
+    let mut all = t.grid().history_size() + old;
+    if cols != t.columns() {
+        let empty = empty_at_the_end(t.grid());
+        t.resize(TermSize::new(cols, old));
+        // Counted from the first in the history, and without the empty ones
+        // that the emulator added at the end, or with those it lost there.
+        all = t.grid().history_size() + old + empty - empty_at_the_end(t.grid());
+    }
     let in_grid = t.grid().history_size() + old;
-    // Counted from the first in the history, and without the empty ones that
-    // the emulator added at the end, or with those it lost there.
-    let all = in_grid + empty - empty_at_the_end(t.grid());
 
-    let used = all - unused;
+    let used = all.saturating_sub(unused).max(1);
     let top = if used <= rows {
         0
     } else {

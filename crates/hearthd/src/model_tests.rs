@@ -561,6 +561,17 @@ fn a_resize_near_a_full_row_keeps_the_cursor() {
     }
 }
 
+#[test]
+fn blanks_that_wrapped_are_no_trouble_on_a_resize() {
+    for cols in [20, 11, 9, 4] {
+        let mut m = Model::new(10, 6, 50);
+        feed(&mut m, b"           \x1b[H");
+        m.resize(cols, 6);
+        m.resize(cols + 7, 9);
+        assert_eq!(m.term.grid().cursor.point, Point::new(Line(0), Column(0)));
+    }
+}
+
 /// Only some of the empty rows exist: a viewer that attaches gets those.
 #[test]
 fn a_snapshot_has_as_many_rows_as_there_are() {
@@ -651,7 +662,8 @@ fn a_resize_of_any_screen_keeps_the_cursor_in_it() {
             r = r.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             let (cols, rows) = (1 + (r >> 8) % 45, 1 + (r >> 16) % 14);
             m.resize(cols as u16, rows as u16);
-            feed(&mut m, [&b"word "[..], "é──".as_bytes(), b"\r\n", b"\x1b[A", b"\x1b[J", b"\x1b7", b"\x1b8", b"\x1b[30;40H"][(r >> 24) as usize % 8]);
+            let bytes = [&b"word "[..], "é──".as_bytes(), b"\r\n", b"\x1b[A", b"\x1b[J", b"\x1b7", b"\x1b8", b"\x1b[30;40H", b"           ", b"\x1b[H", b"\r\n\r\n\r\n"];
+            feed(&mut m, bytes[(r >> 24) as usize % bytes.len()]);
             let mut again = Model::new(m.cols(), m.rows(), 30);
             again.advance(&m.snapshot());
             assert_eq!(again.capture_text(false, false), m.capture_text(false, false));
