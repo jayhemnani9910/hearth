@@ -335,12 +335,7 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                     }
                     ("default_cwd", LV::String(x)) => {
                         let x = x.to_str().map_err(lerr)?.to_string();
-                        let home = hearth_core::paths::home();
-                        let dir = match x.strip_prefix('~') {
-                            Some("") => home,
-                            Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
-                            _ => x.clone().into(),
-                        };
+                        let dir = crate::pty::expand_home(&x);
                         // One that is missing now may be there later (a drive).
                         s.default_cwd = dir.is_absolute().then(|| dir.to_string_lossy().into_owned());
                         if dir.is_absolute() && crate::pty::reachable_dir(&dir) {

@@ -206,10 +206,12 @@ fn newest_rows(grid: &Grid<Cell>, room: usize) -> usize {
     (1..=grid.history_size())
         .take_while(|n| {
             row.clear();
-            // On its own a row takes at least what it does among others, but
-            // for the reset of a color that the one before it left on.
-            write_row(grid, -(*n as i32), true, &mut row, &mut Pen::default());
-            used += row.len() + "\x1b[0m\r\n".len();
+            // On its own, from its first color or link to the end of its last,
+            // a row takes at least what it does among others.
+            let mut pen = Pen::default();
+            write_row(grid, -(*n as i32), true, &mut row, &mut pen);
+            pen.reset(&mut row);
+            used += row.len() + "\r\n".len();
             used <= room
         })
         .count()

@@ -28,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With more than about 170 terminals (fewer with a low `ulimit -n`) no more could be opened, and those over the limit were lost on a restart.
 - A `font` that is not installed gave a proportional font; now it gives the monospace one.
 - After `less`, `vim` or `man`, a pane made narrower showed other rows than the server had, and others again when reopened.
+- A command given a directory that does not exist, or one as `~/project` in an action's form, ran in the home directory without a word. `~/` works now, and a wrong one is an error.
+- After a shell inside a shell (`fish` in `bash`) had ended, new tabs and a restart went on using its last directory.
+- A "needs your attention" notification stayed on the desktop when the question was answered somewhere else or the terminal closed.
+- The first letters typed right after opening the find bar were lost.
 - After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.
 - After a dialog opened from the main menu, the keyboard stayed on the menu button instead of going back to the terminal.
 - A notification stayed on the desktop when its tab was looked at but another pane there had the keyboard.

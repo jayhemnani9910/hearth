@@ -116,6 +116,10 @@ fn new_session(c: &Client, cmd: Value) -> String {
     v["block"].as_str().unwrap().to_string()
 }
 
+fn new_session_in(c: &Client, dir: &str, cmd: Value) -> String {
+    call(c, "session.create", json!({"cwd": dir, "command": cmd}))["block"].as_str().unwrap().to_string()
+}
+
 fn wait_text(c: &Client, block: &str, text: &str) {
     call(c, "terminal.wait_text", json!({"block": block, "text": text, "timeout_ms": 10000}));
 }
@@ -1758,8 +1762,10 @@ fn a_layout_is_kept_when_the_restored_shells_end_at_once() {
         call(c, "block.split", json!({"block": b, "direction": "right"}));
         call(c, "session.create", json!({"name": "other"}));
     });
+    // It asks the terminal something first, as prompts do: the answer is not
+    // someone typing. Nor is the report of a window that has the focus.
     let shell = dir.join("ending-shell");
-    std::fs::write(&shell, "#!/bin/sh\necho my-bashrc: line 3: oops\nexit 1\n").unwrap();
+    std::fs::write(&shell, "#!/bin/sh\nprintf '\\033[6n'; sleep 1\necho my-bashrc: line 3: oops\nexit 1\n").unwrap();
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     fn leaves(n: &Value, out: &mut Vec<String>) {
         match n {
@@ -1785,7 +1791,10 @@ fn a_layout_is_kept_when_the_restored_shells_end_at_once() {
     for _ in 0..2 {
         let mut d = Daemon::start_with(dir.clone(), None, &[], &[("SHELL", shell.to_str().unwrap())]);
         let (c, _rx) = d.client();
-        std::thread::sleep(Duration::from_millis(2500));
+        for b in panes(&c).concat() {
+            call(&c, "terminal.send_text", json!({"block": b, "text": "\u{1b}[I"}));
+        }
+        std::thread::sleep(Duration::from_millis(3000));
         assert_eq!(counts(&c), [2, 1]);
         let b = panes(&c)[0][0].clone();
         assert!(call(&c, "terminal.capture", json!({"block": b}))["content"].as_str().unwrap().contains("oops"));
@@ -1806,6 +1815,48 @@ fn a_layout_is_kept_when_the_restored_shells_end_at_once() {
         assert!(Instant::now() < deadline, "still there after exit");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_command_does_not_run_in_another_directory_than_the_one_given() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let ran = d.dir.join("ran");
+    let cmd = sh(&format!("pwd >> '{}'; echo ran; sleep 60", ran.display()));
+    for bad in ["project", "/no/such/dir", "~/no-such-dir-of-hearth"] {
+        let e = c.call("session.create", json!({"cwd": bad, "command": cmd})).unwrap_err();
+        assert!(e.message.contains("is not a directory"), "{bad}: {}", e.message);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!ran.exists(), "it ran all the same");
+    // A shell starts at home instead: the directory of a pane may be gone.
+    call(&c, "session.create", json!({"cwd": "/no/such/dir"}));
+    drop(c);
+    drop(d);
+    let dir = Daemon::dir();
+    std::fs::create_dir_all(dir.join("home/project")).unwrap();
+    let home = dir.join("home");
+    let d = Daemon::start_with(dir, None, &["--no-persist"], &[("HOME", home.to_str().unwrap())]);
+    let (c, _rx) = d.client();
+    let b = new_session_in(&c, "~/project", sh("pwd; sleep 60"));
+    wait_text(&c, &b, "home/project");
+}
+
+#[test]
+fn the_directory_of_a_shell_that_has_ended_is_forgotten() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    // The outer shell never reports one, the inner one does at its prompt.
+    let inner = "bash --norc --noprofile -ic 'cd /usr; printf \"\\033]7;file://\"$(cat /proc/sys/kernel/hostname)\"/usr\\007\"; echo in-$((1+1)); read x'";
+    let b = call(&c, "session.create", json!({"cwd": "/", "command": ["bash", "--norc", "--noprofile", "-i"]}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.send_text", json!({"block": b, "text": format!("{inner}\r")}));
+    wait_text(&c, &b, "in-2");
+    let cwd = || call(&c, "block.info", json!({"block": b}))["cwd"].clone();
+    assert_eq!(cwd(), json!({"reported": "/usr", "process": "/usr"}));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "cd /etc; echo out-$((1+2))\r"}));
+    wait_text(&c, &b, "out-3");
+    assert_eq!(cwd(), json!({"reported": null, "process": "/etc"}));
 }
 
 #[test]

@@ -224,6 +224,9 @@ pub struct State {
     font_scale: f64,
     log: Vec<String>,
     notified: Vec<String>,
+    /// Terminals with a notification on the desktop, and whether it says that
+    /// one waits for the user.
+    told: HashMap<String, bool>,
     /// The last toast, and when.
     toasted: Option<(String, Instant)>,
     created_first: bool,
@@ -354,6 +357,7 @@ impl Win {
                 font_scale: 1.0,
                 log: vec![],
                 notified: vec![],
+                told: HashMap::new(),
                 toasted: None,
                 created_first: false,
                 probe_nonce: Value::Null,
@@ -1095,6 +1099,7 @@ impl Win {
                 s.sessions.insert(id.into(), view.clone());
             }
         }
+        self.take_back_gone(s);
         let want = s.want_session.take();
         let fresh = std::mem::take(&mut s.new_session);
         let chosen = if fresh {
@@ -1227,6 +1232,7 @@ impl Win {
                 let newer = s.sessions.get(id).is_none_or(|old| old["revision"].as_u64() <= view["revision"].as_u64());
                 if newer {
                     s.sessions.insert(id.into(), view.clone());
+                    self.take_back_gone(s);
                     if s.session.as_deref() == Some(id) {
                         self.sync(s);
                     }
@@ -1235,6 +1241,7 @@ impl Win {
             "session.closed" => {
                 let Some(id) = d["session"].as_str() else { return };
                 s.sessions.remove(id);
+                self.take_back_gone(s);
                 if s.session.as_deref() == Some(id) {
                     let next = s.first_session();
                     s.session = None;
@@ -1270,6 +1277,9 @@ impl Win {
                 let msg = rec["msg"].as_str().filter(|m| !m.is_empty()).map(String::from);
                 if matches!(summary.as_str(), "blocked" | "error" | "done") {
                     self.notify(s, &block, &summary, app, msg);
+                }
+                if summary != "blocked" && s.told.get(&block) == Some(&true) {
+                    self.take_back(s, &block);
                 }
             }
             "terminal.bell" => {
@@ -1363,6 +1373,7 @@ impl Win {
         if let Some(app) = self.ui.window.application() {
             app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
+        s.told.insert(block.to_string(), summary == "blocked");
         if probe_path().is_some() {
             s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
         }
@@ -1449,6 +1460,7 @@ impl Win {
         }
         s.session = None;
         s.sessions.clear();
+        s.told.clear();
         s.host = host;
         s.incarnation.clear();
         s.created_first = false;
@@ -2005,7 +2017,6 @@ impl Win {
             return;
         }
         self.clear_attention(s);
-        let Some(app) = self.ui.window.application() else { return };
         let mut shown = vec![];
         if let Some(w) = self.focused_window(s).and_then(|w| s.window_view(&w)) {
             match w["zoom"].as_str() {
@@ -2014,8 +2025,24 @@ impl Win {
             }
         }
         for b in shown {
-            app.withdraw_notification(&format!("hearth-{b}-{}", s.host));
-            s.notified.retain(|n| !n.starts_with(&format!("{b}: ")));
+            self.take_back(s, &b);
+        }
+    }
+
+    /// The notification about a terminal has done its work.
+    fn take_back(&self, s: &mut State, block: &str) {
+        if let Some(app) = self.ui.window.application() {
+            app.withdraw_notification(&format!("hearth-{block}-{}", s.host));
+        }
+        s.told.remove(block);
+        s.notified.retain(|n| !n.starts_with(&format!("{block}: ")));
+    }
+
+    /// The same for terminals that are gone: nobody can look at them any more.
+    fn take_back_gone(&self, s: &mut State) {
+        let gone: Vec<String> = s.told.keys().filter(|b| s.session_of_block(b).is_none()).cloned().collect();
+        for b in gone {
+            self.take_back(s, &b);
         }
     }
 
@@ -2964,6 +2991,11 @@ fn build_ui(app: &adw::Application) -> Ui {
         find.append(&b);
     }
     let search = gtk::SearchBar::builder().child(&find).show_close_button(true).build();
+    // While it slides in, the first letters typed are lost: its entry has the
+    // keyboard, but is not shown yet.
+    if let Some(r) = search.first_child().and_downcast::<gtk::Revealer>() {
+        r.set_transition_duration(0);
+    }
     search.connect_entry(&search_entry);
     tabs_box.append(&search);
     tab_view.set_vexpand(true);

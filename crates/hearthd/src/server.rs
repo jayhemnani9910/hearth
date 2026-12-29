@@ -197,7 +197,14 @@ impl Server {
                 env.push((k.clone(), text(&format!("env {k}"), v)?));
             }
         }
-        let cwd = p["cwd"].as_str().map(PathBuf::from).or_else(|| self.lua.settings().default_cwd.map(PathBuf::from));
+        let given = p["cwd"].as_str().map(crate::pty::expand_home);
+        // A shell can start in the home directory instead, a command must not
+        // run where it was not meant to.
+        if let (Some(dir), false) = (&given, argv.is_empty())
+            && !(dir.is_absolute() && crate::pty::reachable_dir(dir)) {
+                return Err(ApiError::new(code::INVALID, format!("cwd: '{}' is not a directory (give a full path, or one from ~/)", dir.display())));
+        }
+        let cwd = given.filter(|d| d.is_absolute()).or_else(|| self.lua.settings().default_cwd.map(PathBuf::from));
         let program = argv.first().cloned().unwrap_or_else(crate::pty::user_shell);
         let spec = SpawnSpec {
             argv,

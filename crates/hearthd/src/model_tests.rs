@@ -205,6 +205,8 @@ fn a_history_of_uneven_lines_is_cut_where_it_has_to_be() {
         ("colored, then plain", (colored(78) + "\r\n").repeat(1000), "plain\r\n".repeat(2000)),
         ("empty, then just too much", "\r\n".repeat(20_000), (colored(78) + "\r\n").repeat(180)),
         ("wrapped and colored", "\x1b[31m".to_string() + &"red and long ".repeat(4000), (colored(500) + "\r\n").repeat(30)),
+        ("links", (0..20_000).map(|i| format!("\x1b]8;id={i};a\x1b\\x\r\n")).collect(), String::new()),
+        ("links that wrap", (0..3_000).map(|i| format!("\x1b]8;id={i};a\x1b\\{}\x1b]8;;\x1b\\", "x".repeat(81))).collect(), String::new()),
         ("wide", "日本語のテキスト".repeat(9000), String::new()),
     ] {
         let mut m = Model::new(80, 5, 30_000);

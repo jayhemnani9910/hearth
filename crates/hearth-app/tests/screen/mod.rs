@@ -157,6 +157,15 @@ impl Screen {
         self.input(8, &[sym as i32, mods]);
     }
 
+    /// Keys that come faster than the app draws.
+    pub fn typed_at_once(&self, keys: &[(u32, i32)]) {
+        let ms = self.started.elapsed().as_millis() as i32 + 1;
+        for (sym, mods) in keys {
+            send(&self.out, &[7, 0, ms, *sym as i32, *mods]);
+            send(&self.out, &[8, 0, ms, *sym as i32, *mods]);
+        }
+    }
+
     pub fn text(&self, s: &str) {
         s.chars().for_each(|c| self.key(if c == '\n' { 0xff0d } else { c as u32 }, 0));
     }

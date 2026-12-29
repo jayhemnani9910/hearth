@@ -75,6 +75,16 @@ fn pipe() -> io::Result<(File, File)> {
     Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
 }
 
+/// `~` and `~/…` for the home directory, as a shell has it.
+pub fn expand_home(dir: &str) -> PathBuf {
+    let home = hearth_core::paths::home();
+    match dir.strip_prefix('~') {
+        Some("") => home,
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => dir.into(),
+    }
+}
+
 /// Whether it is a directory that answers. One on a network drive that is gone
 /// can block for ever, and the whole server with it.
 pub fn reachable_dir(dir: &std::path::Path) -> bool {

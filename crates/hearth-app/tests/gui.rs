@@ -566,6 +566,27 @@ fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
 }
 
 #[test]
+fn gui_what_is_typed_right_after_opening_find_arrives() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    for _ in 0..10 {
+        screen.typed_at_once(&[('F' as u32, CTRL | SHIFT), ('a' as u32, 0), ('b' as u32, 0), ('c' as u32, 0)]);
+        e.wait(&c, "the last letter", |p| p["find"]["text"].as_str().filter(|t| t.ends_with('c')).map(|_| ()));
+        assert_eq!(e.probe(&c)["find"]["text"], "abc");
+        screen.key(0xff1b, 0);
+        e.wait(&c, "the bar gone", |p| (p["find"]["open"] == false).then_some(()));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert_eq!(pane_text(&e.probe(&c), &b).trim(), "", "typed into the terminal");
+}
+
+#[test]
 fn gui_find_survives_a_zoom_from_outside() {
     let mut e = Env::new(None);
     e.start_daemon();
@@ -685,6 +706,29 @@ fn gui_a_full_screen_program_is_whole_after_a_lost_connection() {
         std::thread::sleep(Duration::from_millis(700));
         assert_same_screen(&mut e, &c, &b);
     }
+}
+
+#[test]
+fn gui_the_place_in_the_scrollback_is_kept_over_a_lost_connection() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 500; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    let end = e.wait(&c, "attached", |p| p["panes"][&b]["scroll"].as_f64().filter(|s| *s > 400.0 && p["panes"][&b]["sub"].is_u64()));
+    e.act(&c, "find", json!({"text": "120"}));
+    let place = e.wait(&c, "scrolled up", |p| p["panes"][&b]["scroll"].as_f64().filter(|s| *s < end - 40.0));
+    let rows = e.probe(&c)["panes"][&b]["rows"].clone();
+    link.cut();
+    std::thread::sleep(Duration::from_millis(400));
+    e.wait(&c, "reconnected", |p| (p["connected"] == true && p["banner"].is_null() && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["rows"] == rows).then_some(()));
+    std::thread::sleep(Duration::from_millis(700));
+    let after = e.probe(&c)["panes"][&b]["scroll"].as_f64().unwrap();
+    assert!((after - place).abs() < 8.0, "was at {place}, now at {after}, the end is {end}");
 }
 
 #[test]
@@ -1896,6 +1940,16 @@ fn gui_p16_status_indicators_notifications_bell_and_clipboard() {
     assert_eq!(p["tabs"][0]["loading"], false);
     assert_eq!(p["tabs"][0]["needs_attention"], true, "bell in a hidden tab marks it");
     assert_eq!(p["panes"][&b]["status"], "● blocked");
+    // The question is answered somewhere else: it is taken back.
+    let told = |p: &Value| p["notified"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with(&format!("{b}: ")));
+    call(&c, "terminal.send_keys", json!({"block": b, "keys": ["C-c"]}));
+    e.wait(&c, "the notification taken back", |p| (!told(p)).then_some(()));
+    // So is one of a pane that is closed.
+    let gone = call(&c, "session.create", json!({"command": ["sh", "-c", "sleep 1; printf '\\033]9;hello\\007'; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let about = |p: &Value| p["notified"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with(&format!("{gone}: ")));
+    e.wait(&c, "a notification", |p| about(p).then_some(()));
+    call(&c, "block.close", json!({"block": gone}));
+    e.wait(&c, "that one taken back", |p| (!about(p)).then_some(()));
     // Selecting the tab clears the attention mark.
     e.act(&c, "prev-tab", json!({}));
     e.wait(&c, "attention cleared", |p| (p["tabs"][0]["selected"] == true && p["tabs"][0]["needs_attention"] == false).then_some(()));
@@ -1978,9 +2032,11 @@ fn gui_reading_further_up_is_not_disturbed_by_output() {
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     e.wait(&c, "attached", |p| pane_text(p, &b).contains("top-done").then_some(()));
+    let rows = e.probe(&c)["panes"][&b]["rows"].clone();
     e.act(&c, "find", json!({"text": "120"}));
     let at = |p: &Value| p["panes"][&b]["scroll"].as_f64().filter(|s| *s < 125.0);
-    let before = e.wait(&c, "scrolled up", at);
+    // The find bar takes some rows, which moves the view as well.
+    let before = e.wait(&c, "scrolled up", |p| at(p).filter(|_| p["panes"][&b]["rows"] != rows && p["panes"][&b]["pty"][1] == p["panes"][&b]["rows"]));
     send(&c, &b, "one");
     wait_server_text(&c, &b, "got-one");
     let bytes = |p: &Value| p["panes"][&b]["offset"].as_u64();
