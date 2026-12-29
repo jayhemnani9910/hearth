@@ -11,7 +11,7 @@ const HELP: &str = "usage: hearth-app [--host TARGET] [--session NAME|ID] [--rem
 
   --host TARGET     local (default), ssh:user@host, tcp:ADDR:PORT, unix:PATH
   --session NAME    show this session (default: the first one; one is created if none exist)
-  --remote-control  let `hearth api client.action` drive this window";
+  --remote-control  let `hearth api call client.action` drive this window";
 
 const CSS: &str = "
 .hearth-pane-header { padding: 2px 8px; font-size: 0.85em; background: alpha(@window_fg_color, 0.05); }

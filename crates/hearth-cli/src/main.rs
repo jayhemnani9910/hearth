@@ -213,6 +213,9 @@ fn spawn_params(args: &Args, f: &mut Flags, p: &mut Value) {
     match f.opt(&["-c", "--cwd"]) {
         Some(c) if local => {
             let abs = std::fs::canonicalize(&c).unwrap_or_else(|e| die(2, format!("{c}: {e}")));
+            if !abs.is_dir() {
+                die(2, format!("{c}: not a directory"));
+            }
             p["cwd"] = json!(abs.display().to_string());
         }
         Some(c) if c.starts_with('/') => p["cwd"] = json!(c),

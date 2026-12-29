@@ -1,6 +1,15 @@
 # bash completion for hearth
 _hearth() {
-    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} cmd= sub= host=() i words
+    # bash takes ssh:me@box apart: put it together again.
+    local all=() at=0 glue= i w
+    for ((i = 0; i < ${#COMP_WORDS[@]}; i++)); do
+        w=${COMP_WORDS[i]}
+        if ((i > 1)) && [[ $glue || $w =~ ^[:@]+$ ]]; then all[${#all[@]}-1]+=$w; else all+=("$w"); fi
+        if [[ $w =~ ^[:@]+$ ]]; then glue=1; else glue=; fi
+        ((i == COMP_CWORD)) && at=$((${#all[@]} - 1))
+    done
+    local COMP_WORDS=("${all[@]}") COMP_CWORD=$at
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} cmd= sub= host=() words
     for ((i = 1; i < COMP_CWORD; i++)); do
         case ${COMP_WORDS[i]} in
             --)

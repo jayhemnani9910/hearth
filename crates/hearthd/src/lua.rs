@@ -85,6 +85,8 @@ impl Loaded {
                 "allow": self.settings.allow,
                 "restore": self.settings.restore,
                 "restore_text": self.settings.restore_text,
+                "action_timeout_ms": self.settings.action_timeout_ms,
+                "whois": self.settings.whois,
                 "look": self.settings.look,
             },
         })
@@ -160,6 +162,11 @@ impl Engine {
         self.loaded.lk().settings.clone()
     }
 
+    /// For a config with an error at the start: text was saved, so it is wanted.
+    pub fn keep_text(&self) {
+        self.loaded.lk().settings.restore_text = true;
+    }
+
     pub fn load_file(&self, path: PathBuf) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
         let _ = self.tx.lk().send(Req::Load(path, tx));
@@ -218,12 +225,15 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
     hearth.set(
         "bind",
         lua.create_function(move |lua, (keys, action, opts): (String, String, Option<Table>)| {
-            let mode: Option<String> = opts.as_ref().and_then(|o| o.get("mode").ok());
-            let args: Value = match opts.as_ref().and_then(|o| o.get::<LV>("args").ok()) {
-                Some(v) if !v.is_nil() => lua.from_value(v)?,
-                _ => json!({}),
-            };
+            let (mut mode, mut args) = (None, json!({}));
             let mut d = d.lk();
+            for pair in opts.iter().flat_map(|o| o.pairs::<LV, LV>()) {
+                match pair? {
+                    (LV::String(k), LV::String(m)) if k == "mode" => mode = Some(m.to_str()?.to_string()),
+                    (LV::String(k), v @ LV::Table(_)) if k == "args" => args = lua.from_value(v)?,
+                    (k, _) => d.diagnostics.push(format!("bind: '{keys}': unknown option or bad value for '{}' (known: mode = \"name\", args = {{ ... }})", k.to_string()?)),
+                }
+            }
             match check_bind(&keys, &action) {
                 Ok(()) => d.bindings.push(json!({"keys": keys, "action": action, "args": args, "mode": mode})),
                 Err(e) => d.diagnostics.push(format!("bind: {e}")),
@@ -386,11 +396,14 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                             list.push(x?);
                         }
                         if k == "listen" {
-                            s.listen = list
+                            let port = |a: &str| a.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+                            let bad = list.iter().find(|a| !port(a)).cloned();
+                            s.listen = list;
+                            bad.map_or(Ok(()), |a| Err(format!("set: listen: '{a}' has no port, as in \"tcp:ADDRESS:PORT\"")))
                         } else {
-                            s.allow = list
+                            s.allow = list;
+                            Ok(())
                         }
-                        Ok(())
                     }
                     _ => Err(format!("set: unknown setting or bad value for '{k}'")),
                 };

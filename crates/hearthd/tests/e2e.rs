@@ -1583,6 +1583,24 @@ fn text_comes_back_after_a_restart_when_asked_for() {
         for want in ["\r\n17\r\n", "31mred-MARK", "under-MARK", "[restored]"] {
             assert_eq!(all.contains(want), on, "{want}: {all:?}");
         }
+        if on {
+            // Nor does a mistake in the config lose it, however often.
+            drop(c);
+            let mut d = d;
+            d.stop(libc::SIGTERM);
+            // Its folder goes with it.
+            let mut ended = vec![d];
+            for config in ["hearth.set{ restore_text = true,, }", "hearth.set{ oops", "hearth.set{ restore_text = true }"] {
+                let mut d = Daemon::start(dir.clone(), Some(config), &[]);
+                let (c, _rx) = d.client();
+                let all = call(&c, "session.bootstrap", json!({}));
+                let blocks = all["sessions"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_object().unwrap().keys());
+                let texts: String = blocks.map(|b| call(&c, "terminal.capture", json!({"block": b, "history": true}))["content"].to_string()).collect();
+                assert!(texts.contains("red-MARK") && texts.contains("under-MARK"), "{config}: {texts}");
+                d.stop(libc::SIGTERM);
+                ended.push(d);
+            }
+        }
         // The program is gone, its screen and mouse mode too.
         assert!(!all.contains("in-vim-MARK") && !all.contains("?1000h"), "{all:?}");
     }
@@ -2184,6 +2202,49 @@ fn wait_text_finds_a_line_that_wraps_and_huge_sizes_are_capped() {
     assert_eq!((i["cols"].as_u64(), i["rows"].as_u64()), (Some(1000), Some(500)));
 }
 
+/// Text that a flood takes off the screen at once was there all the same. What
+/// was there before the call was not waited for.
+#[test]
+fn wait_text_finds_what_scrolls_away() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("echo old-MARK; seq 1 100; for i in 1 2 3 4 5 6; do read x; echo Listening-$i; seq 1 200; done; read x"));
+    wait_text(&c, &b, "100");
+    let late = c.call("terminal.wait_text", json!({"block": b, "text": "old-MARK", "timeout_ms": 300}));
+    assert_eq!(late.unwrap_err().code, "timeout");
+    for i in 1..7 {
+        let (c2, _rx2) = d.client();
+        let b2 = b.clone();
+        let waits = std::thread::spawn(move || c2.call("terminal.wait_text", json!({"block": b2, "text": format!("Listening-{i}"), "timeout_ms": 3000})));
+        std::thread::sleep(Duration::from_millis(200));
+        call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+        waits.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn mistakes_that_would_only_show_later_are_listed() {
+    let d = Daemon::new(Some(
+        "hearth.bind('alt+x', 'send-text', { text = 'x' }) hearth.bind('alt+y', 'new-tab', { mode = 3, args = 5 }) hearth.bind('alt+z', 'new-tab', { mode = 'm', args = { a = 1 } })
+         hearth.set{ listen = { 'tcp:127.0.0.1' }, action_timeout_ms = 1234 }",
+    ));
+    let (c, _rx) = d.client();
+    let cfg = call(&c, "config.get", json!({}));
+    let all: Vec<&str> = cfg["diagnostics"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    assert_eq!(all.len(), 4, "{all:?}");
+    for want in ["for 'text'", "for 'mode'", "for 'args'", "'tcp:127.0.0.1' has no port"] {
+        assert!(all.iter().any(|x| x.contains(want)), "{want}: {all:?}");
+    }
+    assert_eq!((&cfg["bindings"][2]["mode"], &cfg["bindings"][2]["args"]), (&json!("m"), &json!({"a": 1})));
+    assert_eq!((&cfg["settings"]["action_timeout_ms"], &cfg["settings"]["whois"]), (&json!(1234), &json!("tailscale")));
+    // A program that is not found, and a directory that is none.
+    let e = c.call("session.create", json!({"command": ["no-such-tool"]})).unwrap_err();
+    assert!(e.message.contains("--shell interactive"), "{}", e.message);
+    let file = d.dir.join("daemon.log").display().to_string();
+    let r = d.cli(&["new", "-c", &file]);
+    assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("not a directory"), "{r:?}");
+}
+
 #[test]
 fn closed_terminals_release_their_threads_and_files() {
     let d = Daemon::new(None);
@@ -2245,6 +2306,11 @@ fn bash_completes_commands_options_and_ids() {
     assert_eq!(complete(&["hearth", "agent", "status", "b"]), ["blocked"]);
     let host = format!("unix:{}", d.dir.join("s.sock").display());
     assert_eq!(complete(&["hearth", "-H", &host, "split", "-t", ""]), [b.as_str()]);
+    // In the pieces bash makes of it.
+    let path = d.dir.join("s.sock").display().to_string();
+    assert_eq!(complete(&["hearth", "-H", "unix", ":", &path, "split", "-t", ""]), [b.as_str()]);
+    assert_eq!(complete(&["hearth", "--host", "ssh", ":", "me", "@", "box", "att"]), ["attach"]);
+    assert_eq!(complete(&["hearth", "--host", "tcp", ":", "box", ":", "77", "att"]), ["attach"]);
     assert_eq!(complete(&["hearth", "--host", "ssh:nowhere.invalid", "split", "-t", ""]), [""; 0]);
     assert!(complete(&["hearth", "run", "--", "ech"]).contains(&"echo".to_string()));
     assert_eq!(complete(&["hearth", "run", "--", "cat", "ech"]), [""; 0], "left to bash");

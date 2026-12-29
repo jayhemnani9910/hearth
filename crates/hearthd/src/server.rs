@@ -217,7 +217,10 @@ impl Server {
         };
         let generation = format!("{}-{}", self.incarnation, id);
         let block = Block::spawn(id.clone(), generation, spec, self.lua.settings().history, self.notify.clone())
-            .map_err(|e| ApiError::new(code::FAILED, format!("cannot start '{program}': {e}")))?;
+            .map_err(|e| {
+                let tip = if e.kind() == std::io::ErrorKind::NotFound && !program.contains('/') { " (not in the server's PATH; with --shell interactive your shell looks for it)" } else { "" };
+                ApiError::new(code::FAILED, format!("cannot start '{program}': {e}{tip}"))
+            })?;
         let close = p["close_on_exit"].as_bool().unwrap_or(p["command"].is_null());
         if close {
             core.close_on_exit.insert(id.clone());

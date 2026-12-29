@@ -123,6 +123,10 @@ pub fn write_text(core: &Core) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn text_saved() -> bool {
+    std::fs::read_dir(text_dir()).is_ok_and(|mut d| d.next().is_some())
+}
+
 pub fn remove_text() {
     let _ = std::fs::remove_dir_all(text_dir());
 }

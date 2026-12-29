@@ -953,9 +953,13 @@ impl Model {
     /// Screen text, one line per row; `join` puts soft-wrapped rows back
     /// together into the line the program wrote.
     pub fn capture_text(&self, history: bool, join: bool) -> String {
+        self.text_from(line_range(self.term.grid(), history).start, join)
+    }
+
+    fn text_from(&self, top: i32, join: bool) -> String {
         let grid = self.term.grid();
         let mut out = String::new();
-        for l in line_range(grid, history) {
+        for l in top..grid.screen_lines() as i32 {
             let row = &grid[Line(l)];
             let mut s = String::new();
             for c in 0..grid.columns() {
@@ -978,11 +982,16 @@ impl Model {
         out
     }
 
-    /// True when `text` is on the screen, also where a long line wraps.
-    pub fn shows(&self, text: &str) -> bool {
+    /// True when `text` is on the screen, also where a long line wraps, or in
+    /// what has gone into the scrollback since the last look. That is not known
+    /// when the scrollback is full or the width has changed.
+    pub fn shows(&self, text: &str, last: &mut Option<(usize, usize)>) -> bool {
         let grid = self.term.grid();
-        let wraps = || (0..grid.screen_lines() as i32).any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
-        self.capture_text(false, false).contains(text) || wraps() && self.capture_text(false, true).contains(text)
+        let now = (grid.columns(), grid.history_size());
+        let gone = last.replace(now).filter(|l| l.0 == now.0).map_or(0, |l| now.1.saturating_sub(l.1));
+        let top = -(gone as i32);
+        let wraps = || (top..grid.screen_lines() as i32).any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
+        self.text_from(top, false).contains(text) || wraps() && self.text_from(top, true).contains(text)
     }
 
     pub fn capture_html(&self, history: bool) -> String {

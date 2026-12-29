@@ -50,6 +50,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Closing the last window on a host takes its notifications away: nothing would have done so any more.
 - An old error or "done" was told again each time another helper in the same terminal had been answered.
 - After another viewer had sized a terminal, a shell showed other rows than the server had, and a menu drawn at the cursor came out in the wrong place.
+- A mistake in config.lua when the server starts no longer deletes the text saved by `restore_text`.
+- `hearth wait --text` finds text that scrolled off the screen at once; it waited for ever.
+- Tab completes `hearth` commands after `--host ssh:me@box`, `unix:…` and `tcp:…` too.
+- Mistakes in the options of `hearth.bind` and a `listen` address without a port are listed by `hearth config show`, which shows `whois` and `action_timeout_ms` as well.
+- `hearth new -c FILE` says that it is not a directory instead of opening at home, and a program not found in the server's `PATH` names `--shell interactive`.
 - With two windows open, one could take back a question the other had just told about.
 - After a pane had been smaller for a moment, `less`, `vim` or `nano` showed other rows than they should, and a shell was a few rows off from what the server had.
 - A click on a notification now shows a pane that another one, zoomed, was hiding.

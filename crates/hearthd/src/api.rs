@@ -88,7 +88,7 @@ pub fn methods() -> Vec<Method> {
         Method { name: "terminal.send_keys", summary: "Send named keys (Enter, C-c, M-x, Up, F5, …)", params: obj(json!({"block": t(S, ""), "keys": {"type": "array", "items": {"type": "string"}}}), &["block", "keys"]), result: ok.clone(), example: json!(null) },
         Method { name: "terminal.capture", summary: "Capture terminal content as text, html or vt (restorable state)", params: obj(json!({"block": t(S, ""), "format": {"type": "string", "enum": ["text", "html", "vt"]}, "history": t("boolean", "include scrollback, as much as fits in 12 MB"), "join": t("boolean", "text: join soft-wrapped rows into one line")}), &["block"]), result: obj(json!({"format": t(S, ""), "content": t(S, ""), "truncated": t("boolean", "the oldest lines did not fit"), "cols": t("integer", ""), "rows": t("integer", ""), "cursor": t("array", "")}), &["format", "content"]), example: json!(null) },
         Method { name: "terminal.wait", summary: "Wait until the block's child process exits. For a shell this means the shell exited", params: obj(json!({"block": t(S, ""), "timeout_ms": t("integer", "")}), &["block"]), result: obj(json!({"code": t("integer", ""), "signal": t("integer", "")}), &[]), example: json!(null) },
-        Method { name: "terminal.wait_text", summary: "Wait until text appears on screen (polling capture)", params: obj(json!({"block": t(S, ""), "text": t(S, ""), "timeout_ms": t("integer", "")}), &["block", "text"]), result: ok.clone(), example: json!(null) },
+        Method { name: "terminal.wait_text", summary: "Wait until text is on the screen or was printed since the call", params: obj(json!({"block": t(S, ""), "text": t(S, ""), "timeout_ms": t("integer", "")}), &["block", "text"]), result: ok.clone(), example: json!(null) },
         Method { name: "terminal.attach", summary: "Subscribe to a terminal: a snapshot (or resumed bytes) then live output arrive as data frames", params: obj(json!({"block": t(S, ""), "cols": t("integer", ""), "rows": t("integer", ""), "cell_w": t("integer", ""), "cell_h": t("integer", ""), "resume": {"type": "object", "properties": {"generation": t(S, ""), "offset": t("integer", "")}}}), &["block"]), result: obj(json!({"sub": t("integer", ""), "mode": t(S, "snapshot or resume"), "offset": t("integer", ""), "generation": t(S, "")}), &["sub", "mode", "offset", "generation"]), example: json!(null) },
         Method { name: "terminal.detach", summary: "End a terminal subscription (the process keeps running)", params: obj(json!({"sub": t("integer", "")}), &["sub"]), result: ok.clone(), example: json!(null) },
         Method { name: "terminal.resize", summary: "Report this viewer's preferred size; applied when it owns the block", params: obj(json!({"sub": t("integer", ""), "cols": t("integer", ""), "rows": t("integer", ""), "cell_w": t("integer", ""), "cell_h": t("integer", "")}), &["sub", "cols", "rows"]), result: obj(json!({"applied": t("boolean", ""), "owner": t(S, "")}), &["applied"]), example: json!(null) },
@@ -600,10 +600,11 @@ impl Server {
                 let b = self.block(p)?;
                 let text = s(p, "text")?;
                 let deadline = p["timeout_ms"].as_u64().map(|t| Instant::now() + Duration::from_millis(t));
+                let mut last = None;
                 loop {
                     let (found, exited) = {
                         let inner = b.inner.lk();
-                        (inner.model.shows(text), inner.exit.is_some() && inner.eof)
+                        (inner.model.shows(text, &mut last), inner.exit.is_some() && inner.eof)
                     };
                     if found {
                         return ok();
