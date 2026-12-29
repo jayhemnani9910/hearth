@@ -615,22 +615,24 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     let left = shows("tabbed");
     keys("s", "middle");
     let mid = shows("middle");
-    // Two of them: the second one splits the pane the first one makes.
-    keys("ss", "right");
-    let right = shows("right");
+    // Two of them: the second one splits the pane the first one makes. Little
+    // text, or it wraps there: what is typed before the shell runs is in front
+    // of the prompt, and bash then wraps in another place than the terminal.
+    keys("ss", "71");
+    let right = shows("71");
     assert_eq!([&first, &left, &mid, &right].into_iter().collect::<HashSet<_>>().len(), 4);
     keys("hh", "back");
     assert_eq!(shows("back"), mid);
     keys("l", "on");
-    keys("l", "end");
-    assert_eq!(shows("end"), right);
+    keys("l", "8");
+    assert_eq!(shows("8"), right);
     // Nothing there: it stays where it is.
-    keys("l", "stays");
-    assert_eq!(shows("stays"), right);
+    keys("l", "93");
+    assert_eq!(shows("93"), right);
     assert_eq!(server_text(&c, &first).trim(), "");
     // On to a new tab and back from it.
-    keys("np", "prior");
-    assert_eq!(shows("prior"), right);
+    keys("np", "04");
+    assert_eq!(shows("04"), right);
     // Keys that are no letters wait as well.
     screen.typed_at_once(&[('n' as u32, ALT), ('a' as u32, 0), (0xff51, 0), ('X' as u32, 0), ('q' as u32, 0)]);
     let arrow = shows("Xq");
@@ -2733,13 +2735,24 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
         e.wait_app(&c);
         let screen = Screen::new(e.display);
         e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then_some(()));
+        let both = |c: &Client| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while call(c, "client.list", json!({})).as_array().unwrap().iter().filter(|x| x["kind"] == "app").count() < 2 {
+                assert!(Instant::now() < end, "one window is not connected, far: {far}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        e.act(&c, "new-window", json!({}));
+        both(&c);
+        // It asks for events right after it is connected.
+        std::thread::sleep(Duration::from_secs(1));
         call(&c, "server.stop", json!({"force": true}));
         let _ = e.daemon.take().unwrap().wait();
         std::thread::sleep(Duration::from_secs(3));
         assert!(std::os::unix::net::UnixStream::connect(e.sock()).is_err(), "it runs again, far: {far}");
         if far {
             // Each may ask for a password.
-            assert_eq!(std::fs::read_to_string(&logins).unwrap(), "x\n");
+            assert_eq!(std::fs::read_to_string(&logins).unwrap(), "x\nx\n");
         } else {
             // The app goes on when it is there again.
             e.start_daemon();
@@ -2749,7 +2762,7 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
             let _ = e.daemon.take().unwrap().wait();
             std::thread::sleep(Duration::from_secs(1));
         }
-        // Started from the app: Reconnect in the palette.
+        // Started from one window: Reconnect in the palette. The other follows.
         screen.key('p' as u32, CTRL | SHIFT);
         std::thread::sleep(Duration::from_millis(500));
         screen.text("Reconnect\n");
@@ -2759,7 +2772,7 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let (c, _rx) = e.client();
-        e.wait_app(&c);
+        both(&c);
     }
 }
 

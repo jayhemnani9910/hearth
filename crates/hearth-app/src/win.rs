@@ -1121,6 +1121,18 @@ impl Win {
         self.load_config(s);
         self.bootstrap(s);
         self.refresh_title(s);
+        // The other windows on this host that wait to be asked need not be.
+        let host = s.host.clone();
+        glib::idle_add_local_once(move || {
+            for w in WINDOWS.with(|ws| ws.borrow().iter().map(|(_, w)| w.clone()).collect::<Vec<_>>()) {
+                let host = host.clone();
+                w.with(move |w, s| {
+                    if s.host == host && matches!(s.conn, Conn::Down { next: None }) {
+                        w.run_action(s, "reconnect", json!({}));
+                    }
+                });
+            }
+        });
     }
 
     /// Asks for everything there is, and from then on for what changes. Such

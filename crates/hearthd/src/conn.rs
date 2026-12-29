@@ -5,19 +5,19 @@
 use crate::sync::Lock;
 use hearth_core::proto::{self, Frame};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+/// Frames that may wait per connection.
 pub const QUEUE_FRAMES: usize = 16384;
 /// Bytes of queued frames allowed per connection before overflow.
 pub const QUEUE_BYTES: usize = 8 << 20;
-/// Of these and of the frames, what live output may take. All that waits is
-/// sent before the next answer, 8 s at 1 Mbit/s, and there is always room for
-/// control frames, however short the pieces are that a program writes. Output
-/// behind a snapshot waits for that as well, and may take as much more: given
-/// up, it would only ask for the next snapshot.
+/// Of these, what live output may take: all that waits is sent before the next
+/// answer, 8 s at 1 Mbit/s. Output behind a snapshot waits for that as well,
+/// and may take as much more: given up, it would only ask for the next one.
 pub const LIVE_BYTES: usize = 1 << 20;
 /// Bytes of attach replies (snapshots, resumed output) allowed on top: a window
 /// asks for every pane of a tab at once, and may be on a slow link.
@@ -31,18 +31,65 @@ pub struct Queued {
     catch_up: bool,
 }
 
+/// What waits to be sent, or is being sent.
+#[derive(Default)]
+struct Waiting {
+    frames: usize,
+    /// Bytes of live output and control frames, and of what was asked for.
+    live: usize,
+    catch_up: usize,
+    /// Bytes that were asked for, less the live output sent since: what may
+    /// wait for them.
+    ahead: usize,
+    /// Bytes and frames of live output of each subscription.
+    subs: HashMap<u32, (usize, usize)>,
+    /// Given up, and to be told once nothing of theirs waits.
+    lost: Vec<u32>,
+}
+
+impl Waiting {
+    /// Whether live output of `n` bytes is too much. The subscription that has
+    /// most waiting pays, not a quiet one beside it, as long as there is room.
+    fn too_much(&self, sub: u32, n: usize) -> bool {
+        // Below what closes the connection: there is always room for control
+        // frames, however short the pieces are that a program writes.
+        let (most, frames) = (QUEUE_BYTES - LIVE_BYTES, QUEUE_FRAMES / 4 * 3);
+        if self.frames > 0 && (self.live + n > most || self.frames >= frames) {
+            return true;
+        }
+        let mine = self.subs.get(&sub).copied().unwrap_or_default();
+        self.live + n > (LIVE_BYTES + self.ahead).min(most / 4 * 3) && mine.0 > 0 && self.subs.values().all(|s| s.0 <= mine.0)
+            || self.frames >= QUEUE_FRAMES / 2 && mine.1 > 0 && self.subs.values().all(|s| s.1 <= mine.1)
+    }
+
+    fn sent(&mut self, frame: &Frame, catch_up: bool) -> Vec<u32> {
+        let n = frame_len(frame);
+        self.frames -= 1;
+        if catch_up {
+            self.catch_up -= n;
+        } else {
+            self.live -= n;
+            self.ahead = self.ahead.saturating_sub(n);
+            if let Frame::Data { sub, .. } = frame && let Some(s) = self.subs.get_mut(sub) {
+                (s.0, s.1) = (s.0 - n, s.1 - 1);
+                if s.1 == 0 {
+                    self.subs.remove(sub);
+                }
+            }
+        }
+        if self.frames == 0 {
+            self.ahead = 0;
+        }
+        let subs = &self.subs;
+        self.lost.extract_if(.., |s| !subs.contains_key(s)).collect()
+    }
+}
+
 pub struct ConnOut {
     pub id: u64,
-    tx: SyncSender<Queued>,
-    /// Frames in the queue, and how many of them stop live output.
-    frames: AtomicUsize,
-    live_frames: usize,
-    /// Bytes of attach replies since the queue was last empty.
-    ahead: AtomicUsize,
+    tx: Sender<Queued>,
     closed: AtomicBool,
-    lost: Mutex<Vec<u32>>,
-    queued: AtomicUsize,
-    catching_up: AtomicUsize,
+    waiting: Mutex<Waiting>,
     pub close_reason: Mutex<Option<String>>,
     /// Everything was written, the goodbye too, or never will be.
     pub finished: AtomicBool,
@@ -104,12 +151,8 @@ impl<S: Write + std::os::fd::AsRawFd> Drop for Outgoing<S> {
 
 impl ConnOut {
     pub fn new(id: u64) -> (Arc<ConnOut>, Receiver<Queued>) {
-        Self::with_capacity(id, QUEUE_FRAMES)
-    }
-
-    pub fn with_capacity(id: u64, cap: usize) -> (Arc<ConnOut>, Receiver<Queued>) {
-        let (tx, rx) = mpsc::sync_channel(cap);
-        (Arc::new(ConnOut { id, tx, frames: AtomicUsize::new(0), live_frames: cap / 2, ahead: AtomicUsize::new(0), closed: AtomicBool::new(false), lost: Mutex::new(Vec::new()), queued: AtomicUsize::new(0), catching_up: AtomicUsize::new(0), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
+        let (tx, rx) = mpsc::channel();
+        (Arc::new(ConnOut { id, tx, closed: AtomicBool::new(false), waiting: Mutex::default(), close_reason: Mutex::new(None), finished: AtomicBool::new(false) }), rx)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -120,32 +163,21 @@ impl ConnOut {
         let mut why = self.close_reason.lk();
         if !self.closed.swap(true, Ordering::Relaxed) {
             *why = Some(reason.to_string());
-            // Wake the writer. When the queue is full it is awake already, and
-            // says goodbye itself once the queue is empty (`run_writer`).
-            let _ = self.tx.try_send(Self::close_frame(reason));
+            self.queue(&mut self.waiting.lk(), Frame::Json(json!({"type": "close", "reason": reason})), false);
         }
     }
 
-    fn close_frame(reason: &str) -> Queued {
-        Queued { frame: Frame::Json(json!({"type": "close", "reason": reason})), catch_up: false }
-    }
-
-    fn count(&self, catch_up: bool) -> &AtomicUsize {
-        if catch_up { &self.catching_up } else { &self.queued }
-    }
-
-    /// Queues a frame of `n` counted bytes. Counted before sending: the writer
-    /// can take the frame, and subtract it, before `try_send` returns here.
-    fn queue(&self, frame: Frame, n: usize, catch_up: bool) -> Result<(), TrySendError<Queued>> {
-        self.count(catch_up).fetch_add(n, Ordering::Relaxed);
+    /// Returns false when nobody sends it any more.
+    fn queue(&self, w: &mut Waiting, frame: Frame, catch_up: bool) -> bool {
+        let n = frame_len(&frame);
+        w.frames += 1;
         if catch_up {
-            self.ahead.fetch_add(n, Ordering::Relaxed);
+            w.catch_up += n;
+            w.ahead += n;
+        } else {
+            w.live += n;
         }
-        self.frames.fetch_add(1, Ordering::Relaxed);
-        self.tx.try_send(Queued { frame, catch_up }).inspect_err(|_| {
-            self.frames.fetch_sub(1, Ordering::Relaxed);
-            self.count(catch_up).fetch_sub(n, Ordering::Relaxed);
-        })
+        self.tx.send(Queued { frame, catch_up }).is_ok()
     }
 
     /// Control/ordered frames. Overflow closes the connection.
@@ -165,17 +197,11 @@ impl ConnOut {
         }
         // Answers were asked for as well, and can be as large.
         let catch_up = catch_up || matches!(&frame, Frame::Json(v) if v["type"] == "response");
-        let n = frame_len(&frame);
-        let budget = if catch_up { CATCH_UP_BYTES } else { QUEUE_BYTES };
-        if self.count(catch_up).load(Ordering::Relaxed) > budget {
-            self.close("outbound queue overflow (slow client)");
-            return;
-        }
-        match self.queue(frame, n, catch_up) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => self.close("outbound queue overflow (slow client)"),
-            Err(TrySendError::Disconnected(_)) => self.close("writer gone"),
-        }
+        let mut w = self.waiting.lk();
+        let full = w.frames >= QUEUE_FRAMES || if catch_up { w.catch_up > CATCH_UP_BYTES } else { w.live > QUEUE_BYTES };
+        let failed = if full { "outbound queue overflow (slow client)" } else if !self.queue(&mut w, frame, catch_up) { "writer gone" } else { return };
+        drop(w);
+        self.close(failed);
     }
 
     /// Terminal data for one subscription. Returns false when the
@@ -185,24 +211,18 @@ impl ConnOut {
             return false;
         }
         let n = frame_len(frame);
-        // Below what closes the connection.
-        let most = (LIVE_BYTES + self.ahead.load(Ordering::Relaxed)).min(QUEUE_BYTES - LIVE_BYTES);
-        if self.queued.load(Ordering::Relaxed) + n > most || self.frames.load(Ordering::Relaxed) >= self.live_frames {
-            self.lost.lk().push(sub);
+        let mut w = self.waiting.lk();
+        if w.too_much(sub, n) {
+            w.lost.push(sub);
             return false;
         }
         let f = match frame {
             Frame::Data { offset, bytes, .. } => Frame::Data { sub, offset: *offset, bytes: bytes.clone() },
             other => other.clone(),
         };
-        match self.queue(f, n, false) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => {
-                self.lost.lk().push(sub);
-                false
-            }
-            Err(TrySendError::Disconnected(_)) => false,
-        }
+        let mine = w.subs.entry(sub).or_default();
+        (mine.0, mine.1) = (mine.0 + n, mine.1 + 1);
+        self.queue(&mut w, f, false)
     }
 
     /// Writer loop: drains the queue to the stream until closed.
@@ -213,12 +233,7 @@ impl ConnOut {
             let mut said_close = false;
             // Coalesce queued frames into one write.
             let written = loop {
-                if matches!(&frame, Frame::Json(v) if v["type"] == "close") {
-                    said_close = true;
-                } else {
-                    self.count(catch_up).fetch_sub(frame_len(&frame), Ordering::Relaxed);
-                    self.frames.fetch_sub(1, Ordering::Relaxed);
-                }
+                said_close |= matches!(&frame, Frame::Json(v) if v["type"] == "close");
                 let mut bytes = proto::encode(&frame);
                 if bytes.len() > proto::MAX_FRAME && let Frame::Json(v) = &frame && v["type"] == "response" {
                     // The other end would refuse it and hang up.
@@ -228,32 +243,21 @@ impl ConnOut {
                 if let Err(e) = buf.write_all(&bytes) {
                     break Err(e);
                 }
+                let lost = self.waiting.lk().sent(&frame, catch_up);
+                for sub in lost {
+                    let ev = Frame::Json(json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "viewer queue overflow; re-attach for a fresh snapshot"}}));
+                    let _ = buf.write_all(&proto::encode(&ev));
+                }
                 match rx.try_recv() {
                     Ok(q) => Queued { frame, catch_up } = q,
-                    Err(_) => {
-                        // One may be on its way in, and is counted already.
-                        self.ahead.store(self.catching_up.load(Ordering::Relaxed), Ordering::Relaxed);
-                        break Ok(());
-                    }
+                    Err(_) => break Ok(()),
                 }
             };
-            let lost: Vec<u32> = std::mem::take(&mut *self.lost.lk());
-            for sub in lost {
-                let ev = Frame::Json(json!({"type": "event", "event": "terminal.lost", "data": {"sub": sub, "reason": "viewer queue overflow; re-attach for a fresh snapshot"}}));
-                let _ = buf.write_all(&proto::encode(&ev));
-            }
             if written.and_then(|()| buf.flush()).is_err() {
                 self.close("write failed");
                 break;
             }
-            next = if said_close {
-                None
-            } else if self.is_closed() {
-                // The close message is still to come, or did not fit.
-                rx.try_recv().ok().or_else(|| Some(Self::close_frame(self.close_reason.lk().as_deref().unwrap_or("closed"))))
-            } else {
-                rx.recv().ok()
-            };
+            next = if said_close { None } else { rx.recv().ok() };
         }
         drop(buf);
         self.finished.store(true, Ordering::Relaxed);
@@ -278,8 +282,8 @@ mod tests {
                 assert!(out.send_data(1, &data));
             }
             let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while out.queued.load(Ordering::Relaxed) != 0 {
-                assert!(std::time::Instant::now() < end, "{} bytes counted with nothing queued", out.queued.load(Ordering::Relaxed));
+            while out.waiting.lk().live != 0 {
+                assert!(std::time::Instant::now() < end, "{} bytes counted with nothing queued", out.waiting.lk().live);
                 std::thread::yield_now();
             }
         }
@@ -303,7 +307,8 @@ mod tests {
         assert!(!out.is_closed(), "{:?}", out.close_reason.lk());
         out.close("done");
         out.clone().run_writer(rx, std::io::sink());
-        assert_eq!((out.frames.load(Ordering::Relaxed), out.queued.load(Ordering::Relaxed)), (0, 0));
+        let w = out.waiting.lk();
+        assert_eq!((w.frames, w.live, w.subs.len()), (0, 0, 0));
     }
 
     /// All that waits is sent before the answer to Ctrl+C.
@@ -318,7 +323,7 @@ mod tests {
     /// Panes that attach on a slow link would else do so for ever.
     #[test]
     fn output_behind_a_snapshot_waits_for_it() {
-        let (out, rx) = ConnOut::new(1);
+        let (out, _rx) = ConnOut::new(1);
         let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
         let fits = || (0..QUEUE_FRAMES).take_while(|_| out.send_data(1, &data)).count();
         out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 3_000_000] });
@@ -331,12 +336,85 @@ mod tests {
             out.send_ordered(Frame::Json(json!({"n": i})));
         }
         assert!(!out.is_closed(), "{:?}", out.close_reason.lk());
+    }
+
+    /// A flood in one pane does not cost the quiet ones beside it theirs.
+    #[test]
+    fn the_terminal_that_floods_a_slow_link_pays_for_it() {
+        let (out, rx) = ConnOut::new(1);
+        let line = |sub| Frame::Data { sub, offset: 0, bytes: vec![b'x'; 40] };
+        for sub in [2, 3] {
+            assert!(out.send_data(sub, &line(sub)));
+        }
+        let flood = Frame::Data { sub: 1, offset: 0, bytes: vec![b'y'; 10_000] };
+        while out.send_data(1, &flood) {}
+        for sub in [2, 3].repeat(500) {
+            assert!(out.send_data(sub, &line(sub)), "{sub} pays");
+        }
+        // Told once its last piece is out, not when all is.
+        out.close("done");
+        let mut bytes = Vec::new();
+        out.run_writer(rx, &mut bytes);
+        let mut r = &bytes[..];
+        let mut seen = vec![];
+        while let Ok(Some(f)) = proto::read_frame(&mut r) {
+            seen.push(match f {
+                Frame::Data { sub, .. } => sub,
+                Frame::Json(v) if v["event"] == "terminal.lost" => 100 + v["data"]["sub"].as_u64().unwrap() as u32,
+                _ => 0,
+            });
+        }
+        let told = seen.iter().position(|x| *x == 101).expect("told");
+        assert!(!seen[told..].contains(&1) && seen[told..].contains(&2), "{told} of {}", seen.len());
+        assert_eq!(seen.iter().filter(|x| **x > 100).count(), 1);
+    }
+
+    /// The room a snapshot made is gone when the output behind it is sent, also
+    /// when there is always something waiting.
+    #[test]
+    fn answers_do_not_get_slower_with_every_snapshot() {
+        let (out, rx) = ConnOut::new(1);
+        out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 3_000_000] });
+        let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
+        let mut most = 0;
+        for _ in 0..1000 {
+            while out.send_data(1, &data) {}
+            most = most.max(out.waiting.lk().live);
+            let q = rx.recv().unwrap();
+            out.waiting.lk().sent(&q.frame, q.catch_up);
+        }
+        assert!(most > 3_000_000, "{most}");
+        assert!(out.waiting.lk().live <= LIVE_BYTES, "{}", out.waiting.lk().live);
+    }
+
+    /// Also when the snapshot has left the queue and is on its way.
+    #[test]
+    fn output_behind_a_snapshot_that_is_being_sent_waits_for_it() {
+        struct Link(mpsc::Sender<()>, Receiver<()>);
+        impl Write for Link {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (out, rx) = ConnOut::new(1);
+        let ((busy, is_busy), (go, may_go)) = (mpsc::channel(), mpsc::channel());
+        out.send_catch_up(Frame::Snapshot { sub: 1, offset: 0, bytes: vec![b's'; 3_000_000] });
         let w = std::thread::spawn({
             let out = out.clone();
-            move || out.run_writer(rx, std::io::sink())
+            move || out.run_writer(rx, Link(busy, may_go))
         });
+        is_busy.recv().unwrap();
+        let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
+        let sent = (0..QUEUE_FRAMES).take_while(|_| out.send_data(1, &data)).count();
+        assert!((380..=405).contains(&sent), "{sent} pieces of 10 kB");
+        drop(go);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while out.ahead.load(Ordering::Relaxed) != 0 {
+        while out.waiting.lk().ahead != 0 {
             assert!(std::time::Instant::now() < end, "still counted");
             std::thread::yield_now();
         }
@@ -347,8 +425,8 @@ mod tests {
     /// A viewer whose queue is full still has to hear that it was cut off.
     #[test]
     fn a_full_queue_still_ends_with_the_close_message() {
-        let (out, rx) = ConnOut::with_capacity(1, 2);
-        for i in 0..3 {
+        let (out, rx) = ConnOut::new(1);
+        for i in 0..=QUEUE_FRAMES {
             out.send_ordered(Frame::Json(json!({"n": i})));
         }
         assert!(out.is_closed());
