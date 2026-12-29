@@ -58,7 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A server on another host stays stopped while a window is open on it, until Start it is pressed in one. `hearth --host ssh:… server stop` does not start one either, with the new version on that host.
 - Web addresses longer than 64 characters are links again.
 - After `ls` or other output with tabs and a split, fzf and others that ask for the cursor's place could draw over the wrong row.
-- Rows copied from an editor came out as one line after its pane got narrower.
+- Rows copied from an editor came out as one line after its pane got another width. On a far host they still can, until the window is opened again: drawing the screen again would bring the whole history along.
 - After a window was opened again, a line with a background color that had wrapped at the bottom was painted to the right edge, and copied with blanks at its end.
 - Tabs stay tabs when a window is opened again: a line copied from a Makefile came with spaces.
 - Copy with nothing selected leaves the clipboard alone; it emptied it.

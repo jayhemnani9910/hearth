@@ -2382,17 +2382,30 @@ impl Win {
                     return w.attach(s, &id, false);
                 }
                 p.rewrapped |= cols != p.sent_size.0;
-                // What a full-screen program painted for the old width has
-                // wrapped, and VTE goes on taking such rows for one line.
-                p.stale |= cols < p.sent_size.0 && no_scrollback(&p.term);
                 let mut params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
                 p.sent_size = (cols, rows);
+                let rewrapped = p.rewrapped;
                 if cut {
                     params["rows"] = json!(least);
                     w.call(s, "terminal.resize", params.clone(), |_, _, _| {});
                     params["rows"] = json!(rows);
                 }
                 w.call(s, "terminal.resize", params, |_, _, _| {});
+                // Rows of a full-screen program that wrapped on the way stay one
+                // line for VTE, also when painted anew. Draws the screen again
+                // once the program had time to follow. Not from a far host: the
+                // history behind it comes along.
+                if rewrapped && s.host == "local" {
+                    let weak = Rc::downgrade(w);
+                    glib::timeout_add_local_once(Duration::from_millis(400), move || {
+                        let Some(w) = weak.upgrade() else { return };
+                        w.with(move |w, s| {
+                            let Some(p) = s.panes.get_mut(&id) else { return };
+                            p.stale |= p.rewrapped && p.sent_size == (cols, rows) && no_scrollback(&p.term);
+                            w.wake();
+                        });
+                    });
+                }
             });
         }));
     }

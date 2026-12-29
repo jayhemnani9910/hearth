@@ -984,30 +984,36 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
     }
 }
 
-/// Editors paint rows as wide as the pane, also while it gets narrower. VTE
-/// keeps that such a row went on in the next one, and copies them as one line.
+/// Editors paint rows as wide as the pane, also when it has just got another
+/// width. VTE keeps that such a row went on in the next one, and copies them as
+/// one line.
 #[test]
-fn gui_rows_of_a_full_screen_program_stay_apart_when_its_pane_gets_narrower() {
+fn gui_rows_of_a_full_screen_program_stay_apart_when_its_width_changes() {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    let program = "printf '\\033[?1049h'; while :; do s=$(stty size); i=1; while [ $i -le ${s% *} ]; do printf '\\033[%d;1H%-*s' $i ${s#* } \"row $i\"; i=$((i+1)); done; sleep 0.01; done";
+    // Each time over what is there, for a width it saw a while ago. A long
+    // first line takes two rows of the narrow pane.
+    let program = "printf '\\033[?1049h'; while :; do s=$(stty size); w=${s#* }; i=1; [ $w -lt 90 ] && printf '\\033[H%-*s' $((w*2)) 'row 1' && i=3; while [ $i -le 9 ]; do printf '\\033[%d;1H%-*s' $i $w \"row $i\"; i=$((i+1)); sleep 0.01; done; done";
     let b = call(&c, "session.create", json!({"command": ["sh", "-c", program]}))["block"].as_str().unwrap().to_string();
     let _screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     e.wait(&c, "the program", |p| (p["panes"][&b]["focused"] == true && pane_text(p, &b).contains("row 9")).then_some(()));
-    for _ in 0..4 {
+    let apart = |e: &mut Env, what: &str| {
+        std::thread::sleep(Duration::from_millis(1000));
+        e.wait(&c, "whole rows", |p| pane_text(p, &b).contains("row 9").then_some(()));
+        let text = pane_text(&e.probe(&c), &b);
+        assert!(text.lines().all(|l| l.matches("row ").count() < 2), "joined, {what}: {text}");
+    };
+    for _ in 0..3 {
         e.act(&c, "split-right", json!({}));
         let other = e.wait(&c, "split", |p| p["focused"].as_str().filter(|f| *f != b).map(String::from));
-        std::thread::sleep(Duration::from_millis(900));
-        let p = e.probe(&c);
-        let text = pane_text(&p, &b);
-        assert!(p["panes"][&b]["cols"].as_i64().unwrap() < 70 && text.contains("row 9"), "{text}");
-        assert!(text.lines().all(|l| l.matches("row ").count() < 2), "joined: {text}");
+        e.wait(&c, "narrow", |p| (p["panes"][&b]["cols"].as_i64()? < 70).then_some(()));
+        apart(&mut e, "narrower");
         call(&c, "block.close", json!({"block": other}));
         e.wait(&c, "whole again", |p| (p["panes"][&b]["cols"].as_i64()? > 100).then_some(()));
-        std::thread::sleep(Duration::from_millis(300));
+        apart(&mut e, "wider");
     }
 }
 
@@ -2941,7 +2947,7 @@ fn gui_a_key_after_a_split_fetches_the_screen_only_when_rows_moved() {
     e.wait(&c, "attached", |p| pane_text(p, &b).contains("prompt>").then_some(()));
     e.act(&c, "split-right", json!({}));
     e.wait(&c, "split", |p| (p["panes"].as_object()?.len() == 2 && p["panes"][&b]["cols"].as_i64()? < 70).then_some(()));
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(900));
     e.act(&c, "focus-left", json!({}));
     e.wait(&c, "focus", |p| (p["panes"][&b]["focused"] == true).then_some(()));
     let before = e.probe(&c)["panes"][&b]["fed"][0].clone();
