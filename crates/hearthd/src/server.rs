@@ -490,7 +490,7 @@ impl Server {
     /// the programs that end now are not closed terminals.
     pub fn save_and_stop_saving(&self) {
         // Corrected by now, maybe.
-        if self.lua.loaded().error.is_some() && self.lua.reload_at_once().is_ok() {
+        if self.opts.persist.load(Ordering::Relaxed) && self.lua.loaded().error.is_some() && self.lua.reload_at_once().is_ok() {
             self.forget_text();
         }
         let saving = self.saving.lk();

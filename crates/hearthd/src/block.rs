@@ -614,7 +614,8 @@ impl Block {
 
     /// The directory a shell reported, as long as that shell is there: one
     /// started inside another reports its own, and the first may never do. Nor
-    /// when it went on without a word, as in `cd proj && vim`.
+    /// when it went on without a word, as in `cd proj && vim`, or the
+    /// directory has another name by now.
     pub fn reported_cwd(&self, inner: &mut Inner) -> Option<String> {
         let gone = |pg: i32| pg != self.pid && unsafe { libc::killpg(pg, 0) } < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         if inner.cwd_from.is_some_and(gone) {
@@ -625,7 +626,7 @@ impl Block {
         if inner.cwd_then.is_some() && now.is_some() && now != inner.cwd_then {
             return None;
         }
-        inner.model.cwd.clone()
+        inner.model.cwd.clone().filter(|d| now.is_none() || std::path::Path::new(d).exists())
     }
 
     /// Metadata reported for this block. Sources are named because they can

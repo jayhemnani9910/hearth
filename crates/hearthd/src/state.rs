@@ -346,7 +346,7 @@ impl Structure {
 
     pub fn new_session(&mut self, sid: String, name: Option<String>, block: &str, now: u64) -> (String, String) {
         let wid = self.alloc('w');
-        let name = name.unwrap_or_else(|| self.unused_name());
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.unused_name());
         self.sessions.push(Session {
             id: sid.clone(),
             name,

@@ -1973,6 +1973,13 @@ fn a_directory_the_shell_has_left_is_not_reported() {
     call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
     wait_text(&c, &b, "at-etc");
     assert_eq!(cwd(), json!({"reported": null, "process": "/etc"}));
+    // Renamed under a shell that goes on reporting the old name.
+    let (old, new) = (d.dir.join("old"), d.dir.join("new"));
+    std::fs::create_dir(&old).unwrap();
+    let report = format!("printf \"\\033]7;file://$(cat /proc/sys/kernel/hostname){}\\007\"", old.display());
+    let b = new_session(&c, sh(&format!("cd '{0}'; {report}; mv '{0}' '{1}'; {report}; echo renamed; sleep 60", old.display(), new.display())));
+    wait_text(&c, &b, "renamed");
+    assert_eq!(call(&c, "block.info", json!({"block": b}))["cwd"], json!({"reported": null, "process": new}));
 }
 
 #[test]
@@ -1981,6 +1988,9 @@ fn a_session_without_a_name_gets_one() {
     let (c, _rx) = d.client();
     let s = call(&c, "session.create", json!({"name": "work", "command": ["cat"]}))["session"].clone();
     for blank in ["", "   "] {
+        let new = call(&c, "session.create", json!({"name": blank, "command": ["cat"]}))["session"].clone();
+        assert_eq!(call(&c, "session.bootstrap", json!({}))["sessions"][1]["name"], "session 1");
+        call(&c, "session.close", json!({"session": new}));
         call(&c, "session.rename", json!({"session": s, "name": blank}));
         assert_eq!(call(&c, "session.bootstrap", json!({}))["sessions"][0]["name"], "session 1");
         call(&c, "session.rename", json!({"session": s, "name": "work"}));
