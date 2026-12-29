@@ -70,8 +70,8 @@ pub fn focus_from_notification(target: &str) {
             _ if s.host != host => w.toast(s, &format!("That was a terminal on {host}")),
             Some(sid) if s.session.as_ref() != Some(&sid) => {
                 let n = w.await_pane();
-                w.switch_session(s, sid);
                 w.pane_ready(s, n, Some(block));
+                w.switch_session(s, sid);
             }
             _ => w.go(s, &block),
         });
@@ -156,8 +156,9 @@ struct Pane {
     resize_timer: Option<glib::SourceId>,
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
-    /// It was smaller than that since.
-    shrunk: bool,
+    /// The fewest rows it had since. VTE drops rows then, and the server has
+    /// to drop the same ones.
+    least: i64,
 }
 
 /// The program that closing a terminal would end: anything but a shell waiting
@@ -279,7 +280,10 @@ fn probe_path() -> Option<String> {
 #[derive(Default)]
 struct Desk {
     incarnation: String,
+    /// The newest event looked at, and the newest message of a program. A
+    /// window that has just connected knows all states, but no messages.
     seq: u64,
+    said: u64,
     /// What each terminal says of itself: its state, and why.
     states: HashMap<String, [String; 3]>,
     /// On the desktop: whether it asks the user for something, and its text.
@@ -937,7 +941,7 @@ impl Win {
             }
         }
         for p in s.panes.values_mut().filter(|p| p.sub.is_none() && !p.attaching && p.term.is_mapped()) {
-            if p.shrunk && no_scrollback(&p.term) {
+            if p.least < p.sent_size.1 && no_scrollback(&p.term) {
                 p.generation.clear();
             }
         }
@@ -956,7 +960,7 @@ impl Win {
         let changed: Vec<String> = s
             .panes
             .iter()
-            .filter(|(_, p)| p.sub.is_some() && p.term.is_mapped() && (p.term.column_count(), p.term.row_count()) != p.sent_size)
+            .filter(|(_, p)| p.sub.is_some() && p.term.is_mapped() && (p.least < p.sent_size.1 || (p.term.column_count(), p.term.row_count()) != p.sent_size))
             .map(|(id, _)| id.clone())
             .collect();
         for id in changed {
@@ -1056,7 +1060,7 @@ impl Win {
         DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
             if desk.incarnation != inc {
-                (desk.incarnation, desk.seq) = (inc.clone(), 0);
+                (desk.incarnation, desk.seq, desk.said) = (inc.clone(), 0, 0);
                 desk.states.clear();
             }
         });
@@ -1270,7 +1274,7 @@ impl Win {
             }
             s.seq = seq;
         }
-        let first = self.hears_first(s);
+        let first = self.hears_first(s, v["event"] == "terminal.notify");
         let d = &v["data"];
         let block = d["block"].as_str().unwrap_or("").to_string();
         match v["event"].as_str().unwrap_or("") {
@@ -1396,12 +1400,14 @@ impl Win {
         }
     }
 
-    /// Whether no other window has looked at the event `s.seq` yet.
-    fn hears_first(&self, s: &State) -> bool {
+    /// Whether no other window has looked at the event `s.seq` yet, a program's
+    /// `message` or any other.
+    fn hears_first(&self, s: &State, message: bool) -> bool {
         DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
-            let first = s.seq > desk.seq;
-            desk.seq = desk.seq.max(s.seq);
+            let known = if message { &mut desk.said } else { &mut desk.seq };
+            let first = s.seq > *known;
+            *known = s.seq.max(*known);
             first
         })
     }
@@ -1411,7 +1417,7 @@ impl Win {
     fn catch_up(self: &Rc<Win>, s: &mut State) {
         let known = DESKS.with_borrow(|d| d.get(&s.host).map_or(0, |d| d.seq));
         if s.seq >= known {
-            self.hears_first(s);
+            self.hears_first(s, false);
             self.news(s, known == 0);
         }
     }
@@ -1609,7 +1615,7 @@ impl Win {
                 // laid out, resuming from what we already hold.
                 p.want_attach = true;
                 // What is typed until then waits, as in a new pane.
-                p.term.set_input_enabled(true);
+                p.term.set_input_enabled(matches!(s.conn, Conn::Up(..)));
             }
             // Events write into it, which panics on anything but an object.
             p.info = if info.is_object() { info.clone() } else { json!({}) };
@@ -1848,8 +1854,8 @@ impl Win {
                 let id = id.clone();
                 w.with(move |w, s| {
                     let Some(p) = s.panes.get_mut(&id) else { return };
-                    if p.term.row_count() < p.sent_size.1 {
-                        p.shrunk = true;
+                    p.least = p.least.min(p.term.row_count());
+                    if p.least < p.sent_size.1 {
                         w.schedule_resize(s, &id);
                     }
                 });
@@ -1936,7 +1942,7 @@ impl Win {
             input_unsure: false,
             resize_timer: None,
             sent_size: (0, 0),
-            shrunk: false,
+            least: i64::MAX,
         }
     }
 
@@ -1951,7 +1957,9 @@ impl Win {
         p.attaching = true;
         p.want_attach = false;
         p.sent_size = (0, 0);
-        p.shrunk = false;
+        if !resume || p.generation.is_empty() {
+            p.least = i64::MAX;
+        }
         let (cols, rows) = (p.term.column_count(), p.term.row_count());
         if p.term.is_mapped() && cols > 1 && rows > 1 {
             params["cols"] = json!(cols);
@@ -2022,6 +2030,10 @@ impl Win {
         let Some(wid) = s.window_of_block(block).filter(|_| s.panes.contains_key(block)) else { return };
         if let Some(p) = s.pages.get(&wid) {
             self.show_page(&p.page);
+        }
+        // Not hidden by a zoomed one.
+        if let Some(z) = s.window_view(&wid).and_then(|w| w["zoom"].as_str().map(String::from)).filter(|z| z != block) {
+            self.call(s, "block.zoom", json!({"block": z, "zoom": false}), |_, _, _| {});
         }
         self.set_here(s, Some(block.to_string()));
         self.give(s);
@@ -2183,14 +2195,18 @@ impl Win {
                 if cols < 2 || rows < 2 || !p.term.is_mapped() {
                     return;
                 }
-                if std::mem::take(&mut p.shrunk) && p.sent_size == (cols, rows) {
-                    if no_scrollback(&p.term) {
-                        w.attach(s, &id, false);
-                    }
-                    return;
+                let least = std::mem::replace(&mut p.least, i64::MAX).max(1);
+                let cut = least < rows.min(p.sent_size.1);
+                if cut && p.sent_size == (cols, rows) && no_scrollback(&p.term) {
+                    return w.attach(s, &id, false);
                 }
-                let params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
+                let mut params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
                 p.sent_size = (cols, rows);
+                if cut {
+                    params["rows"] = json!(least);
+                    w.call(s, "terminal.resize", params.clone(), |_, _, _| {});
+                    params["rows"] = json!(rows);
+                }
                 w.call(s, "terminal.resize", params, |_, _, _| {});
             });
         }));
@@ -2230,6 +2246,11 @@ impl Win {
     fn leave_desk(&self, s: &State) {
         let others = WINDOWS.with_borrow(|ws| ws.iter().any(|(id, w)| *id != self.id && w.st.try_borrow().is_ok_and(|o| o.host == s.host)));
         if !others {
+            // Nobody would hear when they are out of date.
+            let shown = DESKS.with_borrow(|d| d.get(&s.host).map_or(vec![], |d| d.shown.keys().cloned().collect()));
+            for b in shown {
+                self.take_back(s, &b);
+            }
             DESKS.with_borrow_mut(|d| d.remove(&s.host));
         }
     }
@@ -2523,7 +2544,8 @@ impl Win {
                 }
             }
             "paste" => {
-                let Some(term) = block.and_then(|b| s.panes.get(&b)).map(|p| p.term.clone()) else { return };
+                let Some(b) = block.filter(|b| s.panes.contains_key(b)) else { return };
+                let term = s.panes[&b].term.clone();
                 // What is typed next waits for the clipboard, which may never
                 // answer.
                 let (n, w) = (self.await_pane(), Rc::downgrade(self));
@@ -2532,8 +2554,10 @@ impl Win {
                     let Some(w) = w.upgrade() else { return };
                     let text = r.ok().flatten().unwrap_or_default();
                     w.with(move |w, s| {
+                        // Too late when another pane is waited for, or the
+                        // window shows another host.
                         w.awaited.borrow_mut().take_if(|a| a.n == n);
-                        if !text.is_empty() {
+                        if w.awaited.borrow().is_none() && !text.is_empty() && s.panes.get(&b).is_some_and(|p| p.term == term) {
                             term.paste_text(&text);
                         }
                         w.type_late(s);

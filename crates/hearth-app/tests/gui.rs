@@ -889,6 +889,28 @@ fn gui_a_full_screen_program_is_whole_after_a_lost_connection() {
     }
 }
 
+#[test]
+fn gui_what_is_typed_into_a_tab_not_looked_at_since_the_link_was_lost_arrives() {
+    let mut e = Env::new(Some("hearth.bind('alt+p', 'prev-tab')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["cat"]}));
+    let a = ids["block"].as_str().unwrap().to_string();
+    let b = call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    let there = |p: &Value| (p["connected"] == true && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(());
+    e.wait(&c, "attached", there);
+    link.cut();
+    e.wait(&c, "lost", |p| (p["connected"] == false || p["panes"][&b]["sub"].is_null()).then_some(()));
+    e.wait(&c, "back", there);
+    screen.typed_at_once(&[('p' as u32, ALT), ('x' as u32, 0), ('y' as u32, 0)]);
+    wait_server_text(&c, &a, "xy");
+}
+
 /// It never hears of a size that is back before it was told.
 #[test]
 fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
@@ -904,13 +926,21 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
     std::thread::sleep(Duration::from_millis(500));
     call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
     e.wait(&c, "the program", |p| pane_text(p, &b).contains("status line").then_some(()));
-    for gap in [10, 20, 30, 10, 20, 30, 10, 20, 30] {
-        for size in ['+', '0'] {
-            screen.typed_at_once(&[(size as u32, CTRL)]);
-            std::thread::sleep(Duration::from_millis(gap));
+    // And a tab with old rows above and empty ones below: VTE drops empty rows
+    // first, and pulls old ones back.
+    let shell = call(&c, "window.create", json!({"session": "s1", "command": ["sh", "-c", "seq 1 100; printf '\\033[H\\033[J'; echo top; exec cat"]}))["block"].as_str().unwrap().to_string();
+    for (b, action) in [(b, "prev-tab"), (shell, "next-tab")] {
+        e.act(&c, action, json!({}));
+        e.wait(&c, "that tab", |p| (p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        for gap in [10, 20, 30, 10, 20, 30, 10, 20, 30] {
+            for size in ['+', '0'] {
+                screen.typed_at_once(&[(size as u32, CTRL)]);
+                std::thread::sleep(Duration::from_millis(gap));
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            assert_same_screen(&mut e, &c, &b);
         }
-        std::thread::sleep(Duration::from_millis(700));
-        assert_same_screen(&mut e, &c, &b);
     }
 }
 
@@ -2155,19 +2185,28 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     call(&c, "session.create", json!({}));
     let ids = call(&c, "session.create", json!({}));
     let (s2, b2) = (ids["session"].as_str().unwrap().to_string(), ids["block"].as_str().unwrap().to_string());
-    call(&c, "window.create", json!({"session": s2}));
+    // Hidden by another pane there, and another tab is open.
+    let side = call(&c, "block.split", json!({"block": b2, "direction": "right"}))["block"].clone();
+    call(&c, "block.zoom", json!({"block": side}));
+    let other = call(&c, "window.create", json!({"session": s2}))["block"].as_str().unwrap().to_string();
     e.app = Some(start(&e));
     e.wait_app(&c);
     e.wait(&c, "first session", |p| (p["session"] == "s1").then_some(()));
     // A program in a session that is not shown needs something.
     send(&c, &b2, "printf '\\033]7501;state=blocked:app=deployer:msg=QXBwcm92ZSBkZXBsb3k/\\033\\\\'; sleep 60");
     e.wait(&c, "notification from the other session", |p| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap_or("").contains("deployer needs your attention | Approve deploy?")).then_some(()));
+    send(&c, &other, "printf '\\033]9;hello\\007'");
+    let hello = |p: &Value| p["notified"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().unwrap().ends_with("| hello")));
+    e.wait(&c, "the other tab's message", |p| hello(p).then_some(()));
     // What GNOME Shell does when it is clicked.
     let conn = gio::DBusConnection::for_address_sync(&format!("unix:path={}", bus.display()), gio::DBusConnectionFlags::AUTHENTICATION_CLIENT | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION, None, gio::Cancellable::NONE).unwrap();
     let target = vec![format!("1/{b2}/local").to_variant()];
     let none = std::collections::HashMap::<String, gtk::glib::Variant>::new();
     conn.call_sync(Some("dev.hearth.Hearth"), "/dev/hearth/Hearth", "org.freedesktop.Application", "ActivateAction", Some(&("focus-block", target, none).to_variant()), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE).unwrap();
-    e.wait(&c, "the terminal that asked", |p| (p["session"] == s2.as_str() && p["focused"] == b2.as_str()).then_some(()));
+    e.wait(&c, "the terminal that asked", |p| (p["session"] == s2.as_str() && p["focused"] == b2.as_str() && p["panes"][&b2]["mapped"] == true && p["panes"][&b2]["focused"] == true).then_some(()));
+    // Nobody has seen the other tab.
+    let p = e.probe(&c);
+    assert!(hello(&p), "{}", p["notified"]);
     // New terminals get the login's variables from the app, not the server's.
     e.act(&c, "new-tab", json!({}));
     let b = e.wait(&c, "new tab", |p| p["focused"].as_str().filter(|b| *b != b2).map(String::from));

@@ -45,7 +45,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a lost connection, the first letters typed in a tab not looked at since were lost.
 - What is typed right after pasting no longer comes before what is pasted.
 - With two windows open, one could take back a question the other had just told about.
-- `less`, `vim` or `nano` showed other rows than they should after a pane had been smaller for a moment.
+- After a pane had been smaller for a moment, `less`, `vim` or `nano` showed other rows than they should, and a shell was a few rows off from what the server had.
+- A click on a notification now shows a pane that another one, zoomed, was hiding.
 - A tab whose command had ended was called `b4` or the like. It keeps the name of the command.
 - `hearth lua` runs scripts whose first line starts with `#!`.
 - After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.
