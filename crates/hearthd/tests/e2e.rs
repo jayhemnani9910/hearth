@@ -960,7 +960,7 @@ fn cli_attach_can_use_another_detach_key() {
     let mut out = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
     let end = &out[out.rfind("\x1b[?1049l").unwrap()..];
-    for reset in ["\x1b[?1004l", "\x1b[?6l", "\x1b[?7h", "\x1b7\x1b[r\x1b8", "\x1b[0 q", "\x1b]111\x1b\\"] {
+    for reset in ["\x1b[?1004l", "\x1b[?6l", "\x1b[?7h", "\x1b[r\x1b[999;1H", "\x1b[0 q", "\x1b]111\x1b\\"] {
         assert!(end.contains(reset), "{reset:?} is not in {end:?}");
     }
     assert_eq!(d.cli(&["attach", "-t", &b, "--detach", "x"]).status.code(), Some(2));

@@ -145,7 +145,9 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
                 match m {
                     Incoming::Snapshot { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
                         filter = QueryFilter::new();
-                        let _ = out.write_all(b"\x1bc");
+                        // A full reset also takes what the terminal around it
+                        // had to scroll back to. After that is this one's.
+                        let _ = out.write_all(if shown { &b"\x1bc"[..] } else { b"\x1b[!p\x1b[?7h\x1b[?1049l\x1b[r\x1b[H\x1b[2J" });
                         let _ = out.write_all(&filter.push(&bytes));
                         shown = true;
                     }
@@ -241,8 +243,9 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
     });
     drop(raw);
     // Leave our own terminal sane: main screen, cursor visible, modes off (also
-    // focus reports), whole screen scrolls, usual cursor shape and colors.
-    let _ = write!(std::io::stdout(), "\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?6l\x1b[?7h\x1b[4l\x1b7\x1b[r\x1b8\x1b[0 q\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b[0m\r\n[detached from {block}]\r\n");
+    // focus reports), whole screen scrolls, usual cursor shape and colors. Some of
+    // that moves the cursor to the top: go on below all text.
+    let _ = write!(std::io::stdout(), "\x1b[?1049l\x1b[?25h\x1b[?1l\x1b>\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?6l\x1b[?7h\x1b[4l\x1b[r\x1b[999;1H\x1b[0 q\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b[0m\r\n[detached from {block}]\r\n");
     let _ = std::io::stdout().flush();
     // Last: the link may be dead, and that must not keep the terminal as it was.
     let _ = c.call_timeout("terminal.detach", json!({"sub": sub.load(Ordering::Relaxed)}), LINK_TIMEOUT);

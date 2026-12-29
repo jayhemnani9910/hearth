@@ -984,6 +984,35 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
     }
 }
 
+/// `hearth attach` in a terminal like any other: what was there stays, and the
+/// prompt comes back below it.
+#[test]
+fn gui_attach_leaves_the_terminal_around_it_whole() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let inner = call(&c, "session.create", json!({"command": ["sh", "-c", "seq -f 'IN-%g' 1 12; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let run = format!("read x; seq -f 'OLD-%g' 1 300; {} attach -t {inner}; echo OUT; exec cat", bin("hearth").display());
+    let b = call(&c, "window.create", json!({"session": "s1", "command": ["sh", "-c", run]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    screen.text("\n");
+    e.wait(&c, "the other terminal", |p| pane_text(p, &b).contains("IN-12").then_some(()));
+    screen.key(']' as u32, CTRL);
+    let text = e.wait(&c, "the end", |p| Some(pane_text(p, &b)).filter(|t| t.contains("OUT")));
+    let rows: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(rows.windows(2).any(|w| w == [format!("[detached from {inner}]").as_str(), "OUT"]) && rows.last() == Some(&"OUT"), "{text}");
+    let all = call(&c, "terminal.capture", json!({"block": b, "history": true}))["content"].as_str().unwrap().to_string();
+    let want: Vec<String> = (1..=300).map(|i| format!("OLD-{i}")).chain((1..=12).map(|i| format!("IN-{i}"))).collect();
+    let kept: Vec<&str> = all.lines().filter(|l| l.starts_with("OLD-") || l.starts_with("IN-")).collect();
+    assert_eq!(kept, want);
+    // Also in VTE: scrolled to the top.
+    e.act(&c, "test-scroll", json!({"by": -10000}));
+    e.wait(&c, "the first line", |p| pane_text(p, &b).contains("OLD-1\n").then_some(()));
+}
+
 /// Editors paint rows as wide as the pane, also when it has just got another
 /// width. VTE keeps that such a row went on in the next one, and copies them as
 /// one line.
