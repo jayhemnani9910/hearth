@@ -341,7 +341,8 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                             Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
                             _ => x.clone().into(),
                         };
-                        s.default_cwd = Some(dir.to_string_lossy().into_owned());
+                        // One that is missing now may be there later (a drive).
+                        s.default_cwd = dir.is_absolute().then(|| dir.to_string_lossy().into_owned());
                         if dir.is_absolute() && crate::pty::reachable_dir(&dir) {
                             Ok(())
                         } else {

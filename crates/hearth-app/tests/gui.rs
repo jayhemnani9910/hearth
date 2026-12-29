@@ -529,11 +529,17 @@ fn gui_what_is_typed_into_a_new_tab_at_once_arrives() {
     let (c, _rx) = e.client();
     e.wait_app(&c);
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, x)| x["sub"].is_u64()).map(|(k, _)| k.clone()));
-    e.act(&c, "new-tab", json!({}));
-    let new = e.wait(&c, "the new pane", |p| p["panes"].as_object()?.keys().find(|k| **k != b).cloned());
-    e.act(&c, "test-type", json!({"text": "echo early-"}));
-    e.act(&c, "test-type", json!({"text": "$((40+2))\r"}));
-    wait_server_text(&c, &new, "early-42");
+    let (mut known, mut early) = (vec![b], 0);
+    for _ in 0..5 {
+        e.act(&c, "new-tab", json!({}));
+        let (new, waits) = e.wait(&c, "the new pane", |p| p["panes"].as_object()?.iter().find(|(k, _)| !known.contains(k)).map(|(k, v)| (k.clone(), v["sub"].is_null())));
+        early += waits as u32;
+        e.act(&c, "test-type", json!({"text": "echo early-"}));
+        e.act(&c, "test-type", json!({"text": "$((40+2))\r"}));
+        wait_server_text(&c, &new, "early-42");
+        known.push(new);
+    }
+    assert!(early > 0, "every pane was attached at once, so this shows nothing");
 }
 
 /// The link-loss message. The app can reconnect and hide the banner before a

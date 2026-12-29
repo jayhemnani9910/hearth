@@ -828,10 +828,13 @@ fn default_cwd_may_start_with_a_tilde() {
     assert_eq!(status["config"]["diagnostics"], json!([]), "{status}");
     let b = new_session(&c, sh("test \"$(pwd -P)\" = \"$(cd \"$HOME/..\" && pwd -P)\" && echo right-$((1+1)); sleep 600"));
     wait_text(&c, &b, "right-2");
-    for bad in ["~/no-such-dir", "no-such-dir"] {
+    for bad in ["~/no-such-dir", "no-such-dir", "."] {
         let d = Daemon::new(Some(&format!("hearth.set{{ default_cwd = '{bad}' }}")));
-        let status = call(&d.client().0, "server.status", json!({}));
+        let (c, _rx) = d.client();
+        let status = call(&c, "server.status", json!({}));
         assert!(status["config"]["diagnostics"][0].as_str().unwrap().contains(bad), "{status}");
+        let b = new_session(&c, sh("test \"$(pwd -P)\" = \"$(cd && pwd -P)\" && echo home-$((1+1)); sleep 600"));
+        wait_text(&c, &b, "home-2");
     }
 }
 
