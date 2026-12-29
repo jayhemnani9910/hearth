@@ -80,6 +80,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
 - Ctrl+Home and Ctrl+End changed the tab instead of reaching the program.
 - Escape did not close the command palette.
+- A program that switched to the full-screen view and back over and over, with a long history, held up every terminal and command for many seconds.
+- An escape string that never ends (`printf '\033]'; cat big.log`), or endless accents on one character, grew the server's memory without limit.
+- Reattaching to a full-screen program over a very long history lost all of that history; now only the oldest part is left out.
+- A closed terminal's memory, thread and files were kept as long as a job left in its background ran.
+- A new terminal in a folder on a network drive that is gone froze all the others; after two seconds it starts in the home folder.
+- A viewer that was stopped (not closed) kept its connection, and the size of its terminals, for ever.
+- Programs started by the config with `os.execute` could not be ended with `kill`.
+- A second server started by hand with only another socket restored and overwrote the first one's saved layout.
 - A program ringing the bell or setting its title in a loop (or a binary file printed to the terminal) cut off every viewer again and again, and the server's memory grew without limit.
 - `hearth kill`, `close-window` and `close-session` returned while the programs were still ending.
 - The attention mark of a tab stayed after the window was looked at again, and so did its desktop notification.

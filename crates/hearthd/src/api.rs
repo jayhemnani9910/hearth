@@ -547,14 +547,14 @@ impl Server {
             }
             "terminal.capture" => {
                 let b = self.block(p)?;
-                let inner = b.inner.lk();
+                let mut inner = b.inner.lk();
                 let history = p["history"].as_bool().unwrap_or(false);
                 let fmt = p["format"].as_str().unwrap_or("text");
                 let (content, truncated) = match fmt {
                     "text" => newest_lines(inner.model.capture_text(history, p["join"].as_bool().unwrap_or(false)), ""),
                     "html" => newest_lines(inner.model.capture_html(history), crate::model::HTML_START),
                     _ => {
-                        let vt = |max| String::from_utf8_lossy(&inner.model.snapshot_within(max)).into_owned();
+                        let mut vt = |max| String::from_utf8_lossy(&inner.model.snapshot_within(max)).into_owned();
                         let (mut max, mut content) = (MAX_CAPTURE, vt(usize::MAX));
                         let whole = json_len(&content) <= MAX_CAPTURE;
                         while json_len(&content) > MAX_CAPTURE && max > 1024 {
@@ -574,6 +574,7 @@ impl Server {
                     // In steps, to notice a client that left.
                     let left = deadline.map_or(Duration::MAX, |d| d.saturating_duration_since(Instant::now()));
                     if let Some(e) = b.wait_exit(Some(left.min(Duration::from_secs(1)))) {
+                        b.wait_last_output();
                         return Ok(json!({"code": e.code, "signal": e.signal}));
                     }
                     if left <= Duration::from_secs(1) || abandoned(ctx) {

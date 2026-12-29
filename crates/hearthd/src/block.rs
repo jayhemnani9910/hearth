@@ -10,8 +10,9 @@ use hearth_core::proto::Frame;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -20,6 +21,10 @@ use std::time::{Duration, Instant, SystemTime};
 pub const RING_CAP: usize = 4 << 20;
 /// Bytes per Data frame sent to viewers.
 const CHUNK: usize = 64 << 10;
+/// Input a program may leave unread before more is refused, and before
+/// answers to its questions are left out.
+const MAX_UNREAD: usize = 64 << 20;
+const MAX_UNREAD_REPLIES: usize = 1 << 20;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ExitInfo {
@@ -63,6 +68,11 @@ pub struct Block {
     /// Closed (None) once the block is retired.
     master: Mutex<Option<OwnedFd>>,
     input: Mutex<Option<Sender<Vec<u8>>>>,
+    /// Bytes the program has not read yet.
+    unread: Arc<AtomicUsize>,
+    /// Closed once the block is retired, which ends the reader: a program left
+    /// in the background may hold the terminal long after.
+    in_use: Mutex<Option<PipeWriter>>,
     pub inner: Mutex<Inner>,
     pub exited: Condvar,
 }
@@ -94,10 +104,16 @@ fn hold(held: &mut Vec<Effect>, e: Effect) {
     held.push(e);
 }
 
-/// Waits up to `t` for output; also true when it ended or cannot be told.
-fn readable(f: &File, t: Duration) -> bool {
-    let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    unsafe { libc::poll(&mut p, 1, t.as_millis() as i32 + 1) != 0 }
+/// Waits up to `t` (for ever without) for output; also true when it ended or
+/// cannot be told. The second one is whether the block was retired.
+fn readable(f: &File, retired: &PipeReader, t: Option<Duration>) -> (bool, bool) {
+    let mut p = [f.as_raw_fd(), retired.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+    let r = unsafe { libc::poll(p.as_mut_ptr(), 2, t.map_or(-1, |t| t.as_micros().div_ceil(1000) as i32)) };
+    if r < 0 {
+        // Interrupted: a read would tell, but may wait for ever.
+        return (false, false);
+    }
+    (p[0].revents != 0, p[1].revents != 0)
 }
 
 /// Debug builds only: panics on output containing `$HEARTH_TEST_PANIC_ON`,
@@ -130,6 +146,9 @@ impl Block {
         let reader = File::from(sp.master.try_clone()?);
         let mut writer = File::from(sp.master.try_clone()?);
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let unread = Arc::new(AtomicUsize::new(0));
+        let taken = unread.clone();
+        let (retired, in_use) = std::io::pipe()?;
         let mut model = Model::new(spec.cols, spec.rows, history);
         model.hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string());
         let block = Arc::new(Block {
@@ -140,6 +159,8 @@ impl Block {
             created_ms: now_ms(),
             master: Mutex::new(Some(sp.master)),
             input: Mutex::new(Some(tx)),
+            unread,
+            in_use: Mutex::new(Some(in_use)),
             inner: Mutex::new(Inner {
                 model,
                 ring: VecDeque::new(),
@@ -166,6 +187,7 @@ impl Block {
                 if writer.write_all(&buf).is_err() {
                     break;
                 }
+                taken.fetch_sub(buf.len(), Ordering::Relaxed);
             }
         })?;
         let b = block.clone();
@@ -174,7 +196,7 @@ impl Block {
             // A bug triggered by one program's output must not end the others.
             let id = b.id.clone();
             let n2 = n.clone();
-            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.read_loop(reader, n))) {
+            if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.read_loop(reader, retired, n))) {
                 let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown panic".into());
                 let _ = n2.send(Notice::Failed(id, why));
             }
@@ -202,19 +224,37 @@ impl Block {
         Ok(block)
     }
 
-    fn read_loop(self: Arc<Self>, mut reader: File, notify: Sender<Notice>) {
+    fn read_loop(self: Arc<Self>, mut reader: File, retired: PipeReader, notify: Sender<Notice>) {
         let mut buf = vec![0u8; CHUNK];
         let mut told: Option<Instant> = None;
         // What viewers have to hear of, kept back while it comes in a flood.
         let mut held: Vec<Effect> = Vec::new();
         let mut sent: Option<Instant> = None;
+        // Once retired, what is there already is read, for a moment.
+        let mut until: Option<Instant> = None;
         loop {
-            if !held.is_empty() {
-                let wait = sent.map_or(Duration::ZERO, |t| EFFECTS_EVERY.saturating_sub(t.elapsed()));
-                if wait.is_zero() || !readable(&reader, wait) {
-                    sent = Some(Instant::now());
-                    let _ = notify.send(Notice::Effects(self.id.clone(), std::mem::take(&mut held)));
+            let wait = match until {
+                Some(t) if Instant::now() > t => break,
+                Some(_) => Some(Duration::ZERO),
+                None if held.is_empty() => None,
+                None => Some(sent.map_or(Duration::ZERO, |t| EFFECTS_EVERY.saturating_sub(t.elapsed()))),
+            };
+            let (ready, closed) = readable(&reader, &retired, wait);
+            if !held.is_empty() && (!ready || wait == Some(Duration::ZERO)) {
+                sent = Some(Instant::now());
+                let _ = notify.send(Notice::Effects(self.id.clone(), std::mem::take(&mut held)));
+            }
+            if !ready {
+                if until.is_some() {
+                    break;
                 }
+                if closed {
+                    until = Some(Instant::now() + Duration::from_millis(200));
+                }
+                continue;
+            }
+            if closed && until.is_none() {
+                until = Some(Instant::now() + Duration::from_millis(200));
             }
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
@@ -238,7 +278,10 @@ impl Block {
                     }
                 }
                 if !replies.is_empty() {
-                    self.write_input(replies);
+                    // To a program that asks on and on and never reads.
+                    if self.unread.load(Ordering::Relaxed) < MAX_UNREAD_REPLIES {
+                        self.write_input(replies);
+                    }
                 }
             }
         }
@@ -250,6 +293,7 @@ impl Block {
             inner.model.finish();
             inner.eof = true;
         }
+        self.exited.notify_all();
         let _ = notify.send(Notice::Eof(self.id.clone()));
     }
 
@@ -275,7 +319,8 @@ impl Block {
         inner.model.take_effects()
     }
 
-    /// False when there is no program left to read it.
+    /// False when there is no program left to read it, or it has not read a
+    /// lot already.
     pub fn write_input(&self, bytes: Vec<u8>) -> bool {
         {
             let inner = self.inner.lk();
@@ -283,6 +328,11 @@ impl Block {
                 return false;
             }
         }
+        if self.unread.load(Ordering::Relaxed) > MAX_UNREAD {
+            return false;
+        }
+        let n = bytes.len();
+        self.unread.fetch_add(n, Ordering::Relaxed);
         self.input.lk().as_ref().is_some_and(|tx| tx.send(bytes).is_ok())
     }
 
@@ -343,7 +393,8 @@ impl Block {
                 info["offset"] = json!(at);
                 conn.send_ordered(event_frame("terminal.attached", &info));
                 // Well under the frame limit, and quick to draw.
-                let bytes = inner.model.snapshot_within(crate::conn::QUEUE_BYTES / 2);
+                let mut bytes = inner.model.snapshot_within(crate::conn::QUEUE_BYTES / 2);
+                bytes.extend(inner.model.unfinished().unwrap_or_default());
                 conn.send_catch_up(Frame::Snapshot { sub, offset: at, bytes });
                 if let Some(tail) = Self::ring_from(&inner, at) {
                     if !tail.is_empty() {
@@ -438,6 +489,7 @@ impl Block {
         // Dropping the sender ends the writer thread, which closes its fd.
         self.input.lk().take();
         self.master.lk().take();
+        self.in_use.lk().take();
         let mut inner = self.inner.lk();
         inner.ring_start += inner.ring.len() as u64;
         inner.ring = VecDeque::new();
@@ -495,6 +547,13 @@ impl Block {
                 None => inner = self.exited.wait(inner).unwrap_or_else(|e| e.into_inner()),
             }
         }
+    }
+
+    /// Once the program ended: waits a moment for its last output, which
+    /// something it left running may hold open.
+    pub fn wait_last_output(&self) {
+        let inner = self.inner.lk();
+        drop(self.exited.wait_timeout_while(inner, Duration::from_millis(200), |i| !i.eof));
     }
 
     /// Metadata reported for this block. Sources are named because they can

@@ -8,7 +8,7 @@ use hearthd::{lua, persist, remote, scope};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: hearthd [--socket PATH] [--config FILE] [--listen tcp:ADDR:PORT]... [--auto-exit] [--no-persist] [--no-restore]";
@@ -44,6 +44,28 @@ fn lock_socket(socket: &std::path::Path) -> Result<std::fs::File, String> {
     }
 }
 
+/// The signal that asked the server to stop.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn on_signal(sig: i32) {
+    SIGNAL.store(sig, Ordering::Relaxed);
+}
+
+/// Holds the state directory, so that only one server restores and saves the
+/// layout: another one, at its own socket, would mix the two up. An error when
+/// another one has it.
+fn lock_state() -> Result<Option<std::fs::File>, String> {
+    use std::os::fd::AsRawFd;
+    let dir = paths::state_dir();
+    let file = paths::ensure_private_dir(&dir).and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(dir.join("lock")));
+    // Not possible now (a full disk): saving says so, and tries again.
+    let Ok(f) = file else { return Ok(None) };
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(format!("another server saves its layout in {}", dir.display()));
+    }
+    Ok(Some(f))
+}
+
 fn main() {
     // Each terminal has its own reader thread. With glibc's default of one
     // memory pool per thread, memory freed by closed terminals stays
@@ -76,14 +98,18 @@ fn main() {
         }
     }
 
-    // Block termination signals in every thread; one thread waits for them.
-    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::sigemptyset(&mut set);
-        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::sigaddset(&mut set, s);
+    // Handled, not blocked: a program that the config starts (`os.execute`)
+    // would inherit that, and could not be ended.
+    for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            // Under `nohup` it stays ignored.
+            if libc::sigaction(s, std::ptr::null(), &mut a) == 0 && a.sa_sigaction != libc::SIG_IGN {
+                a.sa_sigaction = on_signal as extern "C" fn(i32) as usize;
+                a.sa_flags = libc::SA_RESTART;
+                libc::sigaction(s, &a, std::ptr::null_mut());
+            }
         }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
 
     if let Some(dir) = socket.parent() {
@@ -117,6 +143,11 @@ fn main() {
     };
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
 
+    let state_lock = if persist { lock_state() } else { Ok(None) };
+    if let Err(e) = &state_lock {
+        eprintln!("hearthd: {e}; persistence disabled for this run");
+        persist = false;
+    }
     let (server, notices) = Server::new(Options { socket: socket.clone(), auto_exit, persist: AtomicBool::new(persist), listen: Mutex::new(vec![]) });
     if let Err(e) = server.lua.load_file(config.clone()) {
         eprintln!("hearthd: config: {e} (continuing with defaults)");
@@ -182,6 +213,7 @@ fn main() {
                     let s = s.clone();
                     std::thread::spawn(move || {
                         let r = stream.try_clone().unwrap();
+                        let _ = stream.set_write_timeout(Some(hearthd::conn::WRITE_TIMEOUT));
                         s.serve_stream(r, hearthd::conn::Outgoing(stream), format!("uid:{me}"), "unix");
                     });
                 }
@@ -189,23 +221,17 @@ fn main() {
             .unwrap();
     }
     let mut listeners = remote::Listeners::new(listen);
-    {
-        let s = server.clone();
-        std::thread::Builder::new()
-            .name("signals".into())
-            .spawn(move || {
-                let mut sig = 0;
-                unsafe { libc::sigwait(&set, &mut sig) };
-                eprintln!("hearthd: signal {sig}, stopping");
-                s.stop.store(true, Ordering::Relaxed);
-            })
-            .unwrap();
-    }
     eprintln!("hearthd {} listening on {}", env!("CARGO_PKG_VERSION"), socket.display());
 
     let mut idle_since: Option<Instant> = None;
     let mut looked = Instant::now();
     while !server.stop.load(Ordering::Relaxed) {
+        let sig = SIGNAL.load(Ordering::Relaxed);
+        if sig != 0 {
+            eprintln!("hearthd: signal {sig}, stopping");
+            server.stop.store(true, Ordering::Relaxed);
+            break;
+        }
         listeners.update(&server);
         std::thread::sleep(Duration::from_millis(200));
         if looked.elapsed() > Duration::from_secs(5) {
@@ -234,7 +260,7 @@ fn main() {
     server.save_and_stop_saving();
     let _ = std::fs::remove_file(&socket);
     // The next server may start while this one ends its programs.
-    drop(lock);
+    drop((lock, state_lock));
     // Exiting closes the PTY masters, which hangs up the programs; one that
     // ignores SIGHUP would outlive the server, so end each one here, waiting
     // out the SIGKILL that follows a SIGHUP (a stop has already sent it).

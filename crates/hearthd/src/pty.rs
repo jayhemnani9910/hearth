@@ -74,6 +74,17 @@ fn pipe() -> io::Result<(File, File)> {
     Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
 }
 
+/// Whether it is a directory that answers. One on a network drive that is gone
+/// can block for ever, and the whole server with it.
+fn reachable_dir(dir: &std::path::Path) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = dir.to_path_buf();
+    let asked = std::thread::Builder::new().spawn(move || {
+        let _ = tx.send(dir.is_dir());
+    });
+    asked.is_ok() && rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
+}
+
 /// Starts the program of `spec`. `prepare` gets its pid before it runs.
 pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<Spawned> {
     let mut master: libc::c_int = -1;
@@ -128,7 +139,7 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     let dup = |fd: &OwnedFd| -> io::Result<Stdio> { Ok(Stdio::from(File::from(fd.try_clone()?))) };
     cmd.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
     if let Some(cwd) = &spec.cwd {
-        if cwd.is_dir() {
+        if reachable_dir(cwd) {
             cmd.current_dir(cwd);
         } else {
             cmd.current_dir(hearth_core::paths::home());

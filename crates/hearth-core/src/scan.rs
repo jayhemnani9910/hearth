@@ -10,8 +10,10 @@
 
 /// Hard cap for bytes held back in an unfinished sequence. A program that
 /// opens a string sequence and never terminates it must not grow memory
-/// without bound; once exceeded the held bytes are released as-is.
-pub const MAX_HELD: usize = 1 << 20;
+/// without bound; once exceeded the string is dropped, up to its end, or
+/// passed on as it comes (`QueryFilter`). Large enough for a picture or a
+/// copied file, and less than what the server keeps of the stream.
+pub const MAX_HELD: usize = 3 << 20;
 /// Bytes of a CSI/OSC/DCS body kept for interpretation.
 const MAX_BODY: usize = 8192;
 
@@ -82,6 +84,10 @@ pub struct Segmenter {
     body: Vec<u8>,
     overflow: bool,
     str_kind: u8,
+    /// In a string over the cap, whose bytes are thrown away.
+    dropping: bool,
+    /// They go out as text instead.
+    pass_long: bool,
     text: Vec<u8>,
 }
 
@@ -102,13 +108,26 @@ impl Segmenter {
             body: Vec::new(),
             overflow: false,
             str_kind: 0,
+            dropping: false,
+            pass_long: false,
             text: Vec::new(),
         }
     }
 
     /// Number of bytes currently held back (not yet emitted).
     pub fn held_len(&self) -> usize {
-        self.held.len()
+        if self.dropping { 0 } else { self.held.len() }
+    }
+
+    /// In a string that is being dropped: bytes that open such a string, for a
+    /// terminal that starts here and has to skip the rest too.
+    pub fn dropping(&self) -> Option<Vec<u8>> {
+        self.dropping.then(|| match self.st {
+            St::Osc => b"\x1b]99999;".to_vec(),
+            St::OscEsc => b"\x1b]99999;\x1b".to_vec(),
+            St::StrEsc => vec![0x1b, self.str_kind, 0x1b],
+            _ => vec![0x1b, self.str_kind],
+        })
     }
 
     pub fn at_ground(&self) -> bool {
@@ -127,11 +146,17 @@ impl Segmenter {
         self.inter.clear();
         self.body.clear();
         self.overflow = false;
+        self.dropping = false;
     }
 
     fn emit(&mut self, seq: Seq, out: &mut Vec<Piece>) {
-        self.flush_text(out);
-        out.push(Piece::Seq(seq, std::mem::take(&mut self.held)));
+        let held = std::mem::take(&mut self.held);
+        if !self.dropping {
+            self.flush_text(out);
+            out.push(Piece::Seq(seq, held));
+        } else if self.pass_long {
+            self.text.extend_from_slice(&held);
+        }
         self.reset_seq();
         self.st = St::Ground;
     }
@@ -139,7 +164,9 @@ impl Segmenter {
     /// Abort the current sequence, releasing its bytes as text.
     fn abort(&mut self) {
         let held = std::mem::take(&mut self.held);
-        self.text.extend_from_slice(&held);
+        if !self.dropping || self.pass_long {
+            self.text.extend_from_slice(&held);
+        }
         self.reset_seq();
         self.st = St::Ground;
     }
@@ -169,7 +196,15 @@ impl Segmenter {
             self.step(bytes[i], out);
             i += 1;
             if self.held.len() > MAX_HELD {
-                self.abort();
+                if matches!(self.st, St::Osc | St::OscEsc | St::Str | St::StrEsc) {
+                    self.dropping = true;
+                    let held = std::mem::take(&mut self.held);
+                    if self.pass_long {
+                        self.text.extend_from_slice(&held);
+                    }
+                } else {
+                    self.abort();
+                }
             }
         }
         // Text bytes are always complete characters; only `held` waits.
@@ -443,7 +478,7 @@ pub struct QueryFilter {
 
 impl QueryFilter {
     pub fn new() -> Self {
-        Self::default()
+        QueryFilter { seg: Segmenter { pass_long: true, ..Segmenter::new() }, pieces: vec![] }
     }
 
     /// Returns the bytes safe to feed to a local emulator.
@@ -584,5 +619,17 @@ mod tests {
         s.push(b"\x1bP", &mut out);
         s.push(&vec![b'x'; MAX_HELD + 10], &mut out);
         assert!(s.held_len() <= MAX_HELD);
+    }
+
+    #[test]
+    fn a_viewer_gets_very_long_strings_whole() {
+        let mut long = b"a\x1b]52;c;".to_vec();
+        long.resize(MAX_HELD * 2 + 77, b'x');
+        long.extend(b"\x07b\x1b[6nc");
+        let mut f = QueryFilter::new();
+        let got: Vec<u8> = long.chunks(65536).flat_map(|c| f.push(c)).collect();
+        long.truncate(long.len() - 5);
+        long.push(b'c');
+        assert!(got == long);
     }
 }

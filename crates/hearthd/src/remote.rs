@@ -244,6 +244,7 @@ fn listen(server: Arc<Server>, addr: &str) -> std::io::Result<(TcpListener, Arc<
                 match who {
                     Ok(login) => {
                         let r = s.try_clone().unwrap();
+                        let _ = s.set_write_timeout(Some(crate::conn::WRITE_TIMEOUT));
                         server.serve_stream(r, crate::conn::Outgoing(s), format!("tailscale:{login}"), "tcp");
                     }
                     Err(reason) => {

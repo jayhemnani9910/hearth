@@ -215,13 +215,17 @@ fn an_oversized_snapshot_drops_the_oldest_history() {
     assert_eq!(screen(&v), screen(&m));
     let hist = v.capture_text(true, false);
     assert!(hist.contains("line 590") && !hist.contains("line 10\n"), "{hist}");
-    // In the alternate screen the cached primary screen is what is dropped.
+    // The same under a full-screen program.
+    let before = screen(&m);
     feed(&mut m, b"\x1b[?1049hfull screen app");
     let alt = m.snapshot_within(max);
     assert!(alt.len() <= max);
     let mut v = Model::new(30, 5, 1000);
     feed(&mut v, &alt);
     assert_eq!(screen(&v), screen(&m));
+    feed(&mut v, b"\x1b[?1049l");
+    assert_eq!(screen(&v), before);
+    assert!(v.capture_text(true, false).contains("line 590"));
 }
 
 #[test]
@@ -370,4 +374,49 @@ fn dropping_the_history_keeps_the_screen() {
         assert_eq!(m.term().grid().history_size(), 0);
         assert!(m.snapshot().len() < 2000);
     }
+}
+
+#[test]
+fn entering_the_alternate_screen_costs_nothing_with_a_long_history() {
+    let mut m = Model::new(80, 24, 100_000);
+    for i in 0..20_000 {
+        feed(&mut m, format!("line {i}\r\n").as_bytes());
+    }
+    let t = std::time::Instant::now();
+    feed(&mut m, &b"\x1b[?1049h\x1b[?1049l".repeat(1000));
+    assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[test]
+fn an_endless_string_or_accent_takes_no_memory() {
+    let mut m = Model::new(20, 3, 10);
+    feed(&mut m, b"before\r\n\x1b]");
+    for _ in 0..80 {
+        feed(&mut m, &[b'x'; 65536]);
+    }
+    assert_eq!(m.applied(), 80 * 65536 + 10);
+    // Who comes now skips the rest as well.
+    let mut v = Model::new(20, 3, 10);
+    let mut bytes = m.snapshot();
+    bytes.extend(m.unfinished().unwrap());
+    feed(&mut v, &bytes);
+    for m in [&mut m, &mut v] {
+        feed(m, b"xx\x07after");
+        assert_eq!(m.capture_text(false, false).trim_end(), "before\nafter");
+        assert!(m.unfinished().is_none());
+    }
+    for _ in 0..100 {
+        feed(&mut m, "\u{301}".repeat(1000).as_bytes());
+    }
+    assert!(m.snapshot().len() < 1000);
+    assert!(m.capture_text(false, false).contains("after\u{301}"));
+}
+
+#[test]
+fn synchronized_updates_apply_at_once_among_other_modes_too() {
+    let mut m = Model::new(20, 3, 10);
+    feed(&mut m, b"\x1b[?25;2026hhidden");
+    assert!(m.capture_text(false, false).contains("hidden"));
+    feed(&mut m, b"\x1b[?2026l more");
+    assert!(m.capture_text(false, false).contains("hidden more"));
 }

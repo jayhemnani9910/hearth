@@ -333,7 +333,7 @@ fn p03_repeated_attach_during_output_is_exact() {
     let offsets: Vec<u64> = streams.iter().map(|s| s.snapshot.as_ref().unwrap().0).collect();
     assert!(offsets.windows(2).any(|w| w[0] != w[1]), "attaches happened at different offsets: {offsets:?}");
     for s in streams.iter().chain(std::iter::once(&last)) {
-        let m = s.model(60, 12);
+        let mut m = s.model(60, 12);
         assert_eq!(m.capture_text(true, false), server_text, "sub {} (snapshot at {}) diverged", s.sub, s.snapshot.as_ref().unwrap().0);
         assert_eq!(m.snapshot(), last.model(60, 12).snapshot(), "full state (modes, cursor, colors) diverged");
     }
@@ -2189,4 +2189,67 @@ fn close_commands_return_when_the_programs_are_gone() {
         assert!(out.status.success(), "{how}: {}", String::from_utf8_lossy(&out.stderr));
         assert!(!Path::new(&format!("/proc/{pid}")).exists(), "{how}: still there");
     }
+}
+
+#[test]
+fn a_job_left_behind_does_not_hold_a_closed_terminal() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let threads = || std::fs::read_dir(format!("/proc/{}/task", d.child.as_ref().unwrap().id())).unwrap().count();
+    let keep = call(&c, "session.create", json!({"command": ["cat"]}));
+    let before = threads();
+    let v = call(&c, "window.create", json!({"session": keep["session"], "command": sh("setsid sleep 20 & echo up; cat")}));
+    let b = v["block"].as_str().unwrap();
+    wait_text(&c, b, "up");
+    call(&c, "block.close", json!({"block": b}));
+    let end = Instant::now() + Duration::from_secs(10);
+    while threads() > before {
+        assert!(Instant::now() < end, "{} threads, {before} before", threads());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn programs_the_config_starts_can_be_ended() {
+    let d = Daemon::new(Some("os.execute('sleep 30 & echo $! > \"$HEARTH_CONFIG_DIR/pid\"')\n"));
+    let end = Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        match std::fs::read_to_string(d.dir.join("cfg/pid")) {
+            Ok(p) if p.ends_with('\n') => break p,
+            _ => assert!(Instant::now() < end, "not started"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let blocked = std::fs::read_to_string(format!("/proc/{}/status", pid.trim())).unwrap();
+    let line = blocked.lines().find(|l| l.starts_with("SigBlk")).unwrap().to_string();
+    unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+    assert!(line.ends_with("0000000000000000"), "{line}");
+}
+
+#[test]
+fn a_second_server_leaves_the_saved_layout_alone() {
+    let d = Daemon::start(Daemon::dir(), None, &[]);
+    let (c, _rx) = d.client();
+    call(&c, "session.create", json!({"name": "mine", "command": ["cat"]}));
+    let file = d.dir.join("state/state.json");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains("mine")) {
+        assert!(Instant::now() < end, "not saved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let other = d.dir.join("other.sock");
+    let mut second = Command::new(env!("CARGO_BIN_EXE_hearthd")).envs(Daemon::env_for(&d.dir)).env("HEARTH_SOCKET", &other).stderr(Stdio::null()).spawn().unwrap();
+    let c2 = loop {
+        if let Ok((c, _)) = Client::connect(&Target::Unix(other.clone()), "app", "e2e") {
+            break c;
+        }
+        assert!(Instant::now() < end, "no second server");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(call(&c2, "session.list", json!({})), json!([]));
+    call(&c2, "session.create", json!({"name": "theirs", "command": ["cat"]}));
+    call(&c2, "server.stop", json!({"force": true}));
+    second.wait().unwrap();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("mine") && !saved.contains("theirs"), "{saved}");
 }

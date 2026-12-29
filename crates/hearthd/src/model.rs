@@ -12,7 +12,6 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
 use hearth_core::osc7501::{self, Store};
 use hearth_core::scan::{Piece, Segmenter, Seq};
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -151,33 +150,26 @@ impl EventListener for Listener {
     }
 }
 
-/// The primary screen while the alternate one is shown, when the emulator keeps
-/// it to itself. Only a resize changes it.
-struct Primary {
-    /// Serialized when the alternate screen was entered, at that size.
-    bytes: String,
-    size: (u16, u16),
-    resizes: Vec<(u16, u16)>,
-}
+/// Accents and joiners one character can carry; real text needs a handful.
+const MAX_ZEROWIDTH: usize = 32;
+/// Bytes of a title that are kept.
+const MAX_TITLE: usize = 4096;
 
-impl Primary {
-    /// The bytes after the resizes.
-    fn current(&self, history: usize) -> Cow<'_, str> {
-        if self.resizes.is_empty() {
-            return Cow::Borrowed(&self.bytes);
-        }
-        Cow::Owned(self.model(history).screen_state(usize::MAX))
-    }
-
-    /// An emulator that shows it, after going through the resizes.
-    fn model(&self, history: usize) -> Model {
-        let mut m = Model::new(self.size.0, self.size.1, history);
-        m.advance(self.bytes.as_bytes());
-        for (cols, rows) in &self.resizes {
-            m.resize(*cols, *rows);
-        }
-        m
-    }
+/// Contents (with up to `keep` history lines), saved cursor and cursor
+/// of a grid.
+fn screen_state(grid: &Grid<Cell>, keep: usize) -> String {
+    let mut out = String::new();
+    out.push_str("\x1b[0m");
+    let mut pen = Pen::default();
+    write_grid(grid, keep, &mut out, &mut pen);
+    pen.reset(&mut out);
+    // Saved cursor (DECSC slot), with its rendition.
+    let sc = &grid.saved_cursor;
+    let _ = write!(out, "\x1b[{};{}H", sc.point.line.0 + 1, sc.point.column.0 + 1);
+    Pen::from_cell(&sc.template).set(&mut out);
+    out.push_str("\x1b7\x1b[0m");
+    cursor_bytes(grid, 0, &mut out);
+    out
 }
 
 pub struct Model {
@@ -192,8 +184,6 @@ pub struct Model {
     /// Tab stops by column once a program changed them (the emulator keeps
     /// its own copy private); None while they are the usual every 8.
     tabs: Option<Vec<bool>>,
-    primary: Option<Primary>,
-    history: usize,
     pub cwd: Option<String>,
     /// This computer's name. A directory reported from another host (a shell
     /// inside ssh) means nothing here and is ignored.
@@ -223,8 +213,6 @@ impl Model {
             consumed: 0,
             scroll_region: None,
             tabs: None,
-            primary: None,
-            history,
             cwd: None,
             hostname: None,
             title: None,
@@ -242,9 +230,16 @@ impl Model {
     }
 
     /// Stream offset up to which the model state is exact (excludes bytes
-    /// held in an unfinished sequence). Snapshots are valid at this offset.
+    /// held in an unfinished sequence). Snapshots are valid at this offset,
+    /// followed by `unfinished()`.
     pub fn applied(&self) -> u64 {
         self.consumed - self.seg.held_len() as u64
+    }
+
+    /// Opens the over-long string the stream is in, if it is in one: its
+    /// beginning is gone, and the rest must not be taken for text.
+    pub fn unfinished(&self) -> Option<Vec<u8>> {
+        self.seg.dropping()
     }
 
     pub fn mode(&self) -> TermMode {
@@ -269,12 +264,9 @@ impl Model {
     }
 
     /// Drops the scrollback, keeping the screen (for retired terminals). The
-    /// emulator is replaced: it holds on to the memory of its rows, and to
-    /// the primary screen under a full-screen program.
+    /// emulator is replaced: it holds on to the memory of its rows.
     pub fn drop_history(&mut self) {
-        self.term.grid_mut().clear_history();
-        self.primary = None;
-        self.history = 0;
+        self.with_primary(|t| t.grid_mut().clear_history());
         let mut m = Model::new(self.cols(), self.rows(), 0);
         m.advance(&self.snapshot());
         {
@@ -287,15 +279,6 @@ impl Model {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(size(cols, rows));
-        if let Some(p) = &mut self.primary {
-            p.resizes.push((cols, rows));
-            // Dragging a window edge makes many: catch up now and then.
-            if p.resizes.len() >= 32 {
-                p.bytes = p.current(self.history).into_owned();
-                p.size = (cols, rows);
-                p.resizes.clear();
-            }
-        }
         self.scroll_region = None;
         if let Some(t) = &mut self.tabs {
             t.truncate(self.term.columns());
@@ -308,9 +291,12 @@ impl Model {
 
     /// Drains pending effects. Call after every `advance`.
     pub fn take_effects(&mut self) -> Vec<Effect> {
-        let fx = std::mem::take(&mut self.shared.lk().effects);
-        for e in &fx {
+        let mut fx = std::mem::take(&mut self.shared.lk().effects);
+        for e in &mut fx {
             if let Effect::Title(t) = e {
+                if let Some(t) = t {
+                    t.truncate(t.floor_char_boundary(MAX_TITLE));
+                }
                 self.title = t.clone();
             }
         }
@@ -327,11 +313,49 @@ impl Model {
         self.seg.push(bytes, &mut pieces);
         for p in pieces.drain(..) {
             match p {
-                Piece::Text(t) => self.parser.advance(&mut self.term, &t),
+                Piece::Text(t) => {
+                    self.parser.advance(&mut self.term, &t);
+                    self.trim_zerowidth();
+                }
                 Piece::Seq(seq, raw) => self.apply_seq(&seq, &raw),
             }
         }
         self.pieces = pieces;
+    }
+
+    /// Endless accents on one character would grow it without limit.
+    fn trim_zerowidth(&mut self) {
+        let grid = self.term.grid_mut();
+        let p = grid.cursor.point;
+        for col in p.column.0.saturating_sub(2)..=p.column.0 {
+            let cell = &mut grid[p.line][Column(col)];
+            if cell.zerowidth().is_some_and(|z| z.len() > MAX_ZEROWIDTH) {
+                let keep = cell.zerowidth().unwrap()[..MAX_ZEROWIDTH].to_vec();
+                let mut new = Cell { extra: None, ..cell.clone() };
+                new.set_underline_color(cell.underline_color());
+                new.set_hyperlink(cell.hyperlink());
+                for c in keep {
+                    new.push_zerowidth(c);
+                }
+                *cell = new;
+            }
+        }
+    }
+
+    /// Runs `f` on the emulator showing its primary screen. The emulator keeps
+    /// the one not shown to itself, and wipes the alternate one on the way back
+    /// to it: a stand-in takes that.
+    fn with_primary<R>(&mut self, f: impl FnOnce(&mut Term<Listener>) -> R) -> R {
+        if !self.alt_screen() {
+            return f(&mut self.term);
+        }
+        let stand_in = Grid::new(self.term.screen_lines(), self.term.columns(), 0);
+        let alt = std::mem::replace(self.term.grid_mut(), stand_in);
+        self.term.swap_alt();
+        let r = f(&mut self.term);
+        self.term.swap_alt();
+        *self.term.grid_mut() = alt;
+        r
     }
 
     /// End of stream: apply anything still held.
@@ -364,11 +388,6 @@ impl Model {
                 // Synchronized output only affects rendering timing; the
                 // model applies updates immediately so snapshots stay exact.
                 return;
-            }
-            Seq::Csi { .. }
-                if (seq.is_dec_mode(true, 1049) || seq.is_dec_mode(true, 1047) || seq.is_dec_mode(true, 47)) && !self.alt_screen() =>
-            {
-                self.primary = Some(Primary { bytes: self.screen_state(usize::MAX), size: (self.cols(), self.rows()), resizes: vec![] });
             }
             Seq::Osc { body, overflow } => {
                 let mut it = body.splitn(2, |b| *b == b';');
@@ -432,7 +451,6 @@ impl Model {
             Seq::Esc { inter, fin: b'c' } if inter.is_empty() => {
                 self.scroll_region = None;
                 self.tabs = None;
-                self.primary = None;
                 self.stop_9_4 = false;
                 if self.status.reset() {
                     self.push_effect(Effect::StatusChanged);
@@ -440,10 +458,10 @@ impl Model {
             }
             _ => {}
         }
-        let was_alt = self.alt_screen();
         self.parser.advance(&mut self.term, raw);
-        if was_alt && !self.alt_screen() {
-            self.primary = None;
+        if seq.is_dec_mode(true, 2026) {
+            // Along with other modes; as above, updates apply at once.
+            self.parser.stop_sync(&mut self.term);
         }
     }
 
@@ -481,24 +499,22 @@ impl Model {
     /// Terminal state as bytes, valid at `applied()`. Feeding these bytes to
     /// a fresh emulator of the same size reproduces screen contents (both
     /// screens), history, cursor, saved cursor, tab stops, modes and title.
-    pub fn snapshot(&self) -> Vec<u8> {
+    pub fn snapshot(&mut self) -> Vec<u8> {
         self.snapshot_within(usize::MAX)
     }
 
     /// The snapshot, at most `max` bytes where possible: the oldest history
     /// is dropped (halving) until it fits. A frame over the protocol limit
     /// would end the viewer's connection on every attach.
-    pub fn snapshot_within(&self, max: usize) -> Vec<u8> {
-        if self.alt_screen() {
-            let primary = self.primary.as_ref().map(|p| p.current(self.history));
-            let alt = self.snapshot_from(primary.as_deref());
-            // The cached primary screen holds the history; without it the
-            // viewer's primary screen starts blank.
-            return if alt.len() <= max { alt } else { self.snapshot_from(None) };
-        }
-        let mut keep = self.term.grid().history_size();
+    pub fn snapshot_within(&mut self, max: usize) -> Vec<u8> {
+        let alt = self.alt_screen().then(|| {
+            // The cursor stays where it was in the primary screen.
+            String::from("\x1b[?1049h\x1b[H") + &screen_state(self.term.grid(), 0)
+        });
+        let mut keep = self.with_primary(|t| t.grid().history_size());
         loop {
-            let mut out = self.tab_bytes() + &self.screen_state(keep);
+            let mut out = self.tab_bytes() + &self.with_primary(|t| screen_state(t.grid(), keep));
+            out.push_str(alt.as_deref().unwrap_or(""));
             self.modes(&mut out);
             if out.len() <= max || keep == 0 {
                 return out.into_bytes();
@@ -509,14 +525,11 @@ impl Model {
 
     /// Colored text of the primary screen and its history, without cursor or
     /// modes; the oldest lines are dropped (halving) until it fits in `max`.
-    pub fn text(&self, max: usize) -> String {
-        if let Some(p) = self.primary.as_ref().filter(|_| self.alt_screen()) {
-            return p.model(self.history).text(max);
-        }
-        let mut keep = self.term.grid().history_size();
+    pub fn text(&mut self, max: usize) -> String {
+        let mut keep = self.with_primary(|t| t.grid().history_size());
         loop {
             let (mut out, mut pen) = (String::new(), Pen::default());
-            write_grid(self.term.grid(), keep, &mut out, &mut pen);
+            self.with_primary(|t| write_grid(t.grid(), keep, &mut out, &mut pen));
             pen.reset(&mut out);
             if out.len() <= max || keep == 0 {
                 out.truncate(out.trim_end_matches("\r\n").len());
@@ -524,34 +537,6 @@ impl Model {
             }
             keep /= 2;
         }
-    }
-
-    fn snapshot_from(&self, primary: Option<&str>) -> Vec<u8> {
-        let mut out = self.tab_bytes();
-        out.push_str(primary.unwrap_or(""));
-        // The cursor stays where it was in the primary screen.
-        out.push_str("\x1b[?1049h\x1b[H");
-        out.push_str(&self.screen_state(0));
-        self.modes(&mut out);
-        out.into_bytes()
-    }
-
-    /// Contents (with up to `keep` history lines), saved cursor and cursor
-    /// of the active grid.
-    fn screen_state(&self, keep: usize) -> String {
-        let grid = self.term.grid();
-        let mut out = String::new();
-        out.push_str("\x1b[0m");
-        let mut pen = Pen::default();
-        write_grid(grid, keep, &mut out, &mut pen);
-        pen.reset(&mut out);
-        // Saved cursor (DECSC slot), with its rendition.
-        let sc = &grid.saved_cursor;
-        let _ = write!(out, "\x1b[{};{}H", sc.point.line.0 + 1, sc.point.column.0 + 1);
-        Pen::from_cell(&sc.template).set(&mut out);
-        out.push_str("\x1b7\x1b[0m");
-        cursor_bytes(grid, 0, &mut out);
-        out
     }
 
     fn modes(&self, out: &mut String) {

@@ -4,7 +4,7 @@
 
 use crate::sync::Lock;
 use hearth_core::proto::{self, Frame};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -16,6 +16,8 @@ pub const QUEUE_BYTES: usize = 8 << 20;
 /// Bytes of attach replies (snapshots, resumed output) allowed on top: a window
 /// asks for every pane of a tab at once, and may be on a slow link.
 pub const CATCH_UP_BYTES: usize = 128 << 20;
+/// To set on the sockets of viewers.
+pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A queued frame; `catch_up` says which of the two counts it is in.
 pub struct Queued {
@@ -38,7 +40,35 @@ pub struct ConnOut {
 fn frame_len(f: &Frame) -> usize {
     match f {
         Frame::Data { bytes, .. } | Frame::Snapshot { bytes, .. } | Frame::Input { bytes, .. } => bytes.len() + 16,
-        Frame::Json(_) => 256,
+        Frame::Json(v) => json_len(v),
+    }
+}
+
+/// About the size of a message.
+fn json_len(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len() + 16,
+        Value::Array(a) => a.iter().map(json_len).sum::<usize>() + 16,
+        Value::Object(o) => o.iter().map(|(k, v)| k.len() + json_len(v)).sum::<usize>() + 16,
+        _ => 16,
+    }
+}
+
+/// Goes on when a write times out (`WRITE_TIMEOUT`), until the connection is
+/// closed: a viewer that was stopped would hold it for ever.
+struct Patient<'a, W: Write>(W, &'a ConnOut);
+
+impl<W: Write> Write for Patient<'_, W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.write(b) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !self.1.is_closed() => {}
+                r => return r,
+            }
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
 }
 
@@ -117,6 +147,8 @@ impl ConnOut {
         if self.is_closed() {
             return;
         }
+        // Answers were asked for as well, and can be as large.
+        let catch_up = catch_up || matches!(&frame, Frame::Json(v) if v["type"] == "response");
         let n = frame_len(&frame);
         let budget = if catch_up { CATCH_UP_BYTES } else { QUEUE_BYTES };
         if self.count(catch_up).load(Ordering::Relaxed) > budget {
@@ -156,8 +188,8 @@ impl ConnOut {
     }
 
     /// Writer loop: drains the queue to the stream until closed.
-    pub fn run_writer(self: Arc<Self>, rx: Receiver<Queued>, mut w: impl Write) {
-        let mut buf = std::io::BufWriter::with_capacity(1 << 16, &mut w);
+    pub fn run_writer(self: Arc<Self>, rx: Receiver<Queued>, w: impl Write) {
+        let mut buf = std::io::BufWriter::with_capacity(1 << 16, Patient(w, &self));
         let mut next = rx.recv().ok();
         while let Some(Queued { mut frame, mut catch_up }) = next {
             let mut said_close = false;
