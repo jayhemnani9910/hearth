@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Output that came just as a tab was split or its panes moved did not show until the program printed more.
+- Focusing a pane that a zoomed one hides (`hearth focus`, Alt+arrow) gave the keyboard to a pane that could not be seen. It ends the zoom now.
 - When the pane in use was swapped into another tab, no pane had the keyboard and shortcuts acted on the hidden tab.
 - `hearth server stop` started a server that was not running, with all its saved shells.
 - A missing value (`exit` of a running terminal, `zoom` of a tab without one) counted as true in Lua actions and scripts. It is `nil` now.

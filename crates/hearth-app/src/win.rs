@@ -466,7 +466,7 @@ impl Win {
                     p.page.set_needs_attention(false);
                 }
                 w.call(s, "window.select", json!({"window": wid}), |_, _, _| {});
-                if let Some(b) = s.window_view(&wid).and_then(|v| v["focus"].as_str().map(String::from)) {
+                if let Some(b) = s.shown_focus(&wid) {
                     w.focus_pane(s, &b);
                 }
                 w.refresh_title(s);
@@ -1506,7 +1506,7 @@ impl Win {
                 self.ui.tab_view.set_selected_page(&p.page);
                 self.syncing.set(false);
                 if s.focus_block.is_none() {
-                    s.focus_block = s.window_view(&wid).and_then(|w| w["focus"].as_str().map(String::from));
+                    s.focus_block = s.shown_focus(&wid);
                 }
             }
         if typing && rebuilt && s.focus_block.is_none() {
@@ -2038,7 +2038,7 @@ impl Win {
         if let Some(f) = s.focused.clone().filter(|b| s.panes.contains_key(b) && (shown.is_none() || s.window_of_block(b) == shown)) {
             return Some(f);
         }
-        s.window_view(&shown?)?["focus"].as_str().map(String::from)
+        s.shown_focus(&shown?)
     }
 
     fn focused_window(&self, s: &State) -> Option<String> {
@@ -2468,6 +2468,12 @@ impl State {
     fn window_view(&self, wid: &str) -> Option<&Value> {
         let v = self.sessions.get(self.session.as_ref()?)?;
         v["windows"].as_array()?.iter().find(|w| w["id"] == wid)
+    }
+
+    /// The pane the server has the focus on. One that is zoomed hides the others.
+    fn shown_focus(&self, wid: &str) -> Option<String> {
+        let w = self.window_view(wid)?;
+        w["zoom"].as_str().or(w["focus"].as_str()).map(String::from)
     }
 
     fn session_of_block(&self, block: &str) -> Option<String> {

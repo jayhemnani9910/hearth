@@ -413,6 +413,17 @@ fn p04_p05_structure_ids_and_layout() {
     call(&c, "layout.balance", json!({"window": w1}));
     call(&c, "block.zoom", json!({"block": b3}));
     call(&c, "block.swap", json!({"block": b1, "other": b3}));
+    // Focusing one it hides ends it. An app only tells where its keyboard was.
+    let zoom_and_focus = || {
+        let w = call(&c, "session.view", json!({"session": s}))["windows"][0].clone();
+        (w["zoom"].clone(), w["focus"].clone())
+    };
+    call(&c, "block.focus", json!({"block": b2}));
+    assert_eq!(zoom_and_focus(), (json!(b3), json!(b3)));
+    let (cli, _rx) = Client::connect(&Target::Unix(d.sock.clone()), "cli", "e2e").unwrap();
+    call(&cli, "block.focus", json!({"block": b2}));
+    assert_eq!(zoom_and_focus(), (json!(null), json!(b2)));
+    call(&c, "block.zoom", json!({"block": b3}));
     call(&c, "session.rename", json!({"session": s, "name": "renamed"}));
     call(&c, "window.move", json!({"window": w2, "index": 0}));
     let view = call(&c, "session.view", json!({"session": s}));

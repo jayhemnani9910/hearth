@@ -74,7 +74,7 @@ pub fn methods() -> Vec<Method> {
         Method { name: "window.select", summary: "Set the session's shared active window (does not move other clients' views)", params: obj(json!({"window": t(S, "")}), &["window"]), result: ok.clone(), example: json!(null) },
         Method { name: "block.split", summary: "Split a block, starting a new terminal beside it", params: obj(with_spawn(props(json!({"block": t(S, ""), "direction": {"type": "string", "enum": ["left", "right", "up", "down"]}, "ratio": t("number", "share kept by the existing block")}))), &["block", "direction"]), result: ids.clone(), example: json!(null) },
         Method { name: "block.close", summary: "Terminate a block's process group (SIGHUP, then SIGKILL after 3s) and remove it", params: obj(json!({"block": t(S, "")}), &["block"]), result: ok.clone(), example: json!(null) },
-        Method { name: "block.focus", summary: "Set the shared focus of a window to a block, or to its neighbor in a direction", params: obj(json!({"block": t(S, ""), "direction": t(S, "optional left/right/up/down")}), &["block"]), result: ids.clone(), example: json!(null) },
+        Method { name: "block.focus", summary: "Set the shared focus of a window to a block, or to its neighbor in a direction. Ends the zoom of another block", params: obj(json!({"block": t(S, ""), "direction": t(S, "optional left/right/up/down")}), &["block"]), result: ids.clone(), example: json!(null) },
         Method { name: "block.zoom", summary: "Zoom or unzoom a block in its window", params: obj(json!({"block": t(S, ""), "zoom": t("boolean", "omit to toggle")}), &["block"]), result: obj(json!({"zoom": t("boolean", "")}), &["zoom"]), example: json!(null) },
         Method { name: "block.resize", summary: "Move the nearest divider in a direction", params: obj(json!({"block": t(S, ""), "direction": t(S, ""), "amount": t("number", "fraction, default 0.05")}), &["block", "direction"]), result: ok.clone(), example: json!(null) },
         Method { name: "block.swap", summary: "Swap two blocks' positions", params: obj(json!({"block": t(S, ""), "other": t(S, "")}), &["block", "other"]), result: ok.clone(), example: json!(null) },
@@ -422,6 +422,7 @@ impl Server {
             }
             "block.focus" => {
                 let mut core = self.core.lk();
+                let from_app = core.clients.get(&ctx.conn_id).is_some_and(|c| c.kind == "app");
                 let id = s(p, "block")?;
                 let (sid, wid) = core.s.locate(id).ok_or_else(|| ApiError::new(code::NOT_FOUND, format!("no block '{id}'")))?;
                 let w = core.s.window_mut(&sid, &wid)?;
@@ -429,6 +430,13 @@ impl Server {
                     Some(d) => neighbor(&w.layout, id, Dir::parse(d)?).ok_or_else(|| ApiError::new(code::NOT_FOUND, format!("no pane {d} of {id}")))?,
                     None => id.to_string(),
                 };
+                if w.zoom.as_ref().is_some_and(|z| *z != target) {
+                    if from_app && p["direction"].is_null() {
+                        // Where its keyboard was just before the zoom.
+                        return Ok(json!({"session": sid, "window": wid, "block": w.focus}));
+                    }
+                    w.zoom = None;
+                }
                 w.focus = target.clone();
                 let sess = core.s.session_mut(&sid)?;
                 sess.active_window = wid.clone();

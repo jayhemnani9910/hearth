@@ -414,6 +414,11 @@ fn gui_p04_p05_tabs_splits_zoom_and_divider_drag() {
     e.wait(&c, "zoomed", |p| (p["panes"][&ids[2]]["mapped"] == true && p["panes"][&ids[0]]["mapped"] == false).then_some(()));
     e.act(&c, "zoom", json!({}));
     e.wait(&c, "unzoomed", |p| p["panes"].as_object()?.values().all(|x| x["mapped"] == true).then_some(()));
+    // So does going to a pane it hides.
+    e.act(&c, "zoom", json!({}));
+    e.wait(&c, "zoomed again", |p| (p["panes"][&ids[0]]["mapped"] == false && p["panes"][&ids[2]]["focused"] == true).then_some(()));
+    e.act(&c, "focus-left", json!({}));
+    e.wait(&c, "the pane on the left", |p| (p["panes"][&ids[0]]["focused"] == true && p["panes"][&ids[2]]["mapped"] == true).then_some(()));
 
     // Tabs: new, reorder from another client, close from another client.
     e.act(&c, "new-tab", json!({}));
