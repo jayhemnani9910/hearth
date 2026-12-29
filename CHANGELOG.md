@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The command palette ran the wrong entry when Enter came right after the last letter.
+- A click on the tab that is shown already took the keyboard away from the terminal.
 - What is typed into a new tab or pane in its first moments is no longer lost.
 - `default_cwd` in config.lua understands `~`, and says so when there is no such directory.
 - `hearth agent status` leaves the input of the script it is used in alone.

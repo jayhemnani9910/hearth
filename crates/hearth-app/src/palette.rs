@@ -104,7 +104,8 @@ pub fn open(w: &Rc<Win>, s: &mut State, query: &str, sessions_only: bool) {
     };
     fill(query);
     let f = fill.clone();
-    entry.connect_search_changed(move |e| f(&e.text()));
+    // At once: `search-changed` comes 150 ms later, and Enter may be faster.
+    entry.connect_changed(move |e| f(&e.text()));
     let activate = {
         // Weak: this belongs to widgets inside that dialog and window.
         let (w, shown, dialog) = (Rc::downgrade(w), shown.clone(), dialog.downgrade());

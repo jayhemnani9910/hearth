@@ -1866,7 +1866,12 @@ impl Win {
     fn flush_input(self: &Rc<Win>, s: &mut State) {
         let queued = self.outbox.take();
         for (block, bytes) in queued {
-            if s.panes.get(&block).is_some_and(|p| p.sub.or(p.old_sub).is_none() && (p.want_attach || p.attaching)) {
+            let waits = s.panes.get(&block).is_some_and(|p| p.sub.or(p.old_sub).is_none() && (p.want_attach || p.attaching));
+            if waits && bytes.len() > 1 && bytes.contains(&b'\r') {
+                // Lines pasted. Whether the program wants to be told that they
+                // are, is not known yet: a shell would run them.
+                self.toast(s, "Not pasted: the terminal was still opening");
+            } else if waits {
                 self.outbox.borrow_mut().push_back((block, bytes));
             } else {
                 self.send_input(s, &block, &bytes);
@@ -2383,9 +2388,12 @@ impl Win {
                 self.ui.session_button.popup();
                 if let Some(row) = args["row"].as_str().map(String::from) {
                     let list = self.ui.session_list.clone();
-                    glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                    // The rows are made as it opens.
+                    glib::timeout_add_local(Duration::from_millis(300), move || {
                         let found = (0..).map_while(|i| list.row_at_index(i)).find(|r| r.widget_name() == row.as_str());
-                        list.emit_by_name::<()>("row-activated", &[&found.expect("no such row")]);
+                        let Some(r) = found else { return glib::ControlFlow::Continue };
+                        list.emit_by_name::<()>("row-activated", &[&r]);
+                        glib::ControlFlow::Break
                     });
                 }
             }
@@ -2812,7 +2820,8 @@ fn build_ui(app: &adw::Application) -> Ui {
     // Ctrl+PageDown are in the keymap.
     use adw::TabViewShortcuts as T;
     tab_view.set_shortcuts(T::CONTROL_TAB | T::CONTROL_SHIFT_TAB | T::CONTROL_SHIFT_PAGE_UP | T::CONTROL_SHIFT_PAGE_DOWN | T::ALT_DIGITS | T::ALT_ZERO);
-    let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(false).build();
+    // A click on the tab that is shown already would keep the keyboard there.
+    let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(false).can_focus(false).build();
     let title = adw::WindowTitle::new("Hearth", "");
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&title));

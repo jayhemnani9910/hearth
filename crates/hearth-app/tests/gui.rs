@@ -535,11 +535,77 @@ fn gui_what_is_typed_into_a_new_tab_at_once_arrives() {
         let (new, waits) = e.wait(&c, "the new pane", |p| p["panes"].as_object()?.iter().find(|(k, _)| !known.contains(k)).map(|(k, v)| (k.clone(), v["sub"].is_null())));
         early += waits as u32;
         e.act(&c, "test-type", json!({"text": "echo early-"}));
-        e.act(&c, "test-type", json!({"text": "$((40+2))\r"}));
+        e.act(&c, "test-type", json!({"text": "$((40+2))"}));
+        e.act(&c, "test-type", json!({"text": "\r"}));
         wait_server_text(&c, &new, "early-42");
         known.push(new);
     }
     assert!(early > 0, "every pane was attached at once, so this shows nothing");
+}
+
+/// Whether the shell asked for pastes to be marked is known with the snapshot.
+#[test]
+fn gui_lines_pasted_into_a_tab_that_opens_are_not_run() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let first = call(&c, "session.create", json!({}));
+    let b = first["block"].as_str().unwrap().to_string();
+    let other = call(&c, "window.create", json!({"session": first["session"]}))["block"].as_str().unwrap().to_string();
+    call(&c, "window.select", json!({"window": first["window"]}));
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    send(&c, &b, r"printf '\033]52;c;%s\007' $(printf 'echo o1-$((1+1))\necho o2-$((1+1))\n' | base64)");
+    std::thread::sleep(Duration::from_millis(700));
+    e.act(&c, "next-tab", json!({}));
+    e.act(&c, "paste", json!({}));
+    e.wait(&c, "the other tab", |p| p["panes"][&other]["sub"].is_u64().then_some(()));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!server_text(&c, &other).contains("o1-2"), "{}", server_text(&c, &other));
+    // Now they go in, and wait for Enter.
+    e.act(&c, "paste", json!({}));
+    wait_server_text(&c, &other, "echo o2-");
+    assert!(!server_text(&c, &other).contains("o1-2"), "{}", server_text(&c, &other));
+}
+
+#[test]
+fn gui_the_palette_runs_what_was_typed_however_fast() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    screen.key('P' as u32, CTRL | SHIFT);
+    e.wait(&c, "palette", |p| p["palette"].is_array().then_some(()));
+    // The entry has the keyboard once the dialog has opened.
+    std::thread::sleep(Duration::from_millis(600));
+    screen.text("split down");
+    screen.key(0xff0d, 0);
+    let p = e.wait(&c, "something ran", |p| (p["dialog"] == false && (p["panes"].as_object()?.len() == 2 || p["tabs"].as_array()?.len() == 2)).then(|| p.clone()));
+    assert_eq!(p["tabs"].as_array().unwrap().len(), 1, "a new tab instead of a split");
+}
+
+#[test]
+fn gui_a_click_on_the_shown_tab_leaves_the_keyboard_in_the_terminal() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    let window = screen.shown()[0].0;
+    for (n, button) in [(1, 1), (2, 3)] {
+        screen.click(window, (300, 95), button, 0);
+        std::thread::sleep(Duration::from_millis(300));
+        screen.text(&format!("typed-{n}"));
+        wait_server_text(&c, &b, &format!("typed-{n}"));
+    }
 }
 
 /// The link-loss message. The app can reconnect and hide the banner before a
@@ -761,9 +827,11 @@ fn gui_programs_are_told_the_colors_of_the_app() {
     e.wait_app(&c);
     let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["sub"].is_u64()).map(|(k, _)| k.clone()));
     send(&c, &b, r"printf '\033]11;?\033\\'; IFS= read -rs -d '\' x; echo bg-${x#*rgb:}");
-    wait_server_text(&c, &b, "bg-");
-    let text = server_text(&c, &b);
-    assert!(text.contains("bg-ffff/ffff/ffff") || text.contains("bg-1e1e/1e1e/1e1e"), "{text}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !["bg-ffff/ffff/ffff", "bg-1e1e/1e1e/1e1e"].iter().any(|x| server_text(&c, &b).contains(x)) {
+        assert!(Instant::now() < deadline, "{}", server_text(&c, &b));
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The built-in actions that no other test uses, each by its effect.
