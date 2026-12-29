@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Enter in the find bar ended the app when a script or another window had zoomed another pane over the one searched.
 - Switching to another session could change which tab the one left had open.
 - An action with a form ran on the pane shown when Run was pressed, not on the one it was opened for.
+- A window opened again showed only the newest part of a long history, from 4 MB on and often just half of it (`history = 50000`); now up to 12 MB.
+- After a program that uses an older way to the alternate screen (`less` with `TERM=rxvt`), a window opened again showed what was left of the program instead of the screen before it.
 - With more tabs than fit, a window opened with the tab bar scrolled away from the tab it showed.
 - The command palette ran the wrong entry when Enter came right after the last letter.
 - A click on the tab that is shown already took the keyboard away from the terminal.

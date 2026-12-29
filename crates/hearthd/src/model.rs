@@ -200,6 +200,12 @@ const MAX_TITLE: usize = 4096;
 /// Stands for a blank while lines are wrapped again: a program cannot print it.
 const MARK: char = '\0';
 
+/// How many of `keep` lines of history to try next, when they made `len`
+/// bytes and `max` are allowed. Lines differ in length, so a bit less.
+fn fewer(keep: usize, len: usize, max: usize) -> usize {
+    (keep as u128 * max as u128 * 15 / 16 / len as u128) as usize
+}
+
 /// Gives the primary screen `t` another size the way VTE does, which the
 /// viewers use: lines are wrapped again, and when not all rows fit, some at the
 /// bottom go so that the cursor's line stays where it is, if it can. The
@@ -704,12 +710,21 @@ impl Model {
             _ => {}
         }
         let was_alt = self.alt_screen();
-        if was_alt && [47, 1047, 1049].iter().any(|m| seq.is_dec_mode(false, *m)) {
+        // The older ways to the alternate screen, which the emulator does not
+        // know: the cursor is not saved, but goes along both ways.
+        let old_alt = |on| seq.is_dec_mode(on, 47) || seq.is_dec_mode(on, 1047);
+        if was_alt && (seq.is_dec_mode(false, 1049) || old_alt(false)) {
             // VTE takes the cursor along before it puts it back, and has all
             // rows down to there from then on.
             self.made = self.made.max(self.term.grid().cursor.point.line.0 as usize + 1);
         }
         match seq {
+            _ if old_alt(true) && !was_alt => self.term.swap_alt(),
+            _ if old_alt(false) && was_alt => {
+                let cursor = self.term.grid().cursor.clone();
+                self.term.swap_alt();
+                self.term.grid_mut().cursor = cursor;
+            }
             // Up and down stop at the end of the scroll region.
             Seq::Csi { private: None, inter, fin: fin @ (b'A' | b'B' | b'E' | b'F'), .. } if inter.is_empty() && self.scroll_region.is_some() => {
                 let (top, bottom) = self.scroll_region.unwrap();
@@ -793,7 +808,7 @@ impl Model {
     }
 
     /// The snapshot, at most `max` bytes where possible: the oldest history
-    /// is dropped (halving) until it fits. A frame over the protocol limit
+    /// is dropped until it fits. A frame over the protocol limit
     /// would end the viewer's connection on every attach.
     pub fn snapshot_within(&mut self, max: usize) -> Vec<u8> {
         let alt = self.alt_screen().then(|| {
@@ -809,12 +824,12 @@ impl Model {
             if out.len() <= max || keep == 0 {
                 return out.into_bytes();
             }
-            keep /= 2;
+            keep = fewer(keep, out.len(), max);
         }
     }
 
     /// Colored text of the primary screen and its history, without cursor or
-    /// modes; the oldest lines are dropped (halving) until it fits in `max`.
+    /// modes; the oldest lines are dropped until it fits in `max`.
     pub fn text(&mut self, max: usize) -> String {
         let mut keep = self.with_primary(|t| t.grid().history_size());
         loop {
@@ -825,7 +840,7 @@ impl Model {
                 out.truncate(out.trim_end_matches("\r\n").len());
                 return out;
             }
-            keep /= 2;
+            keep = fewer(keep, out.len(), max);
         }
     }
 

@@ -207,7 +207,7 @@ fn an_oversized_snapshot_drops_the_oldest_history() {
     assert_eq!(m.snapshot_within(full.len()), full, "a snapshot that fits is unchanged");
     let max = full.len() / 3;
     let small = m.snapshot_within(max);
-    assert!(small.len() <= max, "{} > {max}", small.len());
+    assert!(small.len() <= max && small.len() > max * 3 / 4, "{} of {max}", small.len());
     let mut v = Model::new(30, 5, 1000);
     feed(&mut v, &small);
     // Same screen, and the newest history is kept.
@@ -519,7 +519,10 @@ fn a_resize_leaves_the_rows_and_the_cursor_where_viewers_have_them() {
         // Wider: wrapped rows become one again.
         (format!("{text}{text}{text}\r\n$ "), (60, 6), "", &*[text; 3].concat(), "$ X"),
     ] {
-        for (enter, exit) in [("", ""), ("\x1b[?47h", "\x1b[?47l")] {
+        for (enter, exit) in [("", ""), ("\x1b[?1049h", "\x1b[?1049l")] {
+            if !enter.is_empty() && !leave.is_empty() {
+                continue; // It saves the cursor itself.
+            }
             let mut m = Model::new(20, 6, 50);
             feed(&mut m, format!("{before}{enter}").as_bytes());
             m.resize(cols, rows);
@@ -569,6 +572,29 @@ fn blanks_that_wrapped_are_no_trouble_on_a_resize() {
         m.resize(cols, 6);
         m.resize(cols + 7, 9);
         assert_eq!(m.term.grid().cursor.point, Point::new(Line(0), Column(0)));
+    }
+}
+
+#[test]
+fn the_rows_a_full_screen_program_used_are_there_after_it() {
+    for mode in [47, 1047, 1049] {
+        let mut m = Model::new(20, 6, 50);
+        // Around the older two programs save the cursor themselves.
+        feed(&mut m, format!("0123456789abcdefghi\x1b7\x1b[?{mode}h\x1b[2J\x1b[6;1Hstatus").as_bytes());
+        assert!(m.alt_screen() && !m.capture_text(false, false).contains("abc"), "{mode}");
+        let mut during = Model::new(20, 6, 50);
+        during.advance(&m.snapshot());
+        for m in [&mut m, &mut during] {
+            feed(m, format!("\x1b[?{mode}l").as_bytes());
+            assert_eq!(m.cursor().0, if mode == 1049 { 0 } else { 5 }, "{mode}");
+            feed(m, b"\x1b8");
+            assert_eq!(m.capture_text(false, false).trim_end(), "0123456789abcdefghi", "{mode}");
+        }
+        m.resize(10, 6);
+        assert_eq!(m.capture_text(false, false).trim_end(), "abcdefghi", "{mode}");
+        let mut again = Model::new(10, 6, 50);
+        again.advance(&m.snapshot());
+        assert_eq!(again.capture_text(true, false).trim_end(), m.capture_text(true, false).trim_end(), "{mode}");
     }
 }
 

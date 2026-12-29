@@ -591,17 +591,24 @@ fn gui_find_survives_a_zoom_from_outside() {
 
 #[test]
 fn gui_a_pane_has_the_rows_of_the_server_after_a_full_screen_program() {
+    // The older two are what `less` uses with TERM=rxvt, for one.
+    for mode in [47, 1047, 1049] {
+        rows_after_a_full_screen_program(mode);
+    }
+}
+
+fn rows_after_a_full_screen_program(mode: u32) {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
     let long = "a-rather-long-command-line-that-will-wrap-when-the-pane-is-narrow-".repeat(2);
-    let script = format!("read x; echo {}; printf '\\033[?1049h\\033[99;1Hstatus\\033[?1049l'; exec cat", &long[..100]);
+    let script = format!("read x; echo {}; printf '\\0337\\033[?{mode}h\\033[2J\\033[99;1Hstatus\\033[?{mode}l\\0338\\033]0;left\\007'; exec cat", &long[..100]);
     let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
     call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
-    e.wait(&c, "its output", |p| pane_text(p, &b).contains("a-rather").then_some(()));
+    e.wait(&c, "its output", |p| (p["panes"][&b]["title"] == "left" && pane_text(p, &b).contains("a-rather")).then_some(()));
     call(&c, "block.split", json!({"block": b, "direction": "right", "command": ["cat"]}));
     e.wait(&c, "narrow", |p| p["panes"][&b]["cols"].as_u64().filter(|n| *n < 60 && p["panes"][&b]["pty"][0] == *n).map(|_| ()));
     std::thread::sleep(Duration::from_millis(500));

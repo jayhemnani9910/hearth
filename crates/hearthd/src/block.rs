@@ -21,6 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub const RING_CAP: usize = 4 << 20;
 /// Bytes per Data frame sent to viewers.
 const CHUNK: usize = 64 << 10;
+/// Of what a viewer gets when it attaches: 100,000 lines or so.
+const SNAPSHOT_BYTES: usize = 12 << 20;
 /// Input a program may leave unread before more is refused, and before
 /// answers to its questions are left out.
 const MAX_UNREAD: usize = 64 << 20;
@@ -421,8 +423,8 @@ impl Block {
                 info["mode"] = json!("snapshot");
                 info["offset"] = json!(at);
                 conn.send_ordered(event_frame("terminal.attached", &info));
-                // Well under the frame limit, and quick to draw.
-                let mut bytes = inner.model.snapshot_within(crate::conn::QUEUE_BYTES / 2);
+                // Well under the frame limit.
+                let mut bytes = inner.model.snapshot_within(SNAPSHOT_BYTES);
                 bytes.extend(inner.model.unfinished().unwrap_or_default());
                 conn.send_catch_up(Frame::Snapshot { sub, offset: at, bytes });
                 if let Some(tail) = Self::ring_from(&inner, at) {

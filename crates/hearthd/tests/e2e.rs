@@ -523,10 +523,10 @@ fn stopping_the_server_ends_programs_that_ignore_sighup() {
 
 #[test]
 fn attaching_to_a_huge_colored_history_keeps_the_connection() {
-    let d = Daemon::new(Some("hearth.set{ history = 2000 }"));
+    let d = Daemon::new(Some("hearth.set{ history = 4000 }"));
     let (c, _rx) = d.client();
-    // About 8 MB of history: a truecolor change on every one of 200 cells.
-    let script = r#"awk 'BEGIN { for (l = 0; l < 2100; l++) { s = ""; for (i = 0; i < 200; i++) s = s sprintf("\033[38;2;%d;%d;9mx", i, l % 256); print s } print "\033[0mbig-done" }'; sleep 600"#;
+    // About 16 MB of history: a truecolor change on every one of 200 cells.
+    let script = r#"awk 'BEGIN { for (l = 0; l < 4100; l++) { s = ""; for (i = 0; i < 200; i++) s = s sprintf("\033[38;2;%d;%d;9mx", i, l % 256); print s } print "\033[0mbig-done" }'; sleep 600"#;
     let b = call(&c, "session.create", json!({"command": ["sh", "-c", script], "cols": 200, "rows": 20}))["block"].as_str().unwrap().to_string();
     call(&c, "terminal.wait_text", json!({"block": b, "text": "big-done", "timeout_ms": 60000}));
     let full = call(&c, "terminal.capture", json!({"block": b, "format": "vt"}))["content"].as_str().unwrap().len();
@@ -541,7 +541,7 @@ fn attaching_to_a_huge_colored_history_keeps_the_connection() {
             _ => assert!(Instant::now() < deadline, "no snapshot"),
         }
     };
-    assert!(snap.len() <= 4 << 20, "{} bytes", snap.len());
+    assert!(snap.len() <= 12 << 20 && snap.len() > 8 << 20, "{} bytes", snap.len());
     // The link is still up.
     assert_eq!(call(&v, "block.info", json!({"block": b}))["id"], b.as_str());
 }
@@ -1677,6 +1677,23 @@ fn saved_layout(then: impl Fn(&Client, &str, &Path)) -> PathBuf {
     // Dropping it would remove the directory.
     std::mem::forget(d);
     dir
+}
+
+#[test]
+fn a_viewer_gets_the_whole_of_a_long_history() {
+    let d = Daemon::new(Some("hearth.set{ history = 50000 }"));
+    let (c, rx) = d.client();
+    let b = call(&c, "session.create", json!({"cols": 120, "rows": 30, "command": sh("seq -f 'line %.0f of a build log with a hundred characters or so, which is what compilers and tests like to print.' 1 50000; echo all-there; sleep 60")}))["block"].as_str().unwrap().to_string();
+    wait_text(&c, &b, "all-there");
+    let sub = call(&c, "terminal.attach", json!({"block": b, "cols": 120, "rows": 30}))["sub"].as_u64().unwrap() as u32;
+    let bytes = loop {
+        match rx.recv_timeout(Duration::from_secs(10)).expect("no snapshot") {
+            Incoming::Snapshot { sub: s, bytes, .. } if s == sub => break bytes,
+            _ => {}
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("line 1 of") && text.contains("line 50000 of"), "{} bytes, from {:?}", bytes.len(), &text[..300]);
 }
 
 #[test]
