@@ -1812,10 +1812,11 @@ fn a_layout_is_kept_when_the_restored_shells_end_at_once() {
 fn a_low_limit_on_open_files_is_no_limit_on_terminals() {
     let dir = Daemon::dir();
     let server = format!("ulimit -Sn 100; exec '{}' --no-persist", bin("hearthd").display());
-    let mut child = Command::new("bash").args(["-c", &server]).envs(Daemon::env_for(&dir)).stderr(Stdio::null()).spawn().unwrap();
+    let child = Command::new("bash").args(["-c", &server]).envs(Daemon::env_for(&dir)).stderr(Stdio::null()).spawn().unwrap();
+    let d = Daemon { child: Some(child), sock: dir.join("s.sock"), dir };
     let deadline = Instant::now() + Duration::from_secs(10);
     let c = loop {
-        if let Ok((c, _rx)) = Client::connect(&Target::Unix(dir.join("s.sock")), "app", "e2e") {
+        if let Ok((c, _rx)) = Client::connect(&Target::Unix(d.sock.clone()), "app", "e2e") {
             break c;
         }
         assert!(Instant::now() < deadline, "no server");
@@ -1827,10 +1828,6 @@ fn a_low_limit_on_open_files_is_no_limit_on_terminals() {
     }
     // Programs get the limit the server was started with.
     wait_text(&c, &last, "limit 100.");
-    drop(c);
-    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let _ = child.wait();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
