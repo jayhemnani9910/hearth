@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- What is typed into a new tab or pane in its first moments is no longer lost.
+- `default_cwd` in config.lua understands `~`, and says so when there is no such directory.
+- `hearth agent status` leaves the input of the script it is used in alone.
+- `hearth server stop` names the option to stop anyway, and counts only programs that still run.
 - `hearth ls` and error messages print control characters in names and folders as `�`, so a name cannot change the terminal it is listed in.
 - `hearth server stop` just as the server was saving could lose the newest changes to the layout, or all of it.
 - `hearth attach` passed a new window size on after up to a quarter of a second. What was printed meanwhile could end up in the wrong place.

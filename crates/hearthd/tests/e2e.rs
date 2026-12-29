@@ -821,6 +821,41 @@ fn cli_send_keeps_a_space_before_the_words_after_dashes() {
 }
 
 #[test]
+fn default_cwd_may_start_with_a_tilde() {
+    let d = Daemon::new(Some("hearth.set{ default_cwd = '~/..' }"));
+    let (c, _rx) = d.client();
+    let status = call(&c, "server.status", json!({}));
+    assert_eq!(status["config"]["diagnostics"], json!([]), "{status}");
+    let b = new_session(&c, sh("test \"$(pwd -P)\" = \"$(cd \"$HOME/..\" && pwd -P)\" && echo right-$((1+1)); sleep 600"));
+    wait_text(&c, &b, "right-2");
+    for bad in ["~/no-such-dir", "no-such-dir"] {
+        let d = Daemon::new(Some(&format!("hearth.set{{ default_cwd = '{bad}' }}")));
+        let status = call(&d.client().0, "server.status", json!({}));
+        assert!(status["config"]["diagnostics"][0].as_str().unwrap().contains(bad), "{status}");
+    }
+}
+
+#[test]
+fn agent_status_leaves_a_scripts_input_alone() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh(&format!("printf 'a\\nb\\nc\\n' | while read x; do {} agent status working; echo item-$x; done; sleep 600", bin("hearth").display())));
+    wait_text(&c, &b, "item-c");
+}
+
+#[test]
+fn cli_server_stop_names_its_own_option() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    new_session(&c, sh("sleep 600"));
+    let over = new_session(&c, sh("exit 3"));
+    call(&c, "terminal.wait", json!({"block": over, "timeout_ms": 10000}));
+    let out = d.cli(&["server", "stop"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && err.contains("--force") && err.contains("1 terminal(s)") && !err.contains("force=true"), "{err}");
+}
+
+#[test]
 fn cli_ls_shows_no_control_characters() {
     let s = Daemon::new(None);
     let dir = s.dir.join("a\x1b[2Jb");

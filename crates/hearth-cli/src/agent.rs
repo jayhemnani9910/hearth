@@ -210,7 +210,9 @@ fn status(state: &str, app: Option<String>, mut msg: Option<String>) {
     if std::env::var_os("HEARTH_BLOCK").is_none() || !matches!(state, "idle" | "working" | "blocked" | "done" | "error") {
         return;
     }
-    if msg.is_none() && !std::io::stdin().is_terminal() {
+    // Only the hook that earlier versions installed gives its message this way:
+    // a script's own input is not for this command.
+    if msg.is_none() && state == "blocked" && app.as_deref() == Some("claude") && !std::io::stdin().is_terminal() {
         let mut input = String::new();
         let _ = std::io::stdin().take(1 << 20).read_to_string(&mut input);
         msg = serde_json::from_str::<Value>(&input).ok().and_then(|v| v["message"].as_str().map(String::from));

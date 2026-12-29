@@ -930,6 +930,7 @@ impl Win {
         s.reason = reason.clone();
         let unsure: HashSet<String> = s.unacked.values().cloned().collect();
         s.forget_connection();
+        self.outbox.borrow_mut().clear();
         for (id, p) in s.panes.iter_mut() {
             p.sub = None;
             p.old_sub = None;
@@ -1658,7 +1659,8 @@ impl Win {
             term.match_set_cursor_name(tag, "pointer");
         }
         term.set_font_scale(s.font_scale);
-        term.set_input_enabled(false);
+        // What is typed before the pane is attached waits in the outbox.
+        term.set_input_enabled(matches!(s.conn, Conn::Up(..)));
         term.set_context_menu_model(Some(&context_menu()));
         s.style(&term);
         let title = gtk::Label::new(Some(block));
@@ -1820,6 +1822,7 @@ impl Win {
             let v = match r {
                 Ok(v) => v,
                 Err(e) => {
+                    w.flush_input(s);
                     s.note(format!("{id}: attach failed: {}", e.message));
                     return;
                 }
@@ -1850,6 +1853,7 @@ impl Win {
             for m in s.orphans.remove(&sub).unwrap_or_default() {
                 w.on_incoming(s, m);
             }
+            w.flush_input(s);
             if let Some(p) = s.panes.get_mut(&id) {
                 refresh_pane_header(p, &s.client_id);
             }
@@ -1860,8 +1864,13 @@ impl Win {
     }
 
     fn flush_input(self: &Rc<Win>, s: &mut State) {
-        while let Some((block, bytes)) = self.outbox.borrow_mut().pop_front() {
-            self.send_input(s, &block, &bytes);
+        let queued = self.outbox.take();
+        for (block, bytes) in queued {
+            if s.panes.get(&block).is_some_and(|p| p.sub.or(p.old_sub).is_none() && (p.want_attach || p.attaching)) {
+                self.outbox.borrow_mut().push_back((block, bytes));
+            } else {
+                self.send_input(s, &block, &bytes);
+            }
         }
     }
 

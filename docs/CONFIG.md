@@ -24,7 +24,7 @@ hearth.set{
 | `foreground`, `background` | follow the light or dark style | `"#rrggbb"` |
 | `palette` | VTE's | 16 colors `"#rrggbb"`: black, red, green, yellow, blue, magenta, cyan, white, then the bright ones |
 | `history` | `10000` | lines of scrollback per terminal, up to 1000000 |
-| `default_cwd` | your home | directory of new terminals that are not given one |
+| `default_cwd` | your home | directory of new terminals that are not given one, `"~/projects"` |
 | `restore` | `true` | after a restart, open the saved sessions, tabs and splits with new shells |
 | `restore_text` | `false` | also show what was on them. It is written to `~/.local/state/hearth/text` when the server stops and deleted when it starts, so leave it off if terminals show secrets |
 | `action_timeout_ms` | `10000` | how long an action may run |

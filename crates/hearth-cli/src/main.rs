@@ -461,7 +461,10 @@ fn main() {
                         Err(e) => die(7, e),
                     };
                     let pid = call(&c, "server.status", json!({}))["pid"].as_u64().unwrap_or(0);
-                    call(&c, "server.stop", json!({"force": force}));
+                    if let Err(e) = c.call("server.stop", json!({"force": force})) {
+                        // The method's own name for the option.
+                        die(exit_code(&e), e.to_string().replace("Pass force=true", "To do it: hearth server stop --force"));
+                    }
                     // Until its programs have ended and it is gone: a command
                     // right after this must not reach it any more.
                     let end = Instant::now() + Duration::from_secs(15);

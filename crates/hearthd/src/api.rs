@@ -277,7 +277,7 @@ impl Server {
             "server.stop" => {
                 {
                     let mut core = self.core.lk();
-                    let n = core.blocks.len();
+                    let n = core.blocks.values().filter(|b| b.inner.lk().exit.is_none()).count();
                     if n > 0 && p["force"].as_bool() != Some(true) {
                         return Err(ApiError::new(code::FAILED, format!("{n} terminal(s) still running; stopping ends them. Pass force=true")));
                     }

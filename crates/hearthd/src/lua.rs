@@ -334,8 +334,19 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                         Ok(())
                     }
                     ("default_cwd", LV::String(x)) => {
-                        s.default_cwd = Some(x.to_str().map_err(lerr)?.to_string());
-                        Ok(())
+                        let x = x.to_str().map_err(lerr)?.to_string();
+                        let home = hearth_core::paths::home();
+                        let dir = match x.strip_prefix('~') {
+                            Some("") => home,
+                            Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+                            _ => x.clone().into(),
+                        };
+                        s.default_cwd = Some(dir.to_string_lossy().into_owned());
+                        if dir.is_absolute() && crate::pty::reachable_dir(&dir) {
+                            Ok(())
+                        } else {
+                            Err(format!("set: default_cwd: '{x}' is not a directory (give a full path, or one from ~/); new terminals start in your home"))
+                        }
                     }
                     ("restore", LV::Boolean(b)) => {
                         s.restore = *b;

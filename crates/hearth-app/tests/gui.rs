@@ -521,6 +521,21 @@ fn gui_p10_reconnect_resumes_and_reports_unconfirmed_input() {
     e.wait(&c, "warning cleared", |p| (p["panes"][&b]["note"] == "").then_some(()));
 }
 
+#[test]
+fn gui_what_is_typed_into_a_new_tab_at_once_arrives() {
+    let mut e = Env::new(None);
+    e.start_app(&["--remote-control"]);
+    wait_for_file(&e.sock());
+    let (c, _rx) = e.client();
+    e.wait_app(&c);
+    let b = e.wait(&c, "attached", |p| p["panes"].as_object()?.iter().find(|(_, x)| x["sub"].is_u64()).map(|(k, _)| k.clone()));
+    e.act(&c, "new-tab", json!({}));
+    let new = e.wait(&c, "the new pane", |p| p["panes"].as_object()?.keys().find(|k| **k != b).cloned());
+    e.act(&c, "test-type", json!({"text": "echo early-"}));
+    e.act(&c, "test-type", json!({"text": "$((40+2))\r"}));
+    wait_server_text(&c, &new, "early-42");
+}
+
 /// The link-loss message. The app can reconnect and hide the banner before a
 /// probe sees it, so also look in the log, which gets the same text.
 fn link_message(p: &Value, needle: &str) -> Option<String> {
@@ -1101,7 +1116,7 @@ fn gui_p03_a_flood_ends_with_the_right_screen() {
     call(&c, "terminal.wait_text", json!({"block": b, "text": "flood-42", "timeout_ms": 60000}));
     e.wait(&c, "the end of it", |p| p["panes"][&b]["text"].as_str()?.contains("flood-42").then_some(()));
     send(&c, &b, "clear; echo still-$((40+2))");
-    e.wait(&c, "goes on", |p| (p["panes"][&b]["text"].as_str()?.contains("still-42") && p["panes"][&b]["input_enabled"] == true).then_some(()));
+    e.wait(&c, "goes on", |p| (p["panes"][&b]["text"].as_str()?.contains("still-42") && p["panes"][&b]["sub"].is_u64()).then_some(()));
 }
 
 /// The same in the full-screen view: nothing of it stays on the shell's screen.
@@ -1643,7 +1658,7 @@ fn gui_plain_addresses_are_links_and_dropped_files_become_paths() {
     let b = ids["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (pane_text(p, &b).contains("here") && p["panes"][&b]["input_enabled"] == true).then_some(()));
+    e.wait(&c, "attached", |p| (pane_text(p, &b).contains("here") && p["panes"][&b]["sub"].is_u64()).then_some(()));
     for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none")] {
         e.act(&c, "test-link-at", json!({"row": row, "col": col}));
         let p = e.probe(&c);
@@ -1688,7 +1703,7 @@ fn gui_p08_the_session_menu_switches_between_servers() {
             assert!(Instant::now() < deadline, "the app did not come to {host}; {}", e.app_log());
             std::thread::sleep(Duration::from_millis(50));
         }
-        let p = e.wait(c, text, |p| (pane_text(p, b).contains(&format!("this-is-{text}")) && p["panes"][b]["input_enabled"] == true).then(|| p.clone()));
+        let p = e.wait(c, text, |p| (pane_text(p, b).contains(&format!("this-is-{text}")) && p["panes"][b]["sub"].is_u64()).then(|| p.clone()));
         assert_eq!((p["host"].as_str(), p["panes"].as_object().unwrap().len()), (Some(host), 1), "{p}");
         // Typing goes there, and only there.
         e.act(c, "test-type", json!({"text": format!("typed-{text}\r")}));
@@ -1714,7 +1729,7 @@ fn gui_real_key_presses_reach_the_terminal() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "ready", |p| (pane_text(p, &b).contains("ready") && p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    e.wait(&c, "ready", |p| (pane_text(p, &b).contains("ready") && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
     // Letters, Enter, Ctrl+C, Up, Shift+Tab, Backspace.
     for (sym, mods) in [('a' as u32, 0), ('A' as u32, SHIFT), (0xff0d, 0), ('c' as u32, CTRL), (0xff52, 0), (0xfe20, SHIFT), (0xff08, 0)] {
         screen.key(sym, mods);
@@ -1742,7 +1757,7 @@ fn gui_real_shortcuts_and_mouse_clicks() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    let ready = |p: &Value| [&b, &right].iter().all(|b| p["panes"][b.as_str()]["input_enabled"] == true && p["panes"][b.as_str()]["cols"].as_u64() > Some(10));
+    let ready = |p: &Value| [&b, &right].iter().all(|b| p["panes"][b.as_str()]["sub"].is_u64() && p["panes"][b.as_str()]["cols"].as_u64() > Some(10));
     e.wait(&c, "both panes", |p| (ready(p) && pane_text(p, &b).contains("now")).then_some(()));
     let window = screen.shown()[0].0;
     // The middle of a cell.
@@ -1796,7 +1811,7 @@ fn gui_real_shortcuts_and_mouse_clicks() {
     // A new tab, and typing goes there.
     screen.key('T' as u32, CTRL | SHIFT);
     e.wait(&c, "a new tab", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
-    let new = e.wait(&c, "its terminal", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && **id != right && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    let new = e.wait(&c, "its terminal", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && **id != right && v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()));
     screen.text("echo in-the-new-tab\n");
     wait_server_text(&c, &new, "in-the-new-tab");
 }
@@ -1808,7 +1823,7 @@ fn gui_p14_an_action_run_in_the_app_knows_its_terminal() {
     let (c, _rx) = e.client();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["input_enabled"] == true).then_some(()));
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["sub"].is_u64()).then_some(()));
     e.act(&c, "test-key", json!({"keys": "ctrl+shift+y"}));
     e.wait(&c, "the split", |p| (p["panes"].as_object()?.len() == 2).then_some(()));
 }
@@ -1846,7 +1861,7 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     let screen = Screen::new(e.display);
-    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["input_enabled"] == true).then_some(()));
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then_some(()));
     call(&c, "server.stop", json!({"force": true}));
     let _ = e.daemon.take().unwrap().wait();
     std::thread::sleep(Duration::from_secs(3));
@@ -1875,7 +1890,7 @@ fn gui_the_window_by_hand() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    let p = e.wait(&c, "attached", |p| (pane_text(p, &b).contains("last-line") && p["panes"][&b]["focused"] == true && p["panes"][&b]["input_enabled"] == true).then(|| p.clone()));
+    let p = e.wait(&c, "attached", |p| (pane_text(p, &b).contains("last-line") && p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then(|| p.clone()));
     let window = screen.shown()[0].0;
     let scroll = |p: &Value| p["panes"][&b]["scroll"].as_f64().unwrap();
     // The wheel looks back; typing returns to the end.
@@ -1902,7 +1917,7 @@ fn gui_the_window_by_hand() {
     screen.text("split right");
     e.wait(&c, "only that one", |p| (p["palette"].as_array()?.len() == 1).then_some(()));
     screen.text("\n");
-    let right = e.wait(&c, "split", |p| if panes(p) == 2 { p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()) } else { None });
+    let right = e.wait(&c, "split", |p| if panes(p) == 2 { p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()) } else { None });
     screen.text("echo typed-$((40+2))\n");
     wait_server_text(&c, &right, "typed-42");
     // The divider follows the mouse.
@@ -1936,7 +1951,7 @@ fn gui_dialogs_tabs_and_menus_by_hand() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    let p = e.wait(&c, "attached", |p| (pane_text(p, &b).contains("first") && p["panes"][&b]["focused"] == true && p["panes"][&b]["input_enabled"] == true).then(|| p.clone()));
+    let p = e.wait(&c, "attached", |p| (pane_text(p, &b).contains("first") && p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then(|| p.clone()));
     let window = screen.shown()[0].0;
     // The first pane entry of the menu: under the four for editing.
     screen.click(window, cell_at(&p, &b, 10, 5), 3, 0);
@@ -1987,7 +2002,7 @@ fn gui_dialogs_tabs_and_menus_by_hand() {
     screen.text("tests\n");
     e.wait(&c, "renamed", |p| (p["dialog"] == false && p["tabs"][1]["title"] == "tests").then_some(()));
     // Typing goes to its terminal afterwards.
-    let t = e.wait(&c, "terminal focused", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    let t = e.wait(&c, "terminal focused", |p| p["panes"].as_object()?.iter().find(|(_, v)| v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()));
     screen.text("echo after-$((1+1))\n");
     wait_server_text(&c, &t, "after-2");
 }
@@ -2001,7 +2016,7 @@ fn gui_the_argument_form_by_keyboard() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
     e.act(&c, "greet", json!({}));
     e.wait(&c, "form", |p| (p["dialog"] == true).then_some(()));
     std::thread::sleep(Duration::from_millis(300));
@@ -2027,7 +2042,7 @@ fn gui_closed_terminals_are_freed() {
     let mut most = before;
     for _ in 0..4 {
         e.act(&c, "new-tab", json!({}));
-        let b = e.wait(&c, "a second tab", |p| p["panes"].as_object().filter(|o| o.len() == 2)?.iter().find(|(_, v)| v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+        let b = e.wait(&c, "a second tab", |p| p["panes"].as_object().filter(|o| o.len() == 2)?.iter().find(|(_, v)| v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()));
         send(&c, &b, "seq 1 20000; echo end-$((1+1))");
         e.wait(&c, "its output", |p| pane_text(p, &b).contains("end-2").then_some(()));
         most = most.max(held());
@@ -2052,7 +2067,7 @@ fn gui_a_large_paste_arrives_whole() {
     let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && pane_text(p, &b).contains("ready")).then_some(()));
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && pane_text(p, &b).contains("ready")).then_some(()));
     // A program in the pane next to it puts the text in the clipboard.
     let text: String = (0..50000).map(|i| format!("{i:05} ")).collect();
     let src = e.dir.join("text");
@@ -2088,7 +2103,7 @@ fn gui_wide_text_and_hidden_output_keep_their_place() {
     for (i, text) in ["", "🅱️🅱️⚠️", "一🇸🇬👨‍👩‍👧", "क्ता 1️⃣❤️"].iter().enumerate() {
         let end = format!("end-{i}");
         if i > 0 {
-            e.wait(&c, "input", |p| (p["panes"][&b]["input_enabled"] == true).then_some(()));
+            e.wait(&c, "input", |p| (p["panes"][&b]["sub"].is_u64()).then_some(()));
             call(&c, "terminal.send_text", json!({"block": b, "text": format!("\r{text} {end}\u{4}")}));
         }
         wait_server_text(&c, &b, &end);
@@ -2097,7 +2112,7 @@ fn gui_wide_text_and_hidden_output_keep_their_place() {
     }
     // Output in a hidden tab: shown at its end afterwards.
     e.act(&c, "new-tab", json!({}));
-    let t = e.wait(&c, "second tab", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    let t = e.wait(&c, "second tab", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["sub"].is_u64()).map(|(id, _)| id.clone()));
     send(&c, &t, "sleep 0.5; seq 1 5000; echo done-$((1+1))");
     e.act(&c, "prev-tab", json!({}));
     e.wait(&c, "hidden", |p| (p["tabs"][0]["selected"] == true).then_some(()));
@@ -2118,7 +2133,7 @@ fn gui_a_closed_window_is_freed() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
     let pid = e.app.as_ref().unwrap().id();
     let count = |what: &str| std::fs::read_dir(format!("/proc/{pid}/{what}")).unwrap().count();
     let wait_for = |what: &str, ok: &dyn Fn() -> bool| {
@@ -2175,7 +2190,7 @@ fn gui_every_default_shortcut_by_hand() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true && pane_text(p, &b).contains("ready")).then_some(()));
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true && pane_text(p, &b).contains("ready")).then_some(()));
     let session = first_session(&c)["id"].clone();
     let main = first_session(&c)["windows"][0]["id"].clone();
     let other = call(&c, "window.create", json!({"session": session, "command": ["cat"]}))["window"].clone();
@@ -2219,7 +2234,7 @@ fn gui_every_default_shortcut_by_hand() {
     e.wait(&c, "reset", |p| (font(p) == normal).then_some(()));
     // Panes: split down, over and back, zoom.
     screen.key('E' as u32, CTRL | SHIFT);
-    let below = e.wait(&c, "a pane below", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["input_enabled"] == true).map(|(id, _)| id.clone()));
+    let below = e.wait(&c, "a pane below", |p| p["panes"].as_object()?.iter().find(|(id, v)| **id != b && v["focused"] == true && v["sub"].is_u64()).map(|(id, _)| id.clone()));
     screen.key(0xff52, ALT);
     e.wait(&c, "up", |p| (p["panes"][&b]["focused"] == true).then_some(()));
     screen.key(0xff54, ALT);
@@ -2245,7 +2260,7 @@ fn gui_the_header_by_mouse() {
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control", "--session", "one"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true && p["panes"][&b]["focused"] == true).then_some(()));
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
     let (window, [_, _, w, _]) = screen.shown()[0];
     // New tab.
     screen.click(window, (117, 48), 1, 0);
@@ -2370,7 +2385,7 @@ fn gui_narrow_splits_come_to_rest() {
     let b = call(&c, "session.create", json!({}))["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["input_enabled"] == true).then_some(()));
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64()).then_some(()));
     for n in 2..9 {
         call(&c, "block.split", json!({"block": b, "direction": "right"}));
         e.wait(&c, "the panes", |p| p["panes"].as_object().filter(|o| o.len() == n && o.values().all(|v| v["sub"].is_u64())).map(|_| ()));

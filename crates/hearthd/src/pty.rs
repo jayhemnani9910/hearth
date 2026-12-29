@@ -77,7 +77,7 @@ fn pipe() -> io::Result<(File, File)> {
 
 /// Whether it is a directory that answers. One on a network drive that is gone
 /// can block for ever, and the whole server with it.
-fn reachable_dir(dir: &std::path::Path) -> bool {
+pub fn reachable_dir(dir: &std::path::Path) -> bool {
     /// Asked and not answered yet: not asked again.
     static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     if ASKED.lk().iter().any(|d| d == dir) {
