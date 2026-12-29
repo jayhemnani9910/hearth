@@ -1973,6 +1973,12 @@ fn a_directory_the_shell_has_left_is_not_reported() {
     call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
     wait_text(&c, &b, "at-etc");
     assert_eq!(cwd(), json!({"reported": null, "process": "/etc"}));
+    // A link keeps the name it was entered by.
+    let link = d.dir.join("link");
+    std::os::unix::fs::symlink("/usr/share", &link).unwrap();
+    let b = new_session(&c, sh(&format!("cd '{0}'; printf \"\\033]7;file://$(cat /proc/sys/kernel/hostname){0}\\007\"; echo linked; sleep 60", link.display())));
+    wait_text(&c, &b, "linked");
+    assert_eq!(call(&c, "block.info", json!({"block": b}))["cwd"], json!({"reported": link, "process": "/usr/share"}));
     // Renamed under a shell that goes on reporting the old name.
     let (old, new) = (d.dir.join("old"), d.dir.join("new"));
     std::fs::create_dir(&old).unwrap();

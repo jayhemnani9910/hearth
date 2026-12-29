@@ -60,6 +60,8 @@ pub struct Inner {
     cwd_from: Option<i32>,
     /// The directory that program was in by then.
     cwd_then: Option<String>,
+    /// Whether the directory it reported is there. Asked once for a report.
+    cwd_there: Option<bool>,
 }
 
 pub struct Block {
@@ -207,6 +209,7 @@ impl Block {
                 killed: false,
                 cwd_from: None,
                 cwd_then: None,
+                cwd_there: None,
             }),
             exited: Condvar::new(),
             spec,
@@ -357,6 +360,7 @@ impl Block {
         if effects.iter().any(|e| matches!(e, Effect::Cwd(_))) {
             inner.cwd_from = self.foreground_pgrp();
             inner.cwd_then = inner.cwd_from.and_then(pty::proc_cwd);
+            inner.cwd_there = None;
         }
         effects
     }
@@ -626,7 +630,13 @@ impl Block {
         if inner.cwd_then.is_some() && now.is_some() && now != inner.cwd_then {
             return None;
         }
-        inner.model.cwd.clone().filter(|d| now.is_none() || std::path::Path::new(d).exists())
+        let reported = inner.model.cwd.clone()?;
+        // Only another path to it, a link or the old name, is asked for: a
+        // network drive that is gone never answers.
+        if now.is_some_and(|n| n != reported) && !*inner.cwd_there.get_or_insert_with(|| pty::reachable_dir(std::path::Path::new(&reported))) {
+            return None;
+        }
+        Some(reported)
     }
 
     /// Metadata reported for this block. Sources are named because they can
