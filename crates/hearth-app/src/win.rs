@@ -78,8 +78,35 @@ pub fn focus_from_notification(target: &str) {
     }
 }
 
+/// The keyboard is on its way to a pane that only the server can name yet: a
+/// new one, or a neighbor. What is typed until then is meant for that one.
+struct Move {
+    n: u64,
+    from: Option<String>,
+    /// Once the server has answered.
+    to: Option<String>,
+}
+
+enum Late {
+    Typed(String, Vec<u8>),
+    Action(String, Value),
+}
+
+/// Actions that work on the pane or tab with the keyboard, and open nothing
+/// that takes the keyboard itself.
+fn follows_keyboard(action: &str) -> bool {
+    ["split-", "focus-", "grow-"].iter().any(|p| action.starts_with(p))
+        || ["new-tab", "new-session", "next-tab", "prev-tab", "close-pane", "zoom", "balance", "take-size", "paste", "send-text", "send-keys"].contains(&action)
+}
+
 pub struct Win {
     pub ui: Ui,
+    moving: RefCell<Option<Move>>,
+    moves: Cell<u64>,
+    /// Typed and pressed while `moving`, in order.
+    late: RefCell<std::collections::VecDeque<Late>>,
+    /// A key press is being handled.
+    in_key: Cell<bool>,
     id: u32,
     /// Keystrokes in arrival order, sent by `flush_input`.
     outbox: RefCell<std::collections::VecDeque<(String, Vec<u8>)>>,
@@ -224,9 +251,6 @@ pub struct State {
     font_scale: f64,
     log: Vec<String>,
     notified: Vec<String>,
-    /// Terminals with a notification on the desktop, and whether it says that
-    /// one waits for the user.
-    told: HashMap<String, bool>,
     /// The last toast, and when.
     toasted: Option<(String, Instant)>,
     created_first: bool,
@@ -246,6 +270,12 @@ pub struct Options {
 
 fn probe_path() -> Option<String> {
     std::env::var("HEARTH_APP_PROBE").ok().filter(|s| !s.is_empty())
+}
+
+thread_local! {
+    /// Notifications on the desktop by host and terminal: all windows share
+    /// them (`State::told`).
+    static TOLD: RefCell<HashMap<(String, String), bool>> = RefCell::default();
 }
 
 pub fn target_for(host: &str) -> Result<Target, String> {
@@ -320,6 +350,10 @@ impl Win {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let win = Rc::new(Win {
             ui,
+            moving: RefCell::default(),
+            moves: Cell::new(0),
+            late: RefCell::default(),
+            in_key: Cell::new(false),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             outbox: RefCell::default(),
             st: RefCell::new(State {
@@ -357,7 +391,6 @@ impl Win {
                 font_scale: 1.0,
                 log: vec![],
                 notified: vec![],
-                told: HashMap::new(),
                 toasted: None,
                 created_first: false,
                 probe_nonce: Value::Null,
@@ -440,6 +473,13 @@ impl Win {
         let w = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, code, mods| {
             let Some(w) = w.upgrade() else { return glib::Propagation::Proceed };
+            if !w.in_key.replace(true) {
+                let w = w.clone();
+                glib::idle_add_local_full(glib::Priority::HIGH, move || {
+                    w.in_key.set(false);
+                    glib::ControlFlow::Break
+                });
+            }
             // An open dialog or menu has the keyboard.
             let in_menu = gtk::prelude::GtkWindowExt::focus(&w.ui.window).is_some_and(|f| f.ancestor(gtk::Popover::static_type()).is_some());
             if in_menu || w.ui.window.visible_dialog().is_some() {
@@ -743,6 +783,10 @@ impl Win {
         self.refresh_title(&mut s);
         drop(s);
         match out {
+            Outcome::Run(a, args) if self.moving.borrow().is_some() && follows_keyboard(&a) => {
+                self.late.borrow_mut().push_back(Late::Action(a, args));
+                glib::Propagation::Stop
+            }
             Outcome::Run(a, args) => {
                 self.with(move |w, s| w.run_action(s, &a, args));
                 glib::Propagation::Stop
@@ -974,7 +1018,7 @@ impl Win {
         s.reason = reason.clone();
         let unsure: HashSet<String> = s.unacked.values().cloned().collect();
         s.forget_connection();
-        self.outbox.borrow_mut().clear();
+        self.forget_typed();
         for (id, p) in s.panes.iter_mut() {
             p.sub = None;
             p.old_sub = None;
@@ -1093,13 +1137,21 @@ impl Win {
 
     fn on_bootstrap(self: &Rc<Win>, s: &mut State, v: Value) {
         s.seq = v["seq"].as_u64().unwrap_or(0);
+        let known = s.told_of();
         s.sessions.clear();
         for view in v["sessions"].as_array().into_iter().flatten() {
             if let Some(id) = view["id"].as_str() {
                 s.sessions.insert(id.into(), view.clone());
             }
         }
-        self.take_back_gone(s);
+        // What happened while nobody listened.
+        for b in &known {
+            let info = s.session_of_block(b).map(|sid| &s.sessions[&sid]["blocks"][b]);
+            if s.told(b) == Some(true) && info.is_some_and(|i| i["status_summary"] != "blocked") {
+                self.take_back(s, b);
+            }
+        }
+        self.take_back_gone(s, known);
         let want = s.want_session.take();
         let fresh = std::mem::take(&mut s.new_session);
         let chosen = if fresh {
@@ -1231,8 +1283,9 @@ impl Win {
                 let Some(id) = view["id"].as_str() else { return };
                 let newer = s.sessions.get(id).is_none_or(|old| old["revision"].as_u64() <= view["revision"].as_u64());
                 if newer {
+                    let known = s.told_of();
                     s.sessions.insert(id.into(), view.clone());
-                    self.take_back_gone(s);
+                    self.take_back_gone(s, known);
                     if s.session.as_deref() == Some(id) {
                         self.sync(s);
                     }
@@ -1240,8 +1293,9 @@ impl Win {
             }
             "session.closed" => {
                 let Some(id) = d["session"].as_str() else { return };
+                let known = s.told_of();
                 s.sessions.remove(id);
-                self.take_back_gone(s);
+                self.take_back_gone(s, known);
                 if s.session.as_deref() == Some(id) {
                     let next = s.first_session();
                     s.session = None;
@@ -1278,7 +1332,7 @@ impl Win {
                 if matches!(summary.as_str(), "blocked" | "error" | "done") {
                     self.notify(s, &block, &summary, app, msg);
                 }
-                if summary != "blocked" && s.told.get(&block) == Some(&true) {
+                if summary != "blocked" && s.told(&block) == Some(true) {
                     self.take_back(s, &block);
                 }
             }
@@ -1373,7 +1427,7 @@ impl Win {
         if let Some(app) = self.ui.window.application() {
             app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
-        s.told.insert(block.to_string(), summary == "blocked");
+        TOLD.with_borrow_mut(|t| t.insert((s.host.clone(), block.to_string()), summary == "blocked"));
         if probe_path().is_some() {
             s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
         }
@@ -1449,7 +1503,7 @@ impl Win {
         // The other server has terminals with the same ids: nothing meant for
         // this one may reach them.
         s.forget_connection();
-        self.outbox.borrow_mut().clear();
+        self.forget_typed();
         (s.focused, s.select_window, s.focus_block) = (None, None, None);
         s.config = Value::Null;
         s.stopped = false;
@@ -1460,7 +1514,6 @@ impl Win {
         }
         s.session = None;
         s.sessions.clear();
-        s.told.clear();
         s.host = host;
         s.incarnation.clear();
         s.created_first = false;
@@ -1770,6 +1823,11 @@ impl Win {
             if bytes.len() < size as usize {
                 bytes.push(0);
             }
+            // A program's reports start with an escape, and are its own.
+            if (w.in_key.get() || !bytes.starts_with(b"\x1b")) && w.moving.borrow().as_ref().is_some_and(|m| m.from.as_ref() == Some(&id)) {
+                w.late.borrow_mut().push_back(Late::Typed(id.clone(), bytes));
+                return;
+            }
             // Queue first, so keystrokes keep their order even when sending
             // has to wait for the state.
             w.outbox.borrow_mut().push_back((id.clone(), bytes));
@@ -1805,6 +1863,9 @@ impl Win {
                 s.focused = Some(id.clone());
                 w.call(s, "block.focus", json!({"block": id}), |_, _, _| {});
                 w.refresh_title(s);
+                if w.moving.borrow().as_ref().is_some_and(|m| m.to.as_ref() == Some(&id)) {
+                    w.moved(s);
+                }
             });
         });
         term.add_controller(focus);
@@ -1937,6 +1998,73 @@ impl Win {
         });
     }
 
+    /// Holds what is typed until `arrive` is called with the number returned.
+    fn move_on(&self, from: Option<String>) -> u64 {
+        let n = self.moves.get() + 1;
+        self.moves.set(n);
+        *self.moving.borrow_mut() = Some(Move { n, from, to: None });
+        n
+    }
+
+    /// The server's answer to move `n`: the pane, or none if it failed.
+    fn arrive(self: &Rc<Win>, s: &mut State, n: u64, to: Option<&str>) {
+        match self.moving.borrow_mut().as_mut() {
+            Some(m) if m.n == n => m.to = to.map(String::from),
+            _ => return,
+        }
+        if to.is_none() || s.focused.as_deref() == to {
+            return self.moved(s);
+        }
+        // The pane is shown in a moment. If it is not, it still gets what was
+        // typed for it.
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(1), move || {
+            let Some(w) = w.upgrade() else { return };
+            w.with(move |w, s| {
+                if w.moving.borrow().as_ref().is_some_and(|m| m.n == n) {
+                    w.moved(s);
+                }
+            });
+        });
+    }
+
+    /// The keyboard is where it was to go: what waited goes there, in order.
+    fn moved(self: &Rc<Win>, s: &mut State) {
+        let Some(Move { from, to, .. }) = self.moving.take() else { return };
+        let mut late = self.late.take();
+        while let Some(l) = late.pop_front() {
+            match l {
+                Late::Typed(b, bytes) => {
+                    let b = to.clone().filter(|_| Some(&b) == from.as_ref()).unwrap_or(b);
+                    self.outbox.borrow_mut().push_back((b, bytes));
+                    self.flush_input(s);
+                }
+                Late::Action(a, args) => {
+                    self.run_action(s, &a, args);
+                    if self.moving.borrow().is_some() {
+                        // The rest waits for that one.
+                        for l in &mut late {
+                            if let Late::Typed(b, _) = l
+                                && Some(&*b) == from.as_ref()
+                                && let Some(to) = &to {
+                                    *b = to.clone();
+                                }
+                        }
+                        *self.late.borrow_mut() = late;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nothing typed for one connection may reach another.
+    fn forget_typed(&self) {
+        self.outbox.borrow_mut().clear();
+        self.late.borrow_mut().clear();
+        self.moving.take();
+    }
+
     fn flush_input(self: &Rc<Win>, s: &mut State) {
         let queued = self.outbox.take();
         for (block, bytes) in queued {
@@ -2034,15 +2162,17 @@ impl Win {
         if let Some(app) = self.ui.window.application() {
             app.withdraw_notification(&format!("hearth-{block}-{}", s.host));
         }
-        s.told.remove(block);
+        TOLD.with_borrow_mut(|t| t.remove(&(s.host.clone(), block.to_string())));
         s.notified.retain(|n| !n.starts_with(&format!("{block}: ")));
     }
 
-    /// The same for terminals that are gone: nobody can look at them any more.
-    fn take_back_gone(&self, s: &mut State) {
-        let gone: Vec<String> = s.told.keys().filter(|b| s.session_of_block(b).is_none()).cloned().collect();
-        for b in gone {
-            self.take_back(s, &b);
+    /// The same for those of `known` that are gone: nobody can look at them
+    /// any more.
+    fn take_back_gone(&self, s: &mut State, known: Vec<String>) {
+        for b in known {
+            if s.session_of_block(&b).is_none() {
+                self.take_back(s, &b);
+            }
         }
     }
 
@@ -2204,23 +2334,31 @@ impl Win {
         match name {
             "new-tab" => {
                 let Some(sid) = s.session.clone() else { return self.run_action(s, "new-session", args) };
-                self.call_in_dir_of(s, block, "window.create", json!({"session": sid}), |w, s, r| match r {
-                    Ok(ids) => {
-                        s.select_window = ids["window"].as_str().map(String::from);
-                        s.focus_block = ids["block"].as_str().map(String::from);
-                        w.sync(s);
+                let n = self.move_on(block.clone());
+                self.call_in_dir_of(s, block, "window.create", json!({"session": sid}), move |w, s, r| {
+                    match &r {
+                        Ok(ids) => {
+                            s.select_window = ids["window"].as_str().map(String::from);
+                            s.focus_block = ids["block"].as_str().map(String::from);
+                            w.sync(s);
+                        }
+                        Err(e) => w.toast(s, &format!("new tab: {}", e.message)),
                     }
-                    Err(e) => w.toast(s, &format!("new tab: {}", e.message)),
+                    w.arrive(s, n, r.ok().as_ref().and_then(|i| i["block"].as_str()));
                 });
             }
             "new-session" => {
-                self.call_in_dir_of(s, block, "session.create", json!({}), |w, s, r| match r {
-                    Ok(ids) => {
-                        if let Some(sid) = ids["session"].as_str() {
-                            w.switch_session(s, sid.into());
+                let n = self.move_on(block.clone());
+                self.call_in_dir_of(s, block, "session.create", json!({}), move |w, s, r| {
+                    match &r {
+                        Ok(ids) => {
+                            if let Some(sid) = ids["session"].as_str() {
+                                w.switch_session(s, sid.into());
+                            }
                         }
+                        Err(e) => w.toast(s, &format!("new session: {}", e.message)),
                     }
-                    Err(e) => w.toast(s, &format!("new session: {}", e.message)),
+                    w.arrive(s, n, r.ok().as_ref().and_then(|i| i["block"].as_str()));
                 });
             }
             "new-window" => {
@@ -2237,12 +2375,16 @@ impl Win {
             "split-right" | "split-left" | "split-up" | "split-down" => {
                 let Some(b) = block else { return };
                 let dir = &name["split-".len()..];
-                self.call_in_dir_of(s, Some(b.clone()), "block.split", json!({"block": b, "direction": dir}), |w, s, r| match r {
-                    Ok(ids) => {
-                        s.focus_block = ids["block"].as_str().map(String::from);
-                        w.sync(s);
+                let n = self.move_on(Some(b.clone()));
+                self.call_in_dir_of(s, Some(b.clone()), "block.split", json!({"block": b, "direction": dir}), move |w, s, r| {
+                    match &r {
+                        Ok(ids) => {
+                            s.focus_block = ids["block"].as_str().map(String::from);
+                            w.sync(s);
+                        }
+                        Err(e) => w.toast(s, &format!("split: {}", e.message)),
                     }
-                    Err(e) => w.toast(s, &format!("split: {}", e.message)),
+                    w.arrive(s, n, r.ok().as_ref().and_then(|i| i["block"].as_str()));
                 });
             }
             "close-pane" => {
@@ -2264,11 +2406,13 @@ impl Win {
             "focus-left" | "focus-right" | "focus-up" | "focus-down" => {
                 let Some(b) = block else { return };
                 let dir = &name["focus-".len()..];
-                self.call(s, "block.focus", json!({"block": b, "direction": dir}), |w, s, r| {
-                    if let Ok(ids) = r
-                        && let Some(t) = ids["block"].as_str() {
-                            w.focus_pane(s, t);
-                        }
+                let n = self.move_on(Some(b.clone()));
+                self.call(s, "block.focus", json!({"block": b, "direction": dir}), move |w, s, r| {
+                    let to = r.ok().and_then(|ids| ids["block"].as_str().map(String::from));
+                    if let Some(t) = &to {
+                        w.focus_pane(s, t);
+                    }
+                    w.arrive(s, n, to.as_deref());
                 });
             }
             "grow-left" | "grow-right" | "grow-up" | "grow-down" => {
@@ -2614,6 +2758,18 @@ impl State {
     fn shown_focus(&self, wid: &str) -> Option<String> {
         let w = self.window_view(wid)?;
         w["zoom"].as_str().or(w["focus"].as_str()).map(String::from)
+    }
+
+    /// Whether the desktop shows a notification about a terminal, and if so,
+    /// whether it says that it waits for the user.
+    fn told(&self, block: &str) -> Option<bool> {
+        TOLD.with_borrow(|t| t.get(&(self.host.clone(), block.to_string())).copied())
+    }
+
+    /// The terminals this window knows that have one.
+    fn told_of(&self) -> Vec<String> {
+        let all: Vec<String> = TOLD.with_borrow(|t| t.keys().filter(|(h, _)| *h == self.host).map(|(_, b)| b.clone()).collect());
+        all.into_iter().filter(|b| self.session_of_block(b).is_some()).collect()
     }
 
     fn session_of_block(&self, block: &str) -> Option<String> {

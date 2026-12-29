@@ -176,7 +176,10 @@ impl Flags {
         if let Some(bad) = self.v.iter().find(|a| a.starts_with('-') && a.len() > 1 && a.parse::<f64>().is_err()) {
             die(2, format!("unknown option {bad}"));
         }
-        std::mem::take(&mut self.v)
+        let mut pos = std::mem::take(&mut self.v);
+        // After `--` nothing is an option, but it is an argument as before it.
+        pos.append(&mut self.tail);
+        pos
     }
     /// The positional arguments, at most `n`. One too many is refused, not
     /// ignored: `hearth kill b5` must not end the terminal it is typed in.
@@ -226,7 +229,7 @@ fn spawn_params(args: &Args, f: &mut Flags, p: &mut Value) {
         p["shell"] = json!(s);
     }
     if !f.tail.is_empty() {
-        p["command"] = json!(f.tail);
+        p["command"] = json!(std::mem::take(&mut f.tail));
     }
 }
 
@@ -563,15 +566,12 @@ fn run_command(args: &Args, c: &Client, cmd: &str, f: &mut Flags) {
         "send" => {
             let b = block_target(f);
             let paste = f.has(&["--paste"]);
-            let mut words = f.positional();
-            words.extend(f.tail.iter().cloned());
-            let text = words.join(" ");
+            let text = f.positional().join(" ");
             call(c, "terminal.send_text", json!({"block": b, "text": text, "paste": paste}));
         }
         "keys" | "send-keys" => {
             let b = block_target(f);
-            let mut keys = f.positional();
-            keys.extend(f.tail.clone());
+            let keys = f.positional();
             call(c, "terminal.send_keys", json!({"block": b, "keys": keys}));
         }
         "capture" => {

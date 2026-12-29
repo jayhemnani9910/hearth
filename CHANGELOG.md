@@ -32,6 +32,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a shell inside a shell (`fish` in `bash`) had ended, new tabs and a restart went on using its last directory.
 - A "needs your attention" notification stayed on the desktop when the question was answered somewhere else or the terminal closed.
 - The first letters typed right after opening the find bar were lost.
+- What is typed right after "new tab", "split" or "focus left" goes to the pane meant, also when the
+  server is far away: it went to the old one until the answer came. A second shortcut waits as well.
+- Enter ends a new name or an action's argument at once: letters typed right after it were added.
+- `hearth kill -- b2` ended the terminal it was typed in. What follows `--` is an argument like any other.
+- `hearth lua` runs scripts whose first line starts with `#!`.
 - After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.
 - After a dialog opened from the main menu, the keyboard stayed on the menu button instead of going back to the terminal.
 - A notification stayed on the desktop when its tab was looked at but another pane there had the keyboard.

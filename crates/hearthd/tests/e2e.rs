@@ -2578,6 +2578,25 @@ fn cli_attach_into_a_pipe_leaves_the_size_alone_and_ends_cleanly() {
 }
 
 #[test]
+fn cli_arguments_after_two_dashes_count() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("exec cat"));
+    // It ended the terminal it was typed in.
+    let out = Command::new(bin("hearth")).args(["kill", "--", "b99"]).env("HEARTH_SOCKET", &d.sock).env("HEARTH_BLOCK", &b).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unexpected argument 'b99'"), "{out:?}");
+    call(&c, "block.info", json!({"block": b}));
+    // A name may start with a dash.
+    let tab = || call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"][0]["windows"][0].clone();
+    let out = d.cli(&["rename", "window", tab()["id"].as_str().unwrap(), "--", "-x"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(tab()["name"], "-x");
+    assert!(d.cli(&["send", "-t", &b, "a", "--", "-b"]).status.success());
+    wait_text(&c, &b, "a -b");
+}
+
+#[test]
 fn cli_lua_scripts_get_their_arguments_as_typed() {
     use std::os::unix::ffi::OsStrExt;
     let d = Daemon::new(None);
@@ -2585,6 +2604,11 @@ fn cli_lua_scripts_get_their_arguments_as_typed() {
     std::fs::write(&file, "print(table.concat(arg, '|'))").unwrap();
     let out = d.cli(&["lua", file.to_str().unwrap(), "-v", "--json", "--", "-h"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "-v|--json|--|-h\n", "{out:?}");
+    // A script that is run by its name.
+    std::fs::write(&file, "#!/usr/bin/env -S hearth lua\nprint('ran') error('here')").unwrap();
+    let out = d.cli(&["lua", file.to_str().unwrap()]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n", "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("args.lua:2: here"), "{out:?}");
     // Not a crash.
     let out = Command::new(bin("hearth")).arg("send").arg(std::ffi::OsStr::from_bytes(b"\xff")).output().unwrap();
     assert_eq!(out.status.code(), Some(2));

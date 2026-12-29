@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::glib;
 use hearth_core::conn::Client;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -235,7 +235,7 @@ pub fn test_form(top: &gtk::Widget, values: &Value, button: &str) {
 /// Asks for one line of text.
 pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, title: &str, initial: &str, done: F) {
     let d = adw::AlertDialog::new(Some(title), None);
-    let entry = gtk::Entry::builder().text(initial).activates_default(true).build();
+    let entry = gtk::Entry::builder().text(initial).build();
     d.set_extra_child(Some(&entry));
     d.set_focus(Some(&entry));
     d.add_responses(&[("cancel", "Cancel"), ("ok", "OK")]);
@@ -243,13 +243,25 @@ pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, ti
     d.set_default_response(Some("ok"));
     let done = RefCell::new(Some(done));
     let w2 = w.clone();
-    d.connect_response(None, move |_, r| {
-        if r != "ok" {
-            return;
-        }
-        let text = entry.text().to_string();
+    let text = entry.clone();
+    let ok = Rc::new(move || {
+        let text = text.text().to_string();
         if let Some(f) = done.borrow_mut().take() {
             w2.with(move |w, s| f(w, s, text));
+        }
+    });
+    // At once: the button would take Enter a quarter of a second later, and
+    // what is typed until then would go into the text.
+    let (ok2, d2) = (ok.clone(), d.downgrade());
+    entry.connect_activate(move |_| {
+        ok2();
+        if let Some(d) = d2.upgrade() {
+            d.close();
+        }
+    });
+    d.connect_response(None, move |_, r| {
+        if r == "ok" {
+            ok();
         }
     });
     d.present(Some(&w.ui.window));
@@ -277,7 +289,7 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
         let n = a["name"].as_str().unwrap_or("").to_string();
         let ty = a["type"].as_str().unwrap_or("string").to_string();
         let req = a["required"].as_bool().unwrap_or(false);
-        let row = adw::EntryRow::builder().title(format!("{n} ({ty}{})", if req { ", required" } else { "" })).use_markup(false).activates_default(true).build();
+        let row = adw::EntryRow::builder().title(format!("{n} ({ty}{})", if req { ", required" } else { "" })).use_markup(false).build();
         if let Some(v) = args.get(&n) {
             row.set_text(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string()));
         }
@@ -291,8 +303,10 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
     d.set_response_appearance("run", adw::ResponseAppearance::Suggested);
     d.set_default_response(Some("run"));
     let w2 = w.clone();
-    d.connect_response(None, move |_, r| {
-        if r != "run" {
+    let entries: Vec<adw::EntryRow> = rows.iter().map(|(_, _, row)| row.clone()).collect();
+    let ran = Cell::new(false);
+    let run = Rc::new(move || {
+        if ran.replace(true) {
             return;
         }
         let mut out = serde_json::Map::new();
@@ -324,6 +338,21 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
             Some(b) => w.toast(s, &b),
             None => call_action(w, s, name, Value::Object(out), block),
         });
+    });
+    for row in entries {
+        // At once, as in `prompt`.
+        let (run, d) = (run.clone(), d.downgrade());
+        row.connect_entry_activated(move |_| {
+            run();
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+    }
+    d.connect_response(None, move |_, r| {
+        if r == "run" {
+            run();
+        }
     });
     d.present(Some(&w.ui.window));
 }

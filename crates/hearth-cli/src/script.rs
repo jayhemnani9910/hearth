@@ -159,6 +159,8 @@ pub fn run(client: Client, rx: Receiver<Incoming>, args: &[String]) -> i32 {
             arg.set(i as i64, a.clone())?;
         }
         lua.globals().set("arg", arg)?;
+        // A first line like `#!/usr/bin/env -S hearth lua` is not Lua.
+        let src = if src.starts_with('#') { format!("--{src}") } else { src };
         lua.load(&src).set_name(format!("@{file}")).exec()
     })();
     match result {

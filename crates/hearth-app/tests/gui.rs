@@ -10,6 +10,7 @@ mod screen;
 use hearth_core::conn::{Client, Incoming, Target};
 use screen::{Screen, ALT, CTRL, SHIFT};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -566,6 +567,94 @@ fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
 }
 
 #[test]
+fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
+    let mut e = Env::new(Some(
+        "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right')",
+    ));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let first = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let _link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&first]["focused"] == true && p["panes"][&first]["sub"].is_u64()).then_some(()));
+    // A key, and what follows it before the server can have answered.
+    let keys = |chords: &str, text: &str| {
+        let mut all: Vec<(u32, i32)> = chords.chars().map(|k| (k as u32, ALT)).collect();
+        all.extend(text.chars().map(|k| (k as u32, 0)));
+        screen.typed_at_once(&all);
+    };
+    let screens = || {
+        let view = call(&c, "session.bootstrap", json!({"subscribe": false}));
+        let blocks = view["sessions"][0]["blocks"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        blocks.into_iter().map(|b| (b.clone(), server_text(&c, &b))).collect::<HashMap<_, _>>()
+    };
+    let shows = |text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let all = screens();
+            let at: Vec<&String> = all.iter().filter(|(_, t)| t.contains(text)).map(|(b, _)| b).collect();
+            if let [b] = at[..] {
+                return b.clone();
+            }
+            assert!(Instant::now() < deadline, "{text} is not in one pane: {all:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    keys("n", "tabbed");
+    let left = shows("tabbed");
+    keys("s", "middle");
+    let mid = shows("middle");
+    // Two of them: the second one splits the pane the first one makes.
+    keys("ss", "right");
+    let right = shows("right");
+    assert_eq!([&first, &left, &mid, &right].into_iter().collect::<HashSet<_>>().len(), 4);
+    keys("hh", "back");
+    assert_eq!(shows("back"), mid);
+    keys("l", "on");
+    keys("l", "end");
+    assert_eq!(shows("end"), right);
+    // Nothing there: it stays where it is.
+    keys("l", "stays");
+    assert_eq!(shows("stays"), right);
+    assert_eq!(server_text(&c, &first).trim(), "");
+}
+
+#[test]
+fn gui_enter_ends_a_name_or_an_argument() {
+    let mut e = Env::new(Some(
+        "hearth.bind('alt+r', 'rename-tab') hearth.action{ name = 'greet', args = { { name = 'who', type = 'string', required = true } }, run = function(a, ctx) hearth.call('session.rename', { session = ctx.session, name = 'hi-' .. a.who }) end } hearth.bind('alt+g', 'greet')",
+    ));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    let session = || call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"][0].clone();
+    for (key, get, want) in [('r', "/windows/0/name", "nn"), ('g', "/name", "hi-nn")] {
+        screen.key(key as u32, ALT);
+        e.wait(&c, "the dialog", |p| (p["dialog"] == true).then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        for k in ['n' as u32, 'n' as u32, 0xff0d, 'Z' as u32, 'Z' as u32] {
+            screen.key(k, 0);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session().pointer(get).and_then(|v| v.as_str()).is_some_and(|n| n.contains("nn")) {
+            assert!(Instant::now() < deadline, "{}", session());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(session().pointer(get).unwrap(), want);
+        e.wait(&c, "the dialog gone", |p| (p["dialog"] == false).then_some(()));
+    }
+}
+
+#[test]
 fn gui_what_is_typed_right_after_opening_find_arrives() {
     let mut e = Env::new(None);
     e.start_daemon();
@@ -709,6 +798,37 @@ fn gui_a_full_screen_program_is_whole_after_a_lost_connection() {
 }
 
 #[test]
+fn gui_a_question_answered_while_the_link_was_down_is_taken_back() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    let state = |s: &str| format!("printf '\\033]7501;state={s}\\033\\\\'; read x; ");
+    let script = format!("read x; {}{}{}", state("blocked"), state("working"), state("blocked") + &state("done"));
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", script]}))["block"].as_str().unwrap().to_string();
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host, "--session", "s1"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().all(|p| p["sub"].is_u64()).then_some(()));
+    let about = |p: &Value| p["notified"].as_array().unwrap().iter().filter_map(|n| n.as_str().unwrap().strip_prefix(&format!("{b}: ")).map(String::from)).collect::<Vec<_>>();
+    let next = || call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    next();
+    e.wait(&c, "the question", |p| about(p).iter().any(|n| n.contains("needs your attention")).then_some(()));
+    link.cut();
+    next();
+    e.wait(&c, "taken back", |p| (p["connected"] == true && about(p).is_empty()).then_some(()));
+    // What comes instead of a question stays.
+    next();
+    e.wait(&c, "another question", |p| about(p).iter().any(|n| n.contains("needs your attention")).then_some(()));
+    next();
+    e.wait(&c, "that it is done", |p| about(p).iter().any(|n| n.contains("is done")).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(about(&e.probe(&c)).iter().any(|n| n.contains("is done")));
+}
+
+#[test]
 fn gui_the_place_in_the_scrollback_is_kept_over_a_lost_connection() {
     let mut e = Env::new(None);
     e.start_daemon();
@@ -720,7 +840,9 @@ fn gui_the_place_in_the_scrollback_is_kept_over_a_lost_connection() {
     e.start_app(&["--remote-control", "--host", &host]);
     e.wait_app(&c);
     let end = e.wait(&c, "attached", |p| p["panes"][&b]["scroll"].as_f64().filter(|s| *s > 400.0 && p["panes"][&b]["sub"].is_u64()));
+    let full = e.probe(&c)["panes"][&b]["rows"].clone();
     e.act(&c, "find", json!({"text": "120"}));
+    e.wait(&c, "the find bar has its rows", |p| (p["panes"][&b]["rows"] != full && p["panes"][&b]["pty"][1] == p["panes"][&b]["rows"]).then_some(()));
     let place = e.wait(&c, "scrolled up", |p| p["panes"][&b]["scroll"].as_f64().filter(|s| *s < end - 40.0));
     let rows = e.probe(&c)["panes"][&b]["rows"].clone();
     link.cut();
@@ -1075,8 +1197,12 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
         for id in panes.keys() {
             // A new one goes there just before its shell starts.
             let deadline = Instant::now() + Duration::from_secs(5);
-            while call(&c, "block.info", json!({"block": id}))["cwd"]["process"].as_str() != deep.to_str() {
-                assert!(Instant::now() < deadline, "{action}: {id} is not in {}", deep.display());
+            loop {
+                let info = call(&c, "block.info", json!({"block": id}));
+                if info["cwd"]["process"].as_str() == deep.to_str() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{action}: {id} is not in {}: {info}\n{}", deep.display(), e.app_log());
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
