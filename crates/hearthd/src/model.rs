@@ -484,11 +484,49 @@ impl Model {
             }
             _ => {}
         }
-        self.parser.advance(&mut self.term, raw);
+        let was_alt = self.alt_screen();
+        match seq {
+            // Up and down stop at the end of the scroll region.
+            Seq::Csi { private: None, inter, fin: fin @ (b'A' | b'B' | b'E' | b'F'), .. } if inter.is_empty() && self.scroll_region.is_some() => {
+                let (top, bottom) = self.scroll_region.unwrap();
+                let line = self.term.grid().cursor.point.line.0 as u32 + 1;
+                let down = matches!(fin, b'B' | b'E');
+                let (inside, room) = if down { (line <= bottom as u32, (bottom as u32).saturating_sub(line)) } else { (line >= top as u32, line.saturating_sub(top as u32)) };
+                let n = seq.csi_params()[0].max(1).min(if inside { room } else { u32::MAX });
+                if n > 0 {
+                    self.parser.advance(&mut self.term, format!("\x1b[{n}{}", if down { 'B' } else { 'A' }).as_bytes());
+                }
+                if matches!(fin, b'E' | b'F') {
+                    self.parser.advance(&mut self.term, b"\r");
+                }
+            }
+            _ => self.parser.advance(&mut self.term, raw),
+        }
+        // Where the emulator does less than xterm and VTE, which the viewers
+        // have on screen: the cursor would be somewhere else here.
+        let more: &[u8] = match seq {
+            // Leaving it twice restores the cursor again.
+            _ if seq.is_dec_mode(false, 1049) && !was_alt => b"\x1b8",
+            // Entering it twice saves the cursor and clears it again.
+            _ if seq.is_dec_mode(true, 1049) && was_alt => b"\x1b7\x1b[2J",
+            _ if seq.is_dec_mode(false, 6) => b"\x1b[H",
+            Seq::Csi { private: None, inter, fin: b'L' | b'M', .. } if inter.is_empty() && self.in_scroll_region() => b"\r",
+            _ => b"",
+        };
+        self.parser.advance(&mut self.term, more);
+        if matches!(seq, Seq::Csi { private: None, inter, fin: b'J', .. } if inter.is_empty()) && seq.csi_params()[0] == 1 && self.term.grid().cursor.point.line == Line(1) {
+            // Clearing up to the cursor leaves the first line in this one case.
+            self.term.grid_mut().reset_region(..Line(1));
+        }
         if seq.is_dec_mode(true, 2026) {
             // Along with other modes; as above, updates apply at once.
             self.parser.stop_sync(&mut self.term);
         }
+    }
+
+    fn in_scroll_region(&self) -> bool {
+        let line = self.term.grid().cursor.point.line.0 + 1;
+        self.scroll_region.is_none_or(|(top, bottom)| (top as i32..=bottom as i32).contains(&line))
     }
 
     /// Whether an OSC 7 URL names this computer (or none).
@@ -952,19 +990,26 @@ fn write_grid(grid: &Grid<Cell>, keep: usize, out: &mut String, pen: &mut Pen) {
     let lines: Vec<i32> = (-(grid.history_size().min(keep) as i32)..grid.screen_lines() as i32).collect();
     for (n, &l) in lines.iter().enumerate() {
         let row = &grid[Line(l)];
-        let wrapped = row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let end = if wrapped {
-            cols
-        } else {
-            (0..cols).rev().find(|c| !is_blank(&row[Column(*c)])).map(|c| c + 1).unwrap_or(0)
-        };
-        for c in 0..end {
+        let wraps = |l: i32| grid[Line(l)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let filled = |l: i32| if wraps(l) { cols } else { (0..cols).rev().find(|c| !is_blank(&grid[Line(l)][Column(*c)])).map_or(0, |c| c + 1) };
+        // A terminal wraps when the next character comes: not into an empty row.
+        let next = lines.get(n + 1).copied().filter(|l| filled(*l) > 0);
+        let wrapped = wraps(l) && next.is_some();
+        for c in 0..filled(l) {
             let cell = &row[Column(c)];
-            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            let wide = |c: usize| row[Column(c)].flags.contains(Flags::WIDE_CHAR);
+            let spacer = |c: usize| c < cols && row[Column(c)].flags.contains(Flags::WIDE_CHAR_SPACER);
+            let leads = cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
+            if spacer(c) && c > 0 && wide(c - 1) || leads && c == cols - 1 && next.is_some_and(|l| grid[Line(l)][Column(0)].flags.contains(Flags::WIDE_CHAR)) {
                 continue;
             }
             pen.cell(cell, out);
-            out.push_str(&pen_cell_text(cell));
+            if wide(c) && !spacer(c + 1) || spacer(c) || leads {
+                // Half of a wide character, the rest was overwritten.
+                out.push(' ');
+            } else {
+                out.push_str(&pen_cell_text(cell));
+            }
         }
         if n + 1 < lines.len() && !wrapped {
             pen.reset(out);

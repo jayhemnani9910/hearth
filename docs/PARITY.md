@@ -44,6 +44,10 @@ probe and the `test-*` actions exist only when `HEARTH_APP_PROBE` is set.
 - **Not restored on attach:** character sets (G0–G3), the saved-cursor
   origin-mode flag, and the title stack. The kitty keyboard
   protocol is not offered (VTE cannot send its keys).
+- The server's emulator and VTE were compared by hand on thousands of random
+  screens. What a reattach shows is what the server has; the two still differ
+  live in rare cases (half of a wide character overwritten, erasing or a bare
+  line feed right after a line that fills the row exactly).
 - **Approximation:** after a PTY resize, the emulators of viewers that are
   not the owner reflow independently. Re-attaching gives exact state again.
 - The app attaches a pane the first time it is shown, so panes in tabs that

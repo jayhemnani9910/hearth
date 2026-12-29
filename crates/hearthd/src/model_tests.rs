@@ -424,3 +424,55 @@ fn synchronized_updates_apply_at_once_among_other_modes_too() {
     feed(&mut m, b"\x1b[?2026l more");
     assert!(m.capture_text(false, false).contains("hidden more"));
 }
+
+#[test]
+fn rows_stay_where_they_are_after_a_full_one_and_half_characters() {
+    for (s, rows) in [
+        // As wide as the terminal, and the cursor in the empty row after it.
+        ("top\r\n\r\n0123456789a\x08 ", ["top", "", "0123456789", ""]),
+        ("top\r\n0123456789a\x1b[2Kb\x1b[2K\r\nend", ["top", "0123456789", "", "end"]),
+        ("\x1b[2;10H日本\x1b[1L", ["", "", "", "日本"]),
+        ("😀e\x08\x08\x1b[44m\x1b[0J\r\nend", ["", "end", "", ""]),
+        ("日本\x1b[1;2Hx\r\nend", [" x本", "end", "", ""]),
+    ] {
+        let mut a = Model::new(10, 4, 50);
+        feed(&mut a, s.as_bytes());
+        let mut b = Model::new(10, 4, 50);
+        feed(&mut b, &a.snapshot());
+        let text = b.capture_text(false, false);
+        let shown: Vec<&str> = text.split('\n').map(str::trim_end).chain([""; 4]).take(4).collect();
+        assert_eq!(shown, rows, "{s:?}");
+        assert_eq!(b.term.grid().history_size(), 0, "{s:?}");
+    }
+}
+
+/// Where xterm and VTE put the cursor, and the emulator by itself does not.
+#[test]
+fn the_cursor_goes_where_viewers_put_it() {
+    for (s, at) in [
+        // Leaving the full-screen view twice, or without having entered it.
+        ("ab\x1b[?1049h\x1b[?1049l\r\n\r\nc\x1b[?1049l", (0, 2)),
+        ("ab\r\n\x1b[?1049l", (0, 0)),
+        ("a\x1b[?1049hbc\x1b[?1049h", (0, 3)),
+        ("abc\r\nd\x1b[?6l", (0, 0)),
+        ("abc\x1b[2L", (0, 0)),
+        ("abc\x1b[M", (0, 0)),
+        ("\x1b[2;4r\x1b[6;3H\x1b[L", (5, 2)),
+        // Up and down stay in the scroll region they start in.
+        ("\x1b[2;4r\x1b[3;3H\x1b[9B", (3, 2)),
+        ("\x1b[2;4r\x1b[3;3H\x1b[9A", (1, 2)),
+        ("\x1b[2;4r\x1b[3;3H\x1b[9E", (3, 0)),
+        ("\x1b[2;4r\x1b[5;3H\x1b[9B", (5, 2)),
+    ] {
+        let mut m = Model::new(10, 6, 50);
+        feed(&mut m, s.as_bytes());
+        let p = m.term.grid().cursor.point;
+        assert_eq!((p.line.0, p.column.0), at, "{s:?}");
+    }
+    let mut m = Model::new(10, 6, 50);
+    feed(&mut m, b"\x1b[?1049hold\x1b[?1049h");
+    assert_eq!(m.capture_text(false, false).trim(), "");
+    let mut m = Model::new(10, 6, 50);
+    feed(&mut m, b"one\r\ntwo\x1b[1J\r\nthree");
+    assert_eq!(m.capture_text(false, false).trim(), "three");
+}
