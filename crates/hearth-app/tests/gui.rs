@@ -2737,6 +2737,20 @@ fn gui_a_stopped_server_is_not_started_again_unasked() {
         e.start_daemon();
         let (c, _rx) = e.client();
         e.wait_app(&c);
+        // Stopped once more, and started from the app: Reconnect in the palette.
+        call(&c, "server.stop", json!({"force": true}));
+        let _ = e.daemon.take().unwrap().wait();
+        std::thread::sleep(Duration::from_secs(1));
+        screen.key('p' as u32, CTRL | SHIFT);
+        std::thread::sleep(Duration::from_millis(500));
+        screen.text("Reconnect\n");
+        let end = Instant::now() + Duration::from_secs(10);
+        while std::os::unix::net::UnixStream::connect(e.sock()).is_err() {
+            assert!(Instant::now() < end, "not started, far: {far}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (c, _rx) = e.client();
+        e.wait_app(&c);
         drop(screen);
     }
 }

@@ -293,6 +293,15 @@ mod tests {
         assert_eq!((out.frames.load(Ordering::Relaxed), out.queued.load(Ordering::Relaxed)), (0, 0));
     }
 
+    /// All that waits is sent before the answer to Ctrl+C.
+    #[test]
+    fn live_output_waiting_for_a_slow_link_is_limited() {
+        let (out, _rx) = ConnOut::new(1);
+        let data = Frame::Data { sub: 1, offset: 0, bytes: vec![b'x'; 10_000] };
+        let sent = (0..QUEUE_FRAMES).take_while(|_| out.send_data(1, &data)).count();
+        assert!((90..=105).contains(&sent), "{sent} pieces of 10 kB");
+    }
+
     /// A viewer whose queue is full still has to hear that it was cut off.
     #[test]
     fn a_full_queue_still_ends_with_the_close_message() {

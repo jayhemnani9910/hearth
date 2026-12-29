@@ -2884,6 +2884,14 @@ fn stopping_a_stopped_server_does_not_start_one() {
     let far = format!("cmd:env {} {} proxy", env.join(" "), bin("hearth").display());
     let out = d.cli(&["--host", &far, "server", "stop"]);
     assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim()), (Some(0), "not running"), "{out:?}");
+    // ssh passes on no environment, only the command.
+    let ssh = d.dir.join("bin/ssh");
+    std::fs::create_dir_all(ssh.parent().unwrap()).unwrap();
+    std::fs::write(&ssh, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nunset HEARTH_NO_START\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}:/usr/bin:/bin", ssh.parent().unwrap().display(), bin("hearth").parent().unwrap().display());
+    let out = Command::new(bin("hearth")).args(["--host", "ssh:box", "server", "stop"]).envs(Daemon::env_for(&d.dir)).env("PATH", path).output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).trim()), (Some(0), "not running"), "{out:?}");
     assert!(std::os::unix::net::UnixStream::connect(&d.sock).is_err());
 }
 
