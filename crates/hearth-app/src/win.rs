@@ -157,11 +157,13 @@ struct Pane {
     resize_timer: Option<glib::SourceId>,
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
-    /// Another viewer had the size, or tabs were wrapped again: old rows can be
-    /// in other places than on the server. Put right with a fresh screen (`stale`) when the user types here
+    /// Another viewer had the size: old rows can be in other places than on the
+    /// server. Put right with a fresh screen (`stale`) when the user types here
     /// or takes the size, not before: that ends scrolling back and selecting.
     astray: bool,
     stale: bool,
+    /// The width has changed since the rows were last known to be the server's.
+    rewrapped: bool,
     /// The fewest rows it had since. VTE drops rows then, and the server has
     /// to drop the same ones.
     least: i64,
@@ -178,7 +180,20 @@ impl Pane {
 
     /// The user types here or asks for the size.
     fn takes_size(&mut self, me: &str) {
-        self.stale |= self.astray || self.sized_elsewhere(me);
+        self.stale |= self.astray || self.sized_elsewhere(me) || self.tabs_moved_rows();
+    }
+
+    /// Whether the last change of the width left the rows in other places than
+    /// on the server, see `wraps_apart`.
+    fn tabs_moved_rows(&mut self) -> bool {
+        if !self.rewrapped {
+            return false;
+        }
+        let (cols, rows, at) = (self.term.column_count(), self.term.row_count(), self.term.cursor_position().1);
+        let (text, _) = self.term.text_range_format(vte::Format::Text, (at - 2 * rows).max(0), 0, at + rows, cols);
+        // A full-screen program may hide the rows that matter: look again later.
+        self.rewrapped = no_scrollback(&self.term);
+        text.is_some_and(|t| t.lines().any(|l| wraps_apart(l, cols)))
     }
 }
 
@@ -2028,6 +2043,7 @@ impl Win {
             sent_size: (0, 0),
             astray: false,
             stale: false,
+            rewrapped: false,
             least: i64::MAX,
         }
     }
@@ -2042,10 +2058,10 @@ impl Win {
         let mut params = json!({"block": block});
         p.attaching = true;
         p.want_attach = false;
-        p.sent_size = (0, 0);
+        let was = std::mem::replace(&mut p.sent_size, (0, 0));
         if !resume || p.generation.is_empty() {
             p.least = i64::MAX;
-            (p.astray, p.stale) = (false, false);
+            (p.astray, p.stale, p.rewrapped) = (false, false, false);
         }
         let (cols, rows) = (p.term.column_count(), p.term.row_count());
         if p.term.is_mapped() && cols > 1 && rows > 1 {
@@ -2055,6 +2071,7 @@ impl Win {
             params["cell_h"] = json!(p.term.char_height());
             p.sent_size = (cols, rows);
         }
+        p.rewrapped |= resume && was.0 != 0 && was.0 != cols;
         if resume && !p.generation.is_empty() {
             params["resume"] = json!({"generation": p.generation, "offset": p.offset});
         }
@@ -2295,11 +2312,7 @@ impl Win {
                 if cut && p.sent_size == (cols, rows) && no_scrollback(&p.term) {
                     return w.attach(s, &id, false);
                 }
-                // VTE takes a tab to the next row whole, the server its blanks
-                // one by one: the rows below may not be the same ones.
-                let last = p.term.vadjustment().map_or(0.0, |a| a.upper()) as i64;
-                let (text, _) = p.term.text_range_format(vte::Format::Text, last - rows, 0, last, cols);
-                p.astray |= cols != p.sent_size.0 && text.is_some_and(|t| t.contains('\t'));
+                p.rewrapped |= cols != p.sent_size.0;
                 let mut params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
                 p.sent_size = (cols, rows);
                 if cut {
@@ -2722,7 +2735,7 @@ impl Win {
                 if let Some(b) = block {
                     if let Some(p) = s.panes.get_mut(&b) {
                         // The server types it, which does not take the size.
-                        p.stale |= p.astray && p.at_pty_size();
+                        p.stale |= (p.astray || p.tabs_moved_rows()) && p.at_pty_size();
                     }
                     self.call_toast(s, "terminal.send_text", json!({"block": b, "text": args["text"].as_str().unwrap_or(""), "paste": args["paste"].as_bool().unwrap_or(false)}));
                 }
@@ -2731,7 +2744,7 @@ impl Win {
                 if let Some(b) = block {
                     if let Some(p) = s.panes.get_mut(&b) {
                         // The server types it, which does not take the size.
-                        p.stale |= p.astray && p.at_pty_size();
+                        p.stale |= (p.astray || p.tabs_moved_rows()) && p.at_pty_size();
                     }
                     self.call_toast(s, "terminal.send_keys", json!({"block": b, "keys": args["keys"].clone()}));
                 }
@@ -3148,6 +3161,34 @@ fn no_scrollback(term: &vte::Terminal) -> bool {
     term.vadjustment().is_some_and(|a| a.upper() - a.lower() <= a.page_size())
 }
 
+/// VTE takes a tab that crosses the edge to the next row whole, the server its
+/// blanks one by one. Whether this line then has not as many rows in both.
+fn wraps_apart(line: &str, cols: i64) -> bool {
+    use glib::Unichar;
+    if !line.contains('\t') {
+        return false;
+    }
+    let (mut at, mut here, mut there) = (0, (1, 0), (1, 0));
+    for c in line.chars() {
+        let w = match c {
+            '\t' => 8 - at % 8,
+            c if c.is_zero_width() => 0,
+            c if c.is_wide() => 2,
+            _ => 1,
+        }
+        .min(cols);
+        at += w;
+        let next = |(row, col): (i64, i64), split: bool| match col + w {
+            to if to <= cols => (row, to),
+            to if split => (row + 1, to - cols),
+            _ => (row + 1, w),
+        };
+        (here, there) = (next(here, false), next(there, c == '\t'));
+    }
+    // The server drops blanks at the end.
+    here.0 != there.0 || (here.0 > 1 && line.ends_with('\t'))
+}
+
 fn refresh_pane_header(p: &mut Pane, client_id: &str) {
     let block = p.info["id"].as_str().unwrap_or("").to_string();
     p.title.set_text(&pane_title(&p.info, &block));
@@ -3358,6 +3399,18 @@ fn build_ui(app: &adw::Application) -> Ui {
 mod tests {
     use super::*;
     use hearth_core::keys::parse_sequence;
+
+    #[test]
+    fn only_a_tab_at_the_edge_can_take_a_row_more() {
+        let line = |n: usize, m: usize| format!("{}\t{}", "0".repeat(n), "0".repeat(m));
+        for (text, cols, apart) in [
+            (line(50, 50), 112, false), (line(50, 48), 54, false), (line(50, 50), 54, true), (line(50, 52), 54, true),
+            (line(50, 54), 54, false), (line(48, 48), 56, false), ("0".repeat(300), 54, false), (line(50, 0), 54, true),
+            (format!("{}\t{}", "字".repeat(25), "0".repeat(52)), 54, true),
+        ] {
+            assert_eq!(wraps_apart(&text, cols), apart, "{text:?} in {cols}");
+        }
+    }
 
     #[test]
     fn links_open_the_web_and_own_files_only() {

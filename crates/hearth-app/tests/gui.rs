@@ -2805,20 +2805,30 @@ fn gui_tabs_are_copied_as_tabs() {
 /// asks where the cursor is (fzf) must still draw in the right row.
 #[test]
 fn gui_tabs_that_wrap_do_not_put_a_program_in_the_wrong_row() {
+    tabs_that_wrap("");
+    // The width changes while a full-screen program hides them.
+    tabs_that_wrap("printf '\\033[?1049hfull'; read x; printf '\\033[?1049l'; ");
+}
+
+fn tabs_that_wrap(program: &str) {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    let sh = "for n in 44 46 48 50 52; do printf '%050d\\t%0*d\\n' 0 $n 0; done; printf 'prompt> '; read x; stty raw -echo; printf '\\033[6n'; IFS='[;' read -rsd R _ r c; printf \"\\033[${r};1HMARK\"; exec cat";
+    let sh = "for n in 44 46 48 50 52; do printf '%050d\\t%0*d\\n' 0 $n 0; done; printf 'prompt> '; PROGRAM read x; stty raw -echo; printf '\\033[6n'; IFS='[;' read -rsd R _ r c; printf \"\\033[${r};1HMARK\"; exec cat".replace("PROGRAM", program);
     let b = call(&c, "session.create", json!({"command": ["bash", "-c", sh]}))["block"].as_str().unwrap().to_string();
     let screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| pane_text(p, &b).contains("prompt>").then_some(()));
+    e.wait(&c, "attached", |p| pane_text(p, &b).contains(if program.is_empty() { "prompt>" } else { "full" }).then_some(()));
     e.act(&c, "split-right", json!({}));
     e.wait(&c, "split", |p| (p["panes"].as_object()?.len() == 2 && p["panes"][&b]["cols"].as_i64()? < 70).then_some(()));
     std::thread::sleep(Duration::from_millis(500));
     e.act(&c, "focus-left", json!({}));
     e.wait(&c, "focus", |p| (p["panes"][&b]["focused"] == true).then_some(()));
+    if !program.is_empty() {
+        screen.key(0xff0d, 0);
+        e.wait(&c, "the program gone", |p| pane_text(p, &b).contains("prompt>").then_some(()));
+    }
     screen.key(0xff0d, 0);
     e.wait(&c, "the mark below the prompt", |p| pane_text(p, &b).contains("prompt>\nMARK").then_some(()));
 }

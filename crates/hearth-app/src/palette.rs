@@ -181,8 +181,8 @@ pub fn selection_state() -> Option<Value> {
     OPEN.with(|o| {
         let o = o.borrow();
         let (dialog, list) = o.as_ref()?;
-        let in_search = dialog.focus().is_some_and(|f| f.is::<gtk::SearchEntry>() || f.ancestor(gtk::SearchEntry::static_type()).is_some());
-        Some(json!({"selected": list.selected_row().map(|r| r.index()), "search_focused": in_search}))
+        let search = dialog.focus().and_then(|f| f.ancestor(gtk::SearchEntry::static_type())).and_downcast::<gtk::SearchEntry>();
+        Some(json!({"selected": list.selected_row().map(|r| r.index()), "search_focused": search.is_some(), "typed": search.map(|s| s.text().to_string())}))
     })
 }
 
