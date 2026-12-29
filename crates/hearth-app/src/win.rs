@@ -157,8 +157,8 @@ struct Pane {
     resize_timer: Option<glib::SourceId>,
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
-    /// Another viewer had the size: old rows can be in other places than on the
-    /// server. Put right with a fresh screen (`stale`) when the user types here
+    /// Another viewer had the size, or tabs were wrapped again: old rows can be
+    /// in other places than on the server. Put right with a fresh screen (`stale`) when the user types here
     /// or takes the size, not before: that ends scrolling back and selecting.
     astray: bool,
     stale: bool,
@@ -2295,6 +2295,11 @@ impl Win {
                 if cut && p.sent_size == (cols, rows) && no_scrollback(&p.term) {
                     return w.attach(s, &id, false);
                 }
+                // VTE takes a tab to the next row whole, the server its blanks
+                // one by one: the rows below may not be the same ones.
+                let last = p.term.vadjustment().map_or(0.0, |a| a.upper()) as i64;
+                let (text, _) = p.term.text_range_format(vte::Format::Text, last - rows, 0, last, cols);
+                p.astray |= cols != p.sent_size.0 && text.is_some_and(|t| t.contains('\t'));
                 let mut params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
                 p.sent_size = (cols, rows);
                 if cut {

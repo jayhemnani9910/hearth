@@ -55,6 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On a slow link, a program that prints many short lines no longer ends the connection again and again, and Ctrl+C after a lot of output is heard after about 8 s at 1 Mbit/s, not a minute.
 - A server on another host stays stopped while a window is open on it, until Start it is pressed in one. `hearth --host ssh:… server stop` does not start one either, with the new version on that host.
 - Web addresses longer than 64 characters are links again.
+- After `ls` or other output with tabs and a split, fzf and others that ask for the cursor's place could draw over the wrong row.
 - Tabs stay tabs when a window is opened again: a line copied from a Makefile came with spaces.
 - Copy with nothing selected leaves the clipboard alone; it emptied it.
 - After `cd proj && vim`, a split or new tab opens in `proj`, also when the shell reports its directory.
