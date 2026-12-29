@@ -2198,9 +2198,11 @@ fn a_job_left_behind_does_not_hold_a_closed_terminal() {
     let threads = || std::fs::read_dir(format!("/proc/{}/task", d.child.as_ref().unwrap().id())).unwrap().count();
     let keep = call(&c, "session.create", json!({"command": ["cat"]}));
     let before = threads();
-    let v = call(&c, "window.create", json!({"session": keep["session"], "command": sh("setsid sleep 20 & echo up; cat")}));
+    let v = call(&c, "window.create", json!({"session": keep["session"], "command": sh("stty raw; setsid sleep 20 & echo up; sleep 20")}));
     let b = v["block"].as_str().unwrap();
     wait_text(&c, b, "up");
+    // More than fits: the rest waits for the program to read.
+    call(&c, "terminal.send_text", json!({"block": b, "text": "x".repeat(1 << 20)}));
     call(&c, "block.close", json!({"block": b}));
     let end = Instant::now() + Duration::from_secs(10);
     while threads() > before {

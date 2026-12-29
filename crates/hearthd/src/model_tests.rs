@@ -409,6 +409,10 @@ fn an_endless_string_or_accent_takes_no_memory() {
         feed(&mut m, "\u{301}".repeat(1000).as_bytes());
     }
     assert!(m.snapshot().len() < 1000);
+    // Also when the text goes on after them.
+    feed(&mut m, format!("a{}bcé\r\n", "\u{301}".repeat(5000)).as_bytes());
+    assert!(m.snapshot().len() < 1000);
+    assert!(m.capture_text(false, false).contains("bcé"));
     assert!(m.capture_text(false, false).contains("after\u{301}"));
 }
 

@@ -150,8 +150,50 @@ impl EventListener for Listener {
     }
 }
 
-/// Accents and joiners one character can carry; real text needs a handful.
-const MAX_ZEROWIDTH: usize = 32;
+/// Accents and joiners one character can carry; real text needs a handful, and
+/// the emulator keeps any number.
+const MAX_MARKS: usize = 32;
+
+/// Characters drawn over the one before: the general blocks, and Cyrillic,
+/// Hebrew and Arabic ones.
+fn is_mark(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5bd}' | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}'
+        | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{200b}'..='\u{200f}' | '\u{20d0}'..='\u{20ff}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// `text` without the marks over the limit; `run` counts those in a row and
+/// goes on in the next text.
+fn limit_marks(mut text: Vec<u8>, run: &mut usize) -> Vec<u8> {
+    if text.is_ascii() {
+        *run = 0;
+        return text;
+    }
+    let mut over = vec![];
+    let mut at = 0;
+    for chunk in text.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            *run = if is_mark(c) { *run + 1 } else { 0 };
+            if *run > MAX_MARKS {
+                over.push(at..at + c.len_utf8());
+            }
+            at += c.len_utf8();
+        }
+        at += chunk.invalid().len();
+    }
+    if !over.is_empty() {
+        let mut over = over.into_iter().peekable();
+        let mut i = 0;
+        text.retain(|_| {
+            let here = i;
+            i += 1;
+            while over.next_if(|r| r.end <= here).is_some() {}
+            !over.peek().is_some_and(|r| r.contains(&here))
+        });
+    }
+    text
+}
+
 /// Bytes of a title that are kept.
 const MAX_TITLE: usize = 4096;
 
@@ -184,6 +226,8 @@ pub struct Model {
     /// Tab stops by column once a program changed them (the emulator keeps
     /// its own copy private); None while they are the usual every 8.
     tabs: Option<Vec<bool>>,
+    /// Marks in a row so far (`limit_marks`).
+    marks: usize,
     pub cwd: Option<String>,
     /// This computer's name. A directory reported from another host (a shell
     /// inside ssh) means nothing here and is ignored.
@@ -213,6 +257,7 @@ impl Model {
             consumed: 0,
             scroll_region: None,
             tabs: None,
+            marks: 0,
             cwd: None,
             hostname: None,
             title: None,
@@ -314,32 +359,13 @@ impl Model {
         for p in pieces.drain(..) {
             match p {
                 Piece::Text(t) => {
+                    let t = limit_marks(t, &mut self.marks);
                     self.parser.advance(&mut self.term, &t);
-                    self.trim_zerowidth();
                 }
                 Piece::Seq(seq, raw) => self.apply_seq(&seq, &raw),
             }
         }
         self.pieces = pieces;
-    }
-
-    /// Endless accents on one character would grow it without limit.
-    fn trim_zerowidth(&mut self) {
-        let grid = self.term.grid_mut();
-        let p = grid.cursor.point;
-        for col in p.column.0.saturating_sub(2)..=p.column.0 {
-            let cell = &mut grid[p.line][Column(col)];
-            if cell.zerowidth().is_some_and(|z| z.len() > MAX_ZEROWIDTH) {
-                let keep = cell.zerowidth().unwrap()[..MAX_ZEROWIDTH].to_vec();
-                let mut new = Cell { extra: None, ..cell.clone() };
-                new.set_underline_color(cell.underline_color());
-                new.set_hyperlink(cell.hyperlink());
-                for c in keep {
-                    new.push_zerowidth(c);
-                }
-                *cell = new;
-            }
-        }
     }
 
     /// Runs `f` on the emulator showing its primary screen. The emulator keeps

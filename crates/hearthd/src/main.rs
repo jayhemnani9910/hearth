@@ -61,7 +61,7 @@ fn lock_state() -> Result<Option<std::fs::File>, String> {
     let file = paths::ensure_private_dir(&dir).and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path).or_else(|_| std::fs::File::open(&path)));
     // Not possible now (a full disk): saving says so, and tries again.
     let Ok(f) = file else { return Ok(None) };
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
         return Err(format!("another server saves its layout in {}", dir.display()));
     }
     Ok(Some(f))
@@ -261,7 +261,8 @@ fn main() {
     server.save_and_stop_saving();
     let _ = std::fs::remove_file(&socket);
     // The next server may start while this one ends its programs.
-    drop((lock, state_lock));
+    drop(state_lock);
+    drop(lock);
     // Exiting closes the PTY masters, which hangs up the programs; one that
     // ignores SIGHUP would outlive the server, so end each one here, waiting
     // out the SIGKILL that follows a SIGHUP (a stop has already sent it).

@@ -2373,5 +2373,5 @@ fn gui_a_tab_dropped_on_another_window_comes_back() {
     }
     e.act(&c, "test-tab-to-other-window", json!({"window": first}));
     std::thread::sleep(Duration::from_millis(500));
-    e.wait(&c, "the tab again", |p| (p["shown_tabs"] == 2 && p["tabs"][0]["window"] == first.as_str()).then_some(()));
+    e.wait(&c, "the tab again", |p| (p["log"].as_array()?.iter().any(|l| l == "moving a tab") && p["shown_tabs"] == 2 && p["tabs"][0]["window"] == first.as_str()).then_some(()));
 }

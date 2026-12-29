@@ -1258,7 +1258,7 @@ impl Win {
                 let block = d["seq"].as_u64().and_then(|seq| s.unacked.remove(&seq));
                 if d["delivered"] == false
                     && let Some(b) = block.filter(|b| s.panes.get(b).is_some_and(|p| p.exited.is_none())) {
-                        self.toast(s, &format!("{b} did not take the input: its program does not read"));
+                        self.toast(s, &format!("{b} did not take the last input"));
                     }
             }
             // The server checks this too, but another host's may not.
@@ -1511,7 +1511,10 @@ impl Win {
             }
         if typing && rebuilt && s.focus_block.is_none() {
             // Moving the panes moved the keyboard to one of them.
-            s.focus_block = self.focused_block(s).filter(|b| s.window_of_block(b) == self.focused_window(s));
+            let wid = self.focused_window(s);
+            // One that is zoomed hides the others.
+            let zoom = wid.as_ref().and_then(|w| s.window_view(w)).and_then(|w| w["zoom"].as_str().map(String::from));
+            s.focus_block = zoom.or_else(|| self.focused_block(s).filter(|b| s.window_of_block(b) == wid));
         }
         if let Some(b) = s.focus_block.take() {
             if s.panes.contains_key(&b) {
@@ -2359,6 +2362,7 @@ impl Win {
             "test-tab-to-other-window" if probe_path().is_some() && args["window"].as_str().is_some_and(|w| s.pages.contains_key(w)) => {
                 let other = WINDOWS.with(|ws| ws.borrow().iter().find(|(i, _)| *i != self.id).map(|(_, w)| w.ui.tab_view.clone()));
                 let mine = self.ui.tab_view.clone();
+                s.note("moving a tab".into());
                 glib::idle_add_local_once(move || mine.transfer_page(&mine.nth_page(0), &other.unwrap(), 0));
             }
             "test-form" if probe_path().is_some() => {

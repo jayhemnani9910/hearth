@@ -116,6 +116,26 @@ fn readable(f: &File, retired: &PipeReader, t: Option<Duration>) -> (bool, bool)
     (p[0].revents != 0, p[1].revents != 0)
 }
 
+/// Writes it all, however slowly the program reads. False when it is gone or
+/// the block was retired.
+fn write_until(f: &mut File, mut bytes: &[u8], retired: &PipeReader) -> bool {
+    while !bytes.is_empty() {
+        match f.write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let mut p = [(f.as_raw_fd(), libc::POLLOUT), (retired.as_raw_fd(), libc::POLLIN)].map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
+                unsafe { libc::poll(p.as_mut_ptr(), 2, -1) };
+                if p[1].revents != 0 {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// Debug builds only: panics on output containing `$HEARTH_TEST_PANIC_ON`,
 /// so tests can check that one failing terminal leaves the rest running.
 fn test_panic(bytes: &[u8]) {
@@ -148,7 +168,10 @@ impl Block {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let unread = Arc::new(AtomicUsize::new(0));
         let taken = unread.clone();
+        // Both ends below wait for the program and for the block's end.
+        unsafe { libc::fcntl(sp.master.as_raw_fd(), libc::F_SETFL, libc::fcntl(sp.master.as_raw_fd(), libc::F_GETFL) | libc::O_NONBLOCK) };
         let (retired, in_use) = std::io::pipe()?;
+        let retired2 = retired.try_clone()?;
         let mut model = Model::new(spec.cols, spec.rows, history);
         model.hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string());
         let block = Arc::new(Block {
@@ -184,7 +207,7 @@ impl Block {
         // model replies keep one order and never block the reader.
         std::thread::Builder::new().name(format!("pty-w-{id}")).spawn(move || {
             for buf in rx {
-                if writer.write_all(&buf).is_err() {
+                if !write_until(&mut writer, &buf, &retired2) {
                     break;
                 }
                 taken.fetch_sub(buf.len(), Ordering::Relaxed);
@@ -259,7 +282,7 @@ impl Block {
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => continue,
                 // EIO: every slave descriptor is closed.
                 Err(_) => break,
             };

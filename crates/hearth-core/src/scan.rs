@@ -598,7 +598,7 @@ mod tests {
     #[test]
     fn every_kind_of_query_is_dropped_and_nothing_else() {
         let mut f = QueryFilter::new();
-        for q in ["\x1bZ", "\x1b[c", "\x1b[>q", "\x1b[1x", "\x1b[?1;1;0S", "\x1b[1$w", "\x1b[1;1;1;1;2;2*y", "\x1b]10;?;?\x07", "\x1b]4;1;?;2;?\x07", "\x1b]4;1;?;2;#fff\x07"] {
+        for q in ["\x1b[>4;2m", "\x1b[>1u", "\x1b[=1u", "\x1b[<u", "\x1bZ", "\x1b[c", "\x1b[>q", "\x1b[1x", "\x1b[?1;1;0S", "\x1b[1$w", "\x1b[1;1;1;1;2;2*y", "\x1b]10;?;?\x07", "\x1b]4;1;?;2;?\x07", "\x1b]4;1;?;2;#fff\x07"] {
             assert_eq!(f.push(q.as_bytes()), b"", "{q:?}");
         }
         for s in ["\x1b[2S", "\x1b[s", "\x1b[u", "\x1b(Z", "\x1b]10;#ffffff\x07", "\x1b]4;1;#fff\x07", "\x1b[1;1;2;2$z", "\x1b[1;1H"] {
