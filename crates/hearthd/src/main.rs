@@ -99,6 +99,8 @@ fn main() {
         }
     }
 
+    hearthd::pty::raise_file_limit();
+
     // Handled, not blocked: a program that the config starts (`os.execute`)
     // would inherit that, and could not be ended.
     for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {

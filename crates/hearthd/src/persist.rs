@@ -171,6 +171,10 @@ pub fn restore(server: &Arc<Server>, saved: Saved) -> Result<usize, String> {
             match made {
                 Ok(b) => {
                     core.restored_from.insert(b.id.clone(), old.clone());
+                    // Until the shell is somewhere, which it may never be.
+                    if let Some(dir) = sb.and_then(|b| b.cwd.clone()) {
+                        core.saved_dirs.insert(b.id.clone(), dir);
+                    }
                     map.insert(old, b.id.clone());
                     count += 1;
                 }

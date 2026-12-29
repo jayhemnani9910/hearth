@@ -886,6 +886,17 @@ impl Win {
                 }
             }
         }
+        // VTE cuts rows off a full-screen program when the pane gets smaller,
+        // as under the banner of a lost connection, and the program draws them
+        // again only when it hears of another size. So such a pane does not go
+        // on from what it has. Known by its missing scrollback; what has one
+        // keeps its rows there, and its place in it.
+        for p in s.panes.values_mut().filter(|p| p.sub.is_none() && !p.attaching && p.term.is_mapped()) {
+            let resized = p.sent_size != (0, 0) && p.sent_size != (p.term.column_count(), p.term.row_count());
+            if resized && p.term.vadjustment().is_some_and(|a| a.upper() - a.lower() <= a.page_size()) {
+                p.generation.clear();
+            }
+        }
         // Attach panes once laid out, so the attach carries their real size.
         let ready: Vec<String> = s
             .panes

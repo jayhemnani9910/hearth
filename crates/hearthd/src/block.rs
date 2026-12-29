@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -72,6 +72,8 @@ pub struct Block {
     input: Mutex<Option<Sender<Vec<u8>>>>,
     /// Bytes the program has not read yet.
     unread: Arc<AtomicUsize>,
+    /// Someone has typed or sent something into it.
+    pub used: AtomicBool,
     /// Closed once the block is retired, which ends the reader: a program left
     /// in the background may hold the terminal long after.
     in_use: Mutex<Option<PipeWriter>>,
@@ -185,6 +187,7 @@ impl Block {
             master: Mutex::new(Some(sp.master)),
             input: Mutex::new(Some(tx)),
             unread,
+            used: AtomicBool::new(false),
             in_use: Mutex::new(Some(in_use)),
             inner: Mutex::new(Inner {
                 model,
@@ -305,7 +308,7 @@ impl Block {
                 if !replies.is_empty() {
                     // To a program that asks on and on and never reads.
                     if self.unread.load(Ordering::Relaxed) < MAX_UNREAD_REPLIES {
-                        self.write_input(replies);
+                        self.queue_input(replies);
                     }
                 }
             }
@@ -347,6 +350,11 @@ impl Block {
     /// False when there is no program left to read it, or it has not read a
     /// lot already.
     pub fn write_input(&self, bytes: Vec<u8>) -> bool {
+        self.used.store(true, Ordering::Relaxed);
+        self.queue_input(bytes)
+    }
+
+    fn queue_input(&self, bytes: Vec<u8>) -> bool {
         {
             let inner = self.inner.lk();
             if inner.exit.is_some() && inner.eof {

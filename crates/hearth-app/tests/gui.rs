@@ -10,10 +10,13 @@ mod screen;
 use hearth_core::conn::{Client, Incoming, Target};
 use screen::{Screen, ALT, CTRL, SHIFT};
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -614,6 +617,74 @@ fn rows_after_a_full_screen_program(mode: u32) {
     std::thread::sleep(Duration::from_millis(500));
     let p = e.probe(&c);
     assert_eq!(pane_text(&p, &b), server_text(&c, &b));
+}
+
+/// A way to the server that takes a moment each way, as one to another
+/// computer does, and can be cut.
+struct SlowLink(Arc<Mutex<Vec<UnixStream>>>);
+
+impl SlowLink {
+    fn new(at: PathBuf, server: PathBuf) -> SlowLink {
+        let listener = UnixListener::bind(at).unwrap();
+        let open = Arc::new(Mutex::new(vec![]));
+        let all = open.clone();
+        std::thread::spawn(move || {
+            for near in listener.incoming().flatten() {
+                let Ok(far) = UnixStream::connect(&server) else { continue };
+                all.lock().unwrap().extend([near.try_clone().unwrap(), far.try_clone().unwrap()]);
+                for (mut from, mut to) in [(near.try_clone().unwrap(), far.try_clone().unwrap()), (far, near)] {
+                    std::thread::spawn(move || {
+                        let mut buf = vec![0; 1 << 16];
+                        while let Ok(n @ 1..) = from.read(&mut buf) {
+                            std::thread::sleep(Duration::from_millis(50));
+                            if to.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        SlowLink(open)
+    }
+
+    fn cut(&self) {
+        for s in self.0.lock().unwrap().drain(..) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+#[test]
+fn gui_a_full_screen_program_is_whole_after_a_lost_connection() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    // Scrollback first: the program does not show it, but it is there. It
+    // draws once, as `less` does, and does not answer keys.
+    let full = "seq 1 200; printf '\\033[?1049h\\033[H'; for i in $(seq 1 $(($(stty size | cut -d' ' -f1) - 1))); do echo row $i; done; printf 'status line'; exec cat";
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", format!("read x; {full}")]}))["block"].as_str().unwrap().to_string();
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    // Without someone looking there is one frame a second, too few to see the
+    // banner come and go.
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    e.wait(&c, "the program", |p| pane_text(p, &b).contains("status line").then_some(()));
+    assert_same_screen(&mut e, &c, &b);
+    for _ in 0..2 {
+        let rows = e.probe(&c)["panes"][&b]["rows"].clone();
+        link.cut();
+        std::thread::sleep(Duration::from_millis(400));
+        e.wait(&c, "reconnected", |p| (p["connected"] == true && p["banner"].is_null() && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["rows"] == rows).then_some(()));
+        std::thread::sleep(Duration::from_millis(700));
+        assert_same_screen(&mut e, &c, &b);
+    }
 }
 
 #[test]

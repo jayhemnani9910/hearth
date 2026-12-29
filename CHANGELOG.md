@@ -24,8 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- After a restart, shells that ended at once (a mistake in `.bashrc`) closed all restored tabs, and the saved layout was gone for good. Such a terminal stays open and shows what the shell said.
+- With more than about 170 terminals (fewer with a low `ulimit -n`) no more could be opened, and those over the limit were lost on a restart.
 - A `font` that is not installed gave a proportional font; now it gives the monospace one.
 - After `less`, `vim` or `man`, a pane made narrower showed other rows than the server had, and others again when reopened.
+- After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.
 - After a dialog opened from the main menu, the keyboard stayed on the menu button instead of going back to the terminal.
 - A notification stayed on the desktop when its tab was looked at but another pane there had the keyboard.
 - Enter in the find bar ended the app when a script or another window had zoomed another pane over the one searched.

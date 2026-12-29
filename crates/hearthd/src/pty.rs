@@ -176,6 +176,9 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
             for sig in [libc::SIGPIPE, libc::SIGCHLD, libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGQUIT] {
                 libc::signal(sig, libc::SIG_DFL);
             }
+            if let Some(l) = FILES.get() {
+                libc::setrlimit(libc::RLIMIT_NOFILE, l);
+            }
             let empty: libc::sigset_t = std::mem::zeroed();
             libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
             // Wait for `prepare`, but not for ever.
@@ -205,6 +208,19 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     // We reap with waitpid ourselves; forget the std handle.
     std::mem::forget(child);
     Ok(Spawned { master, pid })
+}
+
+/// The limit on open files the server was started with, which programs get.
+static FILES: std::sync::OnceLock<libc::rlimit> = std::sync::OnceLock::new();
+
+/// Lets the server open as many files as it may: a terminal takes about six,
+/// and the usual limit of 1024 ends at some 170 of them.
+pub fn raise_file_limit() {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) } == 0 && l.rlim_cur < l.rlim_max {
+        let _ = FILES.set(l);
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &libc::rlimit { rlim_cur: l.rlim_max, ..l }) };
+    }
 }
 
 /// POSIX shell quoting for `-c` strings.

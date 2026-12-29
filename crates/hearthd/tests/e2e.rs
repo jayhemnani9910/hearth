@@ -1752,6 +1752,88 @@ fn a_layout_is_not_overwritten_when_no_shell_starts() {
 }
 
 #[test]
+fn a_layout_is_kept_when_the_restored_shells_end_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = saved_layout(|c, b, _| {
+        call(c, "block.split", json!({"block": b, "direction": "right"}));
+        call(c, "session.create", json!({"name": "other"}));
+    });
+    let shell = dir.join("ending-shell");
+    std::fs::write(&shell, "#!/bin/sh\necho my-bashrc: line 3: oops\nexit 1\n").unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn leaves(n: &Value, out: &mut Vec<String>) {
+        match n {
+            Value::Object(m) => m.iter().for_each(|(k, v)| match v.as_str() {
+                Some(b) if k == "block" => out.push(b.to_string()),
+                _ => leaves(v, out),
+            }),
+            Value::Array(a) => a.iter().for_each(|v| leaves(v, out)),
+            _ => {}
+        }
+    }
+    // The terminals of each session, in the order of the sessions.
+    let panes = |c: &Client| -> Vec<Vec<String>> {
+        let all = call(c, "session.bootstrap", json!({"subscribe": false}));
+        all["sessions"].as_array().unwrap().iter().map(|s| {
+            let mut found = vec![];
+            s["windows"].as_array().unwrap().iter().for_each(|w| leaves(&w["layout"], &mut found));
+            found
+        }).collect()
+    };
+    let counts = |c: &Client| panes(c).iter().map(Vec::len).collect::<Vec<_>>();
+    // Twice: the second start reads what the first one saved.
+    for _ in 0..2 {
+        let mut d = Daemon::start_with(dir.clone(), None, &[], &[("SHELL", shell.to_str().unwrap())]);
+        let (c, _rx) = d.client();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(counts(&c), [2, 1]);
+        let b = panes(&c)[0][0].clone();
+        assert!(call(&c, "terminal.capture", json!({"block": b}))["content"].as_str().unwrap().contains("oops"));
+        drop(c);
+        d.stop(libc::SIGTERM);
+        std::mem::forget(d);
+    }
+    // With the mistake put right all is back, in its directory, and a shell
+    // that someone ends goes as always.
+    let d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    assert_eq!(counts(&c), [2, 1]);
+    let b = panes(&c)[0][0].clone();
+    assert_eq!(call(&c, "block.info", json!({"block": b}))["cwd"]["process"], dir.join("work").to_str().unwrap());
+    call(&c, "terminal.send_text", json!({"block": b, "text": "exit\r"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while counts(&c) != [1, 1] {
+        assert!(Instant::now() < deadline, "still there after exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_low_limit_on_open_files_is_no_limit_on_terminals() {
+    let dir = Daemon::dir();
+    let server = format!("ulimit -Sn 100; exec '{}' --no-persist", bin("hearthd").display());
+    let mut child = Command::new("bash").args(["-c", &server]).envs(Daemon::env_for(&dir)).stderr(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let c = loop {
+        if let Ok((c, _rx)) = Client::connect(&Target::Unix(dir.join("s.sock")), "app", "e2e") {
+            break c;
+        }
+        assert!(Instant::now() < deadline, "no server");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut last = String::new();
+    for _ in 0..30 {
+        last = new_session(&c, sh("echo limit $(ulimit -Sn).; sleep 60"));
+    }
+    // Programs get the limit the server was started with.
+    wait_text(&c, &last, "limit 100.");
+    drop(c);
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_failed_save_is_tried_again() {
     let dir = Daemon::dir();
     let d = Daemon::start(dir.clone(), None, &[]);

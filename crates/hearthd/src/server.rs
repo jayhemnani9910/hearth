@@ -275,7 +275,11 @@ impl Server {
                 Self::emit(&mut core, "terminal.exit", json!({"block": id, "code": info.code, "signal": info.signal}));
                 // While stopping, programs end because the server does: keep the
                 // layout, so clients do not drop the session before reconnecting.
-                if core.close_on_exit.contains(&id) && !self.stop.load(Ordering::Relaxed) {
+                // The same for a restored shell that ended by itself, which is
+                // a mistake in its start-up files: with all of them closed the
+                // saved layout would be gone, and what the shell said too.
+                let failed_start = core.restored_from.contains_key(&id) && core.blocks.get(&id).is_some_and(|b| !b.used.load(Ordering::Relaxed));
+                if core.close_on_exit.contains(&id) && !failed_start && !self.stop.load(Ordering::Relaxed) {
                     Self::retire_block(&mut core, &id);
                 }
             }
