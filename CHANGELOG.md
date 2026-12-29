@@ -11,13 +11,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `font`, `foreground`, `background` and `palette` settings in config.lua.
 - `restore_text = true` in config.lua brings back what terminals showed after the server is restarted.
 - The package completes `hearth` commands, options and terminal ids in bash.
-- Ctrl+click opens web addresses in plain text too, not only links a program marked (OSC 8).
+- Ctrl+click opens web addresses in plain text too, not only links a program marked (OSC 8). A program that uses the mouse does not get that click.
 - Files dropped on a terminal are typed as their paths.
 - Actions in config.lua are told which terminal, tab and session they were run in (`ctx.block`, `ctx.window`, `ctx.session`).
 - `hearth attach --detach KEY` sets the key that detaches, for programs that need Ctrl-].
 
 ### Changed
 
+- `hearth --host ssh:…` ends with 7 (no server) when ssh fails, not with 6 (rejected).
+- In config.lua, `true` or `false` in a `command` list and `block.own` from an action are errors; the first was dropped without a word, the second did nothing useful.
 - Each terminal runs in a systemd scope of its own (`hearth-*.scope`), so systemd no longer ends the server and all other terminals when a program in one runs out of memory.
 - Closing a pane asks first when a program is running in it.
 - All windows are one process. Running `hearth-app` again opens a window in it.
@@ -157,7 +159,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Shortcuts work while a layout without Latin letters is on (Ctrl+Shift+C with a Russian or Gujarati layout).
 - Refused tailnet peers could each hold a server thread for as long as they liked.
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
-- Ctrl+Home and Ctrl+End changed the tab instead of reaching the program.
+- Ctrl+Home and Ctrl+End, also with Shift, changed or moved the tab instead of reaching the program.
 - Escape did not close the command palette.
 - A program that switched to the full-screen view and back over and over, with a long history, held up every terminal and command for many seconds.
 - An escape string that never ends (`printf '\033]'; cat big.log`), or endless accents on one character, grew the server's memory without limit.
