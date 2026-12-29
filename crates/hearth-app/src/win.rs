@@ -110,6 +110,8 @@ pub struct Win {
     late: RefCell<std::collections::VecDeque<Late>>,
     /// A key press is being handled.
     in_key: Cell<bool>,
+    /// Pressed while a dialog opens, see `hold_key`.
+    held: RefCell<Vec<gdk::Event>>,
     id: u32,
     /// Keystrokes in arrival order, sent by `flush_input`.
     outbox: RefCell<std::collections::VecDeque<(String, Vec<u8>)>>,
@@ -411,6 +413,7 @@ impl Win {
             awaits: Cell::new(0),
             late: RefCell::default(),
             in_key: Cell::new(false),
+            held: RefCell::default(),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             outbox: RefCell::default(),
             st: RefCell::new(State {
@@ -544,6 +547,14 @@ impl Win {
             let entries = other.then(|| gtk::prelude::WidgetExt::display(&w.ui.window).map_keycode(code)).flatten().unwrap_or_default();
             let latin = ascii_key(entries.iter().map(|(k, key)| (k.level(), *key))).and_then(|k| chord_from(k, mods));
             w.press_chord(chord, latin)
+        });
+        ui.window.add_controller(keys);
+        // No limit: a dialog keeps its keys from the window otherwise.
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).propagation_limit(gtk::PropagationLimit::None).build();
+        let w = Rc::downgrade(self);
+        keys.connect_key_pressed(move |k, _, _, _| {
+            let held = w.upgrade().zip(k.current_event()).is_some_and(|(w, e)| w.hold_key(e));
+            if held { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         });
         ui.window.add_controller(keys);
 
@@ -822,6 +833,33 @@ impl Win {
                 self.ui.search_entry.add_css_class("error");
             }
         }
+    }
+
+    /// A dialog shows what is in it two frames after it opens, and until then
+    /// nothing has the keyboard: what is typed would be lost. Holds the key and
+    /// has it come again once the dialog can take it.
+    fn hold_key(self: &Rc<Win>, key: gdk::Event) -> bool {
+        let opens = |w: &Win| w.ui.window.visible_dialog().and_then(|d| d.child()).is_some_and(|c| !c.is_mapped());
+        let first = self.held.borrow().is_empty();
+        if first && !opens(self) {
+            return false;
+        }
+        self.held.borrow_mut().push(key);
+        if first {
+            let w = Rc::downgrade(self);
+            self.ui.window.add_tick_callback(move |window, _| {
+                let Some(w) = w.upgrade() else { return glib::ControlFlow::Break };
+                if opens(&w) {
+                    return glib::ControlFlow::Continue;
+                }
+                for key in w.held.take() {
+                    #[allow(deprecated)]
+                    gtk::prelude::WidgetExt::display(window).put_event(key);
+                }
+                glib::ControlFlow::Break
+            });
+        }
+        true
     }
 
     pub fn press_chord(self: &Rc<Win>, chord: Chord, latin: Option<Chord>) -> glib::Propagation {

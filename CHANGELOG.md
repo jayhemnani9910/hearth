@@ -161,6 +161,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Escape on "Close this pane?" or "Close this tab?" closed it and ended its programs. It now cancels.
 - Ctrl+Home and Ctrl+End, also with Shift, changed or moved the tab instead of reaching the program.
 - Escape did not close the command palette.
+- What was typed right after the command palette, the session list or a rename box opened was lost.
 - A program that switched to the full-screen view and back over and over, with a long history, held up every terminal and command for many seconds.
 - An escape string that never ends (`printf '\033]'; cat big.log`), or endless accents on one character, grew the server's memory without limit.
 - Reattaching to a full-screen program over a very long history lost all of that history; now only the oldest part is left out.

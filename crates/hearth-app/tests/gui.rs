@@ -2810,6 +2810,33 @@ fn gui_tabs_that_wrap_do_not_put_a_program_in_the_wrong_row() {
     tabs_that_wrap("printf '\\033[?1049hfull'; read x; printf '\\033[?1049l'; ");
 }
 
+/// A dialog shows its content two frames after it opens. What is typed until
+/// then belongs to it.
+#[test]
+fn gui_what_is_typed_while_a_dialog_opens_goes_there() {
+    let mut e = Env::new(Some("hearth.bind('alt+j', 'switch-session') hearth.bind('alt+r', 'rename-tab')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"name": "one", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let b = call(&c, "session.create", json!({"name": "two", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--session", "one"]);
+    e.wait_app(&c);
+    for (to, name) in [(&a, "one"), (&b, "two"), (&a, "one"), (&b, "two")] {
+        e.wait(&c, "a session", |p| p["panes"].as_object()?.values().any(|x| x["sub"].is_u64() && x["focused"] == true).then_some(()));
+        if e.probe(&c)["panes"][to].is_object() {
+            continue;
+        }
+        let keys: Vec<(u32, i32)> = name.chars().map(|c| (c as u32, 0)).collect();
+        screen.typed_at_once(&[&[('j' as u32, ALT)], &keys[..], &[(0xff0d, 0)]].concat());
+        e.wait(&c, "the session typed", |p| (p["panes"][to].is_object() && p["dialog"] == false).then_some(()));
+    }
+    // Every dialog, not only this one.
+    e.wait(&c, "the pane", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    screen.typed_at_once(&[('r' as u32, ALT), ('x' as u32, 0), ('y' as u32, 0), (0xff0d, 0)]);
+    e.wait(&c, "the tab's name", |p| (p["tabs"][0]["title"] == "xy" && p["dialog"] == false).then_some(()));
+}
+
 /// Nothing is fetched from the server when the rows are the same ones: with a
 /// long history on a slow link the first key would wait for it.
 #[test]
