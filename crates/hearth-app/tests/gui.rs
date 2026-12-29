@@ -544,6 +544,25 @@ fn gui_what_is_typed_into_a_new_tab_at_once_arrives() {
 }
 
 #[test]
+fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
+    let mut e = Env::new(Some("hearth.set{ font = 'Monospace 13' }\n"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let cell = |p: &Value| p["panes"][&b]["cell"].clone();
+    let mono = e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then(|| cell(p)));
+    for font in ["No Such Font Anywhere 13", "13"] {
+        std::fs::write(e.dir.join("cfg/config.lua"), format!("hearth.set{{ font = '{font}' }}")).unwrap();
+        call(&c, "config.reload", json!({}));
+        let family = font.trim_end_matches("13").trim();
+        let got = e.wait(&c, "the new font", |p| p["panes"][&b]["font"].as_str().filter(|f| f.starts_with(family) && *f != "Monospace 13").map(|_| cell(p)));
+        assert_eq!(got, mono, "{font}");
+    }
+}
+
+#[test]
 fn gui_the_tab_bar_starts_at_the_tab_that_is_shown() {
     let mut e = Env::new(None);
     e.start_daemon();

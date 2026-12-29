@@ -20,7 +20,7 @@ hearth.set{
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `font` | the desktop's monospace font | family and size, `"JetBrains Mono 11"` |
+| `font` | the desktop's monospace font | family and size, `"JetBrains Mono 11"`; one that is not installed gives the monospace font |
 | `foreground`, `background` | follow the light or dark style | `"#rrggbb"` |
 | `palette` | VTE's | 16 colors `"#rrggbb"`: black, red, green, yellow, blue, magenta, cyan, white, then the bright ones |
 | `history` | `10000` | lines of scrollback per terminal, up to 1000000 |

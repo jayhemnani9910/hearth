@@ -2613,7 +2613,16 @@ impl State {
         let rgba = |c: &String| gdk::RGBA::parse(c.as_str()).unwrap_or(gdk::RGBA::BLACK);
         let palette: Vec<gdk::RGBA> = palette.iter().map(rgba).collect();
         term.set_colors(Some(&rgba(&fg)), Some(&rgba(&bg)), &palette.iter().collect::<Vec<_>>());
-        let font = self.local["settings"]["look"]["font"].as_str().map(gtk::pango::FontDescription::from_string);
+        let font = self.local["settings"]["look"]["font"].as_str().map(|f| {
+            let mut font = gtk::pango::FontDescription::from_string(f);
+            // One that is not installed becomes some proportional font otherwise.
+            match font.family().map(|f| f.to_string()) {
+                Some(f) if f.eq_ignore_ascii_case("monospace") => {}
+                Some(f) => font.set_family(&format!("{f},monospace")),
+                None => font.set_family("monospace"),
+            }
+            font
+        });
         term.set_font(font.as_ref());
     }
 
