@@ -290,8 +290,8 @@ struct Desk {
     told: HashMap<String, Vec<Value>>,
     /// Notifications sent (shown by the test probe).
     sent: u64,
-    /// On the desktop: whether it asks the user for something, and its text.
-    shown: BTreeMap<String, (bool, String)>,
+    /// On the desktop: the report, or null for a message, and the text.
+    shown: BTreeMap<String, (Value, String)>,
 }
 
 thread_local! {
@@ -1323,7 +1323,7 @@ impl Win {
                 let title = d["title"].as_str().filter(|t| !t.is_empty()).map(String::from);
                 let body = d["body"].as_str().filter(|b| !b.is_empty()).map(String::from);
                 if first {
-                    self.notify(s, &block, "notify", title, body);
+                    self.notify(s, &block, Value::Null, title, body);
                 }
             }
             "terminal.status" => {
@@ -1366,14 +1366,15 @@ impl Win {
                 }
                 if let Some(p) = s.subs.get(&sub).and_then(|b| s.panes.get_mut(b)) {
                     p.pty = grid_size(d);
-                    p.owner = d["owner"].as_str().map(String::from);
+                    let was = std::mem::replace(&mut p.owner, d["owner"].as_str().map(String::from));
                     refresh_pane_header(p, &s.client_id);
-                    // Another viewer's size: rows go and come back here as
-                    // they do on the server.
-                    let (cols, rows) = (p.pty.0 as i64, p.pty.1 as i64);
-                    if p.owner.as_ref() != Some(&s.client_id) && cols > 1 && rows > 1 && p.term.is_mapped() {
-                        p.term.set_size(cols, rows);
-                        p.term.queue_resize();
+                    // Rows went and came back on the server while another
+                    // viewer had the size, but not here: a fresh screen, as
+                    // soon as it is in sight.
+                    let ours = |o: &Option<String>| o.as_ref() == Some(&s.client_id);
+                    if was.is_some() && !ours(&was) && ours(&p.owner) {
+                        p.generation.clear();
+                        p.want_attach = true;
                     }
                 }
             }
@@ -1451,11 +1452,14 @@ impl Win {
         }
         let (news, answered) = DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
-            let answered: Vec<_> = desk.shown.iter().filter(|(b, (asks, _))| *asks && now.get(*b).is_none_or(|x| x.0 != "blocked")).map(|(b, _)| b.clone()).collect();
+            let answered: Vec<_> = desk.shown.iter().filter(|(b, (r, _))| r["state"] == "blocked" && now.get(*b).is_none_or(|x| x.0 != "blocked")).map(|(b, _)| b.clone()).collect();
             let was = std::mem::take(&mut desk.told);
             let mut news = vec![];
             for (b, (state, mut reports)) in now {
-                let known = |r: &Value| old || was.get(&b).is_some_and(|w| w.contains(r));
+                // Said again, or with progress, while the desktop shows it.
+                let same = |x: &Value, r: &Value| ["id", "state", "kind", "app", "msg"].iter().all(|k| x[*k] == r[*k]);
+                let on_desktop = |r: &Value| desk.shown.get(&b).is_some_and(|(x, _)| same(x, r));
+                let known = |r: &Value| old || was.get(&b).is_some_and(|w| w.iter().any(|x| x == r || on_desktop(r) && same(x, r)));
                 // The reports behind the state name the agent and say why.
                 let new = reports.iter().filter(|r| r["state"] == *state && !known(r)).max_by_key(|r| r["n"].as_u64());
                 if let Some(r) = new.filter(|_| matches!(&*state, "blocked" | "error" | "done")) {
@@ -1472,11 +1476,12 @@ impl Win {
         }
         for (b, r) in news {
             let text = |k: &str| r[k].as_str().filter(|t| !t.is_empty()).map(String::from);
-            self.notify(s, &b, r["state"].as_str().unwrap_or(""), text("app"), text("msg"));
+            let (app, msg) = (text("app"), text("msg"));
+            self.notify(s, &b, r, app, msg);
         }
     }
 
-    fn notify(self: &Rc<Win>, s: &mut State, block: &str, summary: &str, app: Option<String>, msg: Option<String>) {
+    fn notify(self: &Rc<Win>, s: &mut State, block: &str, report: Value, app: Option<String>, msg: Option<String>) {
         let Some(sid) = s.session_of_block(block) else { return };
         // A click on it goes to the window that shows its session.
         let mut to = (s.session.as_ref() != Some(&sid), self.id);
@@ -1494,18 +1499,12 @@ impl Win {
             Some(p) => pane_title(&p.info, block),
             None => pane_title(&s.sessions[&sid]["blocks"][block], block),
         });
-        let head = match summary {
-            "notify" => title,
-            "blocked" => format!("{title} needs your attention"),
-            "error" => format!("{title} reported an error"),
+        let head = match report["state"].as_str() {
+            None => title,
+            Some("blocked") => format!("{title} needs your attention"),
+            Some("error") => format!("{title} reported an error"),
             _ => format!("{title} is done"),
         };
-        // The same is on the desktop already: said again, or with progress.
-        let text = format!("{head}{}", msg.as_ref().map(|m| format!(" | {m}")).unwrap_or_default());
-        let entry = (summary == "blocked", text);
-        if summary != "notify" && DESKS.with_borrow(|d| d.get(&s.host).is_some_and(|d| d.shown.get(block) == Some(&entry))) {
-            return;
-        }
         let n = gio::Notification::new(&head);
         if let Some(m) = &msg {
             n.set_body(Some(m));
@@ -1514,10 +1513,11 @@ impl Win {
         if let Some(app) = self.ui.window.application() {
             app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
+        let text = format!("{head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default());
         DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
             desk.sent += 1;
-            desk.shown.insert(block.to_string(), entry);
+            desk.shown.insert(block.to_string(), (report, text));
         });
     }
 

@@ -3400,6 +3400,11 @@ fn gui_the_same_thing_is_told_once() {
     told("said again", &["state=blocked:app=deploy"; 5], 1);
     told("with progress", &["state=blocked:app=deploy:progress=10", "state=blocked:app=deploy:progress=20"], 0);
     told("done, said again", &["state=clear", "state=done", "state=done"], 1);
+    told("and done with the next task", &["state=working", "state=done"], 1);
+    told("a message in between", &["state=clear", "state=blocked", "state=blocked"], 1);
+    call(&c, "terminal.send_text", json!({"block": b, "text": "state=blocked\\033\\\\\\033]9;hello\r"}));
+    std::thread::sleep(Duration::from_millis(200));
+    told("and the question again", &["state=blocked"], 2);
     // An old error behind the questions of another helper is not news.
     let ask = ["state=blocked:id=x/2", "state=idle:id=x/2"];
     told("an error, and three questions", &[&["state=clear", "state=error:id=x/1"][..], &ask, &ask, &ask].concat(), 4);
@@ -3412,20 +3417,43 @@ fn gui_a_shell_has_the_rows_of_the_server_after_another_viewer_had_the_size() {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 100; printf '\\033[H\\033[J'; echo top; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 100; printf '\\033[H\\033[J'; echo top; exec cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
     let _screen = Screen::new(e.display);
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     let size = e.wait(&c, "the app's size", |p| (p["panes"][&b]["owner"].is_string() && pane_text(p, &b).contains("top")).then(|| p["panes"][&b]["pty"].clone()));
-    let sub = call(&c, "terminal.attach", json!({"block": b, "cols": 80, "rows": 20}))["sub"].clone();
-    call(&c, "block.own", json!({"block": b, "mode": "take"}));
-    call(&c, "terminal.resize", json!({"sub": sub, "cols": 80, "rows": 20}));
-    e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"] == json!([80, 20])).then_some(()));
-    std::thread::sleep(Duration::from_millis(500));
-    e.act(&c, "test-type", json!({"text": "x"}));
-    e.wait(&c, "the app's size again", |p| (p["panes"][&b]["pty"] == size).then_some(()));
-    std::thread::sleep(Duration::from_millis(500));
-    assert_same_screen(&mut e, &c, &b);
+    let other = call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let at = |e: &mut Env, b: &str| e.wait(&c, b, |p| (p["panes"][b]["sub"].is_u64() && p["panes"][b]["focused"] == true).then_some(()));
+    e.act(&c, "next-tab", json!({}));
+    at(&mut e, &other);
+    // In sight, and in a tab that is not.
+    for hidden in [false, true] {
+        if !hidden {
+            e.act(&c, "prev-tab", json!({}));
+            at(&mut e, &b);
+        }
+        let sub = call(&c, "terminal.attach", json!({"block": b, "cols": 80, "rows": 20}))["sub"].clone();
+        call(&c, "block.own", json!({"block": b, "mode": "take"}));
+        for rows in [20, 16, 24] {
+            call(&c, "terminal.resize", json!({"sub": sub, "cols": 80, "rows": rows}));
+            e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"] == json!([80, rows])).then_some(()));
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if hidden {
+            // It goes, and the size comes back by itself.
+            call(&c, "terminal.detach", json!({"sub": sub}));
+            std::thread::sleep(Duration::from_millis(300));
+            e.act(&c, "prev-tab", json!({}));
+            at(&mut e, &b);
+        }
+        e.act(&c, "test-type", json!({"text": "x"}));
+        e.wait(&c, "the app's size again", |p| (p["panes"][&b]["pty"] == size && p["panes"][&b]["note"] == "").then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_same_screen(&mut e, &c, &b);
+        e.act(&c, "next-tab", json!({}));
+        at(&mut e, &other);
+    }
 }
 
 /// Random numbers that are the same for the same seed.
