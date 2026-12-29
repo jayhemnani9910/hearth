@@ -7,6 +7,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use crate::sync::Lock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -77,12 +79,23 @@ fn pipe() -> io::Result<(File, File)> {
 /// Whether it is a directory that answers. One on a network drive that is gone
 /// can block for ever, and the whole server with it.
 fn reachable_dir(dir: &std::path::Path) -> bool {
+    /// Asked and not answered yet: not asked again.
+    static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    if ASKED.lk().iter().any(|d| d == dir) {
+        return false;
+    }
+    ASKED.lk().push(dir.to_path_buf());
     let (tx, rx) = std::sync::mpsc::channel();
-    let dir = dir.to_path_buf();
+    let d = dir.to_path_buf();
     let asked = std::thread::Builder::new().spawn(move || {
-        let _ = tx.send(dir.is_dir());
+        let there = d.is_dir();
+        ASKED.lk().retain(|x| *x != d);
+        let _ = tx.send(there);
     });
-    asked.is_ok() && rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
+    if asked.is_err() {
+        ASKED.lk().retain(|x| x != dir);
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
 }
 
 /// Starts the program of `spec`. `prepare` gets its pid before it runs.

@@ -211,7 +211,7 @@ fn newest_lines(text: String, start: &str) -> (String, bool) {
 }
 
 fn sent(delivered: bool) -> Result<Value, ApiError> {
-    if delivered { ok() } else { Err(ApiError::new(code::FAILED, "the terminal has ended")) }
+    if delivered { ok() } else { Err(ApiError::new(code::FAILED, "the terminal has ended, or its program does not read its input")) }
 }
 
 impl Server {

@@ -57,7 +57,8 @@ extern "C" fn on_signal(sig: i32) {
 fn lock_state() -> Result<Option<std::fs::File>, String> {
     use std::os::fd::AsRawFd;
     let dir = paths::state_dir();
-    let file = paths::ensure_private_dir(&dir).and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(dir.join("lock")));
+    let path = dir.join("lock");
+    let file = paths::ensure_private_dir(&dir).and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path).or_else(|_| std::fs::File::open(&path)));
     // Not possible now (a full disk): saving says so, and tries again.
     let Ok(f) = file else { return Ok(None) };
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {

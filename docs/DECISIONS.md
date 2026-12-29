@@ -65,9 +65,11 @@ bytes, and require identical state. The tests split at every byte offset.
   3. registers the viewer.
 - Nothing can interleave with those steps, so every byte after `S` is
   delivered exactly once.
-- The primary screen is cached when the alternate screen is entered, because
-  the emulator does not show it while the alternate is active. Only a resize
-  can change it then; those are replayed on a scratch emulator.
+- The emulator keeps the primary screen to itself while the alternate one is
+  shown. A snapshot has it swap the two for a moment.
+- An escape string over 3 MiB is dropped up to its end. Its start is gone, so a
+  snapshot taken inside one is followed by the start of a string that nobody
+  knows, which swallows the rest in the viewer too.
 
 ## D5. Reply authority
 
@@ -111,7 +113,9 @@ attached client can never send a second answer.
 ## D9. Persistence
 
 - Layout is saved atomically to `$XDG_STATE_HOME/hearth/state.json`
-  (schema 1), and the previous version is kept as `state.prev.json`.
+  (schema 1), and the previous version is kept as `state.prev.json`. A server
+  holds `lock` next to it; a second one with the same directory does not
+  restore or save.
 - After a server restart the layout comes back with **new** shells in the
   saved directories, labelled `restored_from`. Commands are not re-run, so
   command lines and titles are not saved (they can hold secrets).

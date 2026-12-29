@@ -93,7 +93,7 @@ connection's Data frames:
 - `terminal.resized` `{sub, cols, rows, owner, offset}`
 - `terminal.lost` `{sub}`: the viewer fell behind. Re-attach.
 - `input.ack` `{sub, seq, delivered}`: `delivered` is false when the program
-  has ended.
+  has ended, or left 64 MiB of input unread.
 - `client.action` `{action, args}`: sent only to apps with Remote Control
   enabled.
 

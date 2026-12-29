@@ -205,6 +205,14 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
             }
         }
         done.store(true, Ordering::Relaxed);
+        // The output may go to something that no longer reads.
+        let (tty, code) = (raw.0, code.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(LINK_TIMEOUT * 2 + Duration::from_secs(1));
+            drop(Raw(tty));
+            let sig = SIGNAL.load(Ordering::Relaxed);
+            std::process::exit(if sig == 0 { code.load(Ordering::Relaxed) } else { 128 + sig });
+        });
     });
     drop(raw);
     // Leave our own terminal sane: main screen, cursor visible, modes off (also

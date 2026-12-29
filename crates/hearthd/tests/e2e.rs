@@ -2298,3 +2298,14 @@ fn cli_lua_scripts_get_their_arguments_as_typed() {
     let out = Command::new(bin("hearth")).arg("send").arg(std::ffi::OsStr::from_bytes(b"\xff")).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn input_a_program_never_reads_is_refused_at_some_point() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("stty raw -echo; echo up; sleep 60"));
+    wait_text(&c, &b, "up");
+    let text = "x".repeat(4 << 20);
+    let sent = (0..40).take_while(|_| c.call("terminal.send_text", json!({"block": b, "text": text})).is_ok()).count();
+    assert!((10..30).contains(&sent), "{sent}");
+}

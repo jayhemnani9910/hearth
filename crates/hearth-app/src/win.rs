@@ -1255,9 +1255,11 @@ impl Win {
                 }
             }
             "input.ack" => {
-                if let Some(seq) = d["seq"].as_u64() {
-                    s.unacked.remove(&seq);
-                }
+                let block = d["seq"].as_u64().and_then(|seq| s.unacked.remove(&seq));
+                if d["delivered"] == false
+                    && let Some(b) = block.filter(|b| s.panes.get(b).is_some_and(|p| p.exited.is_none())) {
+                        self.toast(s, &format!("{b} did not take the input: its program does not read"));
+                    }
             }
             // The server checks this too, but another host's may not.
             "client.action" if !s.remote_control => s.note("refused an action: remote control is off".into()),
@@ -1337,7 +1339,8 @@ impl Win {
         }
         let Some(wid) = s.window_of_block(block) else { return false };
         let selected = self.ui.tab_view.selected_page().map(|p| p.child());
-        s.pages.get(&wid).is_some_and(|p| Some(p.holder.clone().upcast::<gtk::Widget>()) == selected)
+        // Another pane may be zoomed over it.
+        s.panes.get(block).is_some_and(|p| p.term.is_mapped()) && s.pages.get(&wid).is_some_and(|p| Some(p.holder.clone().upcast::<gtk::Widget>()) == selected)
     }
 
     // ------------------------------------------------------------- layout

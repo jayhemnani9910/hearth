@@ -342,7 +342,7 @@ fn main() {
         }
     }
     // What follows a script is for the script.
-    if raw.first().is_some_and(|c| c == "lua") && raw.get(1).is_some_and(|a| !matches!(a.as_str(), "-h" | "--help" | "--")) {
+    if raw.first().is_some_and(|c| c == "lua") && raw.get(1).is_some_and(|a| !a.starts_with('-')) {
         forget_own_terminal_elsewhere(&args.host);
         let (c, rx) = connect(&args.host, "cli");
         exit(script::run(c, rx, &raw[1..]));
