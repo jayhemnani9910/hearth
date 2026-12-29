@@ -71,8 +71,14 @@ pub struct Args {
 }
 
 pub fn die(code_: i32, msg: impl std::fmt::Display) -> ! {
-    eprintln!("hearth: {msg}");
+    eprintln!("hearth: {}", plain(&msg.to_string(), true));
     exit(code_)
+}
+
+/// Text from elsewhere (names, folders, messages) without control characters,
+/// which the terminal would act on. `lines`: may have several lines.
+fn plain(s: &str, lines: bool) -> String {
+    s.chars().map(|c| if c.is_control() && !(lines && matches!(c, '\n' | '\t')) { '\u{fffd}' } else { c }).collect()
 }
 
 pub fn put(text: std::fmt::Arguments) {
@@ -273,10 +279,10 @@ fn ls(args: &Args, c: &Client) {
         outln!("no sessions");
     }
     for s in sessions {
-        outln!("{} {}", s["id"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or(""));
+        outln!("{} {}", s["id"].as_str().unwrap_or(""), plain(s["name"].as_str().unwrap_or(""), false));
         for w in s["windows"].as_array().into_iter().flatten() {
             let active = if w["id"] == s["active_window"] { "*" } else { " " };
-            outln!("  {active}{} {}", w["id"].as_str().unwrap_or(""), w["name"].as_str().unwrap_or(""));
+            outln!("  {active}{} {}", w["id"].as_str().unwrap_or(""), plain(w["name"].as_str().unwrap_or(""), false));
             let mut leaves = vec![];
             collect_leaves(&w["layout"], &mut leaves);
             for b in leaves {
@@ -290,7 +296,8 @@ fn ls(args: &Args, c: &Client) {
                     (Value::Null, signal) => format!(" (killed by signal {signal})"),
                     (code, _) => format!(" (exited {code})"),
                 };
-                outln!("    {focus}{b} {}x{} pid {} {name} {cwd}{st}{ex}", info["cols"], info["rows"], info["pid"]);
+                let what = plain(&format!("{name} {cwd}{st}"), false);
+                outln!("    {focus}{b} {}x{} pid {} {what}{ex}", info["cols"], info["rows"], info["pid"]);
             }
         }
     }

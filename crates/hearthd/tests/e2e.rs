@@ -821,6 +821,21 @@ fn cli_send_keeps_a_space_before_the_words_after_dashes() {
 }
 
 #[test]
+fn cli_ls_shows_no_control_characters() {
+    let s = Daemon::new(None);
+    let dir = s.dir.join("a\x1b[2Jb");
+    std::fs::create_dir(&dir).unwrap();
+    let out = s.cli(&["new", "-n", "x\x1b]0;y\x07\nz\u{9b}2J", "-c", dir.to_str().unwrap(), "--", "sleep", "60"]);
+    assert!(out.status.success(), "{out:?}");
+    let ls = String::from_utf8(s.cli(&["ls"]).stdout).unwrap();
+    assert!(!ls.chars().any(|c| c.is_control() && c != '\n'), "{ls:?}");
+    assert!(ls.contains("x\u{fffd}]0;y") && ls.contains("a\u{fffd}[2Jb"), "{ls:?}");
+    assert_eq!(ls.lines().count(), 3, "{ls:?}");
+    let err = String::from_utf8(s.cli(&["kill", "-t", "b\x1b[2J"]).stderr).unwrap();
+    assert!(!err.contains('\x1b'), "{err:?}");
+}
+
+#[test]
 fn cli_refuses_what_it_does_not_understand() {
     let d = Daemon::new(None);
     let (c, _rx) = d.client();
