@@ -994,8 +994,9 @@ impl Model {
         let line = |back: usize| &grid[Line(-1 - back as i32)];
         let gone = |was: &Seen| {
             let more = history.saturating_sub(was.history);
-            // The newest lines of the last look, `back` lines further up.
-            let there = |back: usize| was.newest.iter().enumerate().all(|(i, l)| back + i < history && line(back + i) == l);
+            // The newest lines of the last look, `back` lines further up, as
+            // many as a full scrollback still has.
+            let there = |back: usize| (back < history || was.newest.is_empty()) && was.newest.iter().enumerate().all(|(i, l)| back + i >= history || line(back + i) == l);
             if was.rows != grid.screen_lines() || history >= was.history && there(more) {
                 more
             } else if history < self.history {

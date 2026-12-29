@@ -745,6 +745,14 @@ fn modes_in_one_sequence_apply_in_order() {
 #[test]
 fn only_new_text_is_waited_for() {
     let lines = |m: &mut Model, word: &str, n: usize| (0..n).for_each(|i| feed(m, format!("{word} {i}\r\n").as_bytes()));
+    // A scrollback of three lines: the old ones leave it one at a time.
+    let mut m = Model::new(40, 3, 3);
+    feed(&mut m, b"A\r\nB\r\nMARK\r\n1\r\n2\r\n");
+    let mut last = None;
+    for i in 3..9 {
+        assert!(!m.shows("MARK", &mut last), "before line {i}");
+        feed(&mut m, format!("{i}\r\n").as_bytes());
+    }
     for r in (1..41u32).map(|i| i.wrapping_mul(2654435761) >> 7) {
         let (a, b, c) = (r as usize % 300, (r >> 9) as usize % 100, 1 + (r >> 16) as usize % 50);
         let mut m = Model::new(40, 10, 500);

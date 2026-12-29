@@ -350,7 +350,7 @@ fn on_surface(w: &impl IsA<gtk::Widget>) -> Option<[i32; 2]> {
 /// A web address in plain text, without the punctuation or bracket after it.
 /// A group that takes one letter at a time finds none longer than 64: VTE
 /// limits the depth.
-const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?=[^\s()<>"'`])[^\s()<>"'`]*(?:\([^\s()<>"'`]*\)[^\s()<>"'`]*)*(?<![\[\]{}.,;:!?])"#;
+const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?=[^\s()<>"'`\]{}.,;:!?])[^\s()<>"'`]*(?:\([^\s()<>"'`]*\)[^\s()<>"'`]*)*(?<![\[\]{}.,;:!?])"#;
 
 /// The link under a point: one the program marked (OSC 8), or plain text.
 fn link_at(term: &vte::Terminal, x: f64, y: f64) -> Option<glib::GString> {

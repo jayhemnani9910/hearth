@@ -490,8 +490,8 @@ impl Server {
     /// the programs that end now are not closed terminals.
     pub fn save_and_stop_saving(&self) {
         // Corrected by now, maybe.
-        if self.lua.loaded().error.is_some() {
-            let _ = self.reload_config();
+        if self.lua.loaded().error.is_some() && self.lua.reload_at_once().is_ok() {
+            self.forget_text();
         }
         let saving = self.saving.lk();
         self.persist(&saving);
@@ -502,14 +502,19 @@ impl Server {
         }
     }
 
-    /// Text kept because of a mistake in the config is on the screens; whether
-    /// more is written is known now.
     pub fn reload_config(&self) -> Result<(), String> {
         self.lua.reload()?;
+        self.forget_text();
+        Ok(())
+    }
+
+    /// Text kept because of a mistake in the config is on the screens; whether
+    /// more is written is known now. Not after the last save, which writes it.
+    fn forget_text(&self) {
+        let _saving = self.saving.lk();
         if self.opts.persist.load(Ordering::Relaxed) {
             persist::remove_text();
         }
-        Ok(())
     }
 
     pub fn idle(&self) -> bool {

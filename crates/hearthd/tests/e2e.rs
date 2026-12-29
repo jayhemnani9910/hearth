@@ -1944,6 +1944,22 @@ fn the_directory_of_a_shell_that_has_ended_is_forgotten() {
     assert_eq!(cwd(), json!({"reported": null, "process": "/etc"}));
 }
 
+/// An action can stop the server, also when the file it came from has a
+/// mistake by now, which the stop looks at once more.
+#[test]
+fn an_action_stops_a_server_with_a_mistake_in_its_config() {
+    let mut d = Daemon::new(Some("hearth.action{ name = 'bye', run = function() hearth.call('server.stop', { force = true }) end }"));
+    let (c, _rx) = d.client();
+    std::fs::write(d.dir.join("cfg/config.lua"), "oops(").unwrap();
+    assert_eq!(call(&c, "config.reload", json!({}))["ok"], false);
+    std::thread::spawn(move || c.call("action.run", json!({"name": "bye"})));
+    let end = Instant::now() + Duration::from_secs(8);
+    while d.child.as_mut().unwrap().try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "still there");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// `cd proj && vim`: the shell reports the new directory at its next prompt.
 #[test]
 fn a_directory_the_shell_has_left_is_not_reported() {

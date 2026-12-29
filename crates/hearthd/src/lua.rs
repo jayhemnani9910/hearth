@@ -173,6 +173,18 @@ impl Engine {
         self.load_file(path)
     }
 
+    /// For the end of the server, which an action can ask for, and which does
+    /// not wait for one that runs.
+    pub fn reload_at_once(&self) -> Result<(), String> {
+        if std::thread::current().name() == Some("lua") {
+            return Err("an action runs".into());
+        }
+        let path = self.loaded.lk().path.clone().unwrap_or_else(config_path);
+        let (tx, rx) = mpsc::channel();
+        let _ = self.tx.lk().send(Req::Load(path, tx));
+        rx.recv_timeout(Duration::from_secs(3)).unwrap_or(Err("lua is busy".into()))
+    }
+
     pub fn run_action(&self, name: &str, args: Value, context: Value) -> Result<Value, ApiError> {
         let (tx, rx) = mpsc::channel();
         let _ = self.tx.lk().send(Req::Run(name.into(), args, context, tx));

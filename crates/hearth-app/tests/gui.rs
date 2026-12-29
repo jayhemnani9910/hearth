@@ -1493,9 +1493,9 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
     let p = e.probe(&c);
     assert!(p["panes"].as_object().unwrap().values().all(|v| v["scrollback"] == 20000), "{}", p["panes"]);
     // Less history is for new terminals.
-    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ history = 500 }").unwrap();
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ history = 500 } hearth.host{ name = 'x', address = 'ssh:x' }").unwrap();
     e.act(&c, "reload-config", json!({}));
-    std::thread::sleep(Duration::from_millis(700));
+    e.wait(&c, "the new config", |p| (p["hosts"].as_array()?.len() == 1).then_some(()));
     e.act(&c, "new-tab", json!({}));
     let p = e.wait(&c, "a new one", |p| p["panes"].as_object()?.values().any(|v| v["scrollback"] == 500).then(|| p.clone()));
     assert_eq!(p["panes"][&b]["scrollback"], 20000);
@@ -1513,7 +1513,9 @@ fn gui_a_tab_is_named_after_its_shell() {
     let title = |p: &Value| p["tabs"][0]["title"].clone();
     e.wait(&c, "bash", |p| (title(p) == "bash").then_some(()));
     send(&c, &b, "sleep 60");
+    let deadline = Instant::now() + Duration::from_secs(10);
     while call(&c, "block.info", json!({"block": b}))["process"]["name"] != "sleep" {
+        assert!(Instant::now() < deadline, "sleep never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
     e.act(&c, "split-right", json!({}));
@@ -2515,12 +2517,12 @@ fn gui_plain_addresses_are_links_and_dropped_files_become_paths() {
     let script = r"printf 'see https://example.com/a_(b)?q=1. or\n(http://localhost:3000/x)\n\033]8;;https://marked.example\033\\here\033]8;;\033\\ plain\n'";
     // One on a row, one over two at least.
     let (long, longer) = (format!("https://example.com/{}", "a-path/".repeat(10)), format!("https://example.com/{}(x)", "a-path/".repeat(40)));
-    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", format!("{script}; echo {long}.; echo '({longer})'; exec cat")]}));
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", format!("{script}; echo {long}.; echo '({longer})'; echo https://.; exec cat")]}));
     let b = ids["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     e.wait(&c, "attached", |p| (pane_text(p, &b).contains("here") && p["panes"][&b]["sub"].is_u64()).then_some(()));
-    for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none"), (3, 60, &long), (4, 20, &longer), (5, 3, &longer)] {
+    for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none"), (3, 60, &long), (4, 20, &longer), (5, 3, &longer), (7, 3, "none")] {
         e.act(&c, "test-link-at", json!({"row": row, "col": col}));
         let p = e.probe(&c);
         assert_eq!(p["log"].as_array().unwrap().last().unwrap(), &json!(format!("link {want}")), "row {row} col {col}");
