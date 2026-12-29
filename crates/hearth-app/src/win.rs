@@ -156,9 +156,24 @@ struct Pane {
     resize_timer: Option<glib::SourceId>,
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
+    /// Another viewer had the size: old rows can be in other places than on the
+    /// server. Put right with a fresh screen when the user types here, which
+    /// ends scrolling back and selecting anyway.
+    astray: bool,
+    typed_astray: bool,
     /// The fewest rows it had since. VTE drops rows then, and the server has
     /// to drop the same ones.
     least: i64,
+}
+
+impl Pane {
+    fn at_pty_size(&self) -> bool {
+        (self.term.column_count() as u64, self.term.row_count() as u64) == self.pty
+    }
+
+    fn sized_elsewhere(&self, me: &str) -> bool {
+        self.owner.as_deref().is_some_and(|o| o != me) && !self.at_pty_size()
+    }
 }
 
 /// The program that closing a terminal would end: anything but a shell waiting
@@ -949,6 +964,10 @@ impl Win {
                 p.generation.clear();
             }
         }
+        for p in s.panes.values_mut().filter(|p| p.typed_astray && p.sub.is_some() && p.at_pty_size()) {
+            p.generation.clear();
+            p.want_attach = true;
+        }
         // Attach panes once laid out, so the attach carries their real size.
         let ready: Vec<String> = s
             .panes
@@ -1366,16 +1385,10 @@ impl Win {
                 }
                 if let Some(p) = s.subs.get(&sub).and_then(|b| s.panes.get_mut(b)) {
                     p.pty = grid_size(d);
-                    let was = std::mem::replace(&mut p.owner, d["owner"].as_str().map(String::from));
+                    p.owner = d["owner"].as_str().map(String::from);
                     refresh_pane_header(p, &s.client_id);
-                    // Rows went and came back on the server while another
-                    // viewer had the size, but not here: a fresh screen, as
-                    // soon as it is in sight.
-                    let ours = |o: &Option<String>| o.as_ref() == Some(&s.client_id);
-                    if was.is_some() && !ours(&was) && ours(&p.owner) {
-                        p.generation.clear();
-                        p.want_attach = true;
-                    }
+                    // Rows went or came back on the server, not here.
+                    p.astray |= p.sized_elsewhere(&s.client_id);
                 }
             }
             "terminal.lost" => {
@@ -1458,7 +1471,8 @@ impl Win {
             for (b, (state, mut reports)) in now {
                 // Said again, or with progress, while the desktop shows it.
                 let same = |x: &Value, r: &Value| ["id", "state", "kind", "app", "msg"].iter().all(|k| x[*k] == r[*k]);
-                let on_desktop = |r: &Value| desk.shown.get(&b).is_some_and(|(x, _)| same(x, r));
+                // Whichever helper said it.
+                let on_desktop = |r: &Value| desk.shown.get(&b).is_some_and(|(x, _)| ["state", "kind", "app", "msg"].iter().all(|k| x[*k] == r[*k]));
                 let known = |r: &Value| old || was.get(&b).is_some_and(|w| w.iter().any(|x| x == r || on_desktop(r) && same(x, r)));
                 // The reports behind the state name the agent and say why.
                 let new = reports.iter().filter(|r| r["state"] == *state && !known(r)).max_by_key(|r| r["n"].as_u64());
@@ -1872,7 +1886,7 @@ impl Win {
             // own, also those of a key that moves the focus. Letters from an
             // input method come later than their key.
             let here = w.here();
-            let focus = matches!(&bytes[..], b"\x1b[I" | b"\x1b[O");
+            let focus = hearth_core::keys::is_focus_report(&bytes);
             let typed = w.in_key.get() && !focus || (here.as_ref() == Some(&id) && !bytes.starts_with(b"\x1b"));
             if typed && w.awaited.borrow().is_some() {
                 w.late.borrow_mut().push_back(Late::Typed(bytes));
@@ -1983,6 +1997,8 @@ impl Win {
             input_unsure: false,
             resize_timer: None,
             sent_size: (0, 0),
+            astray: false,
+            typed_astray: false,
             least: i64::MAX,
         }
     }
@@ -2000,6 +2016,7 @@ impl Win {
         p.sent_size = (0, 0);
         if !resume || p.generation.is_empty() {
             p.least = i64::MAX;
+            (p.astray, p.typed_astray) = (false, false);
         }
         let (cols, rows) = (p.term.column_count(), p.term.row_count());
         if p.term.is_mapped() && cols > 1 && rows > 1 {
@@ -2042,6 +2059,7 @@ impl Win {
             }
             p.pty = grid_size(&v);
             p.owner = v["owner"].as_str().map(String::from);
+            p.astray |= p.sized_elsewhere(&s.client_id);
             p.term.set_input_enabled(true);
             s.subs.insert(sub, id.clone());
             if let Some(x) = twice {
@@ -2214,6 +2232,7 @@ impl Win {
         let Conn::Up(c, _) = &s.conn else { return };
         let Some(p) = s.panes.get_mut(block) else { return };
         let Some(sub) = p.sub.or(p.old_sub) else { return };
+        p.typed_astray |= !hearth_core::keys::is_focus_report(bytes) && (p.astray || p.sized_elsewhere(&s.client_id));
         s.input_seq += 1;
         if c.send_input(sub, s.input_seq, bytes).is_ok() {
             s.unacked.insert(s.input_seq, block.to_string());

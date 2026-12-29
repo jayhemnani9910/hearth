@@ -422,8 +422,9 @@ impl Server {
             conn.send_ordered(block::event_frame("input.ack", &json!({"sub": sub, "seq": seq, "delivered": false})));
             return;
         };
-        // The client that types owns the terminal size.
-        let owner_changed = { block.inner.lk().owner.as_deref() != Some(client.as_str()) };
+        // The client that types owns the terminal size. A terminal says by
+        // itself that it has the keyboard, also when it has just attached.
+        let owner_changed = !hearth_core::keys::is_focus_report(&bytes) && { block.inner.lk().owner.as_deref() != Some(client.as_str()) };
         if owner_changed {
             block.set_owner_and_size(&client);
         }

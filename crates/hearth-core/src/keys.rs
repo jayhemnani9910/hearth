@@ -150,6 +150,11 @@ pub fn parse_sequence(s: &str) -> Result<Vec<Chord>, String> {
     }
 }
 
+/// What a terminal sends to a program that asked for focus reports.
+pub fn is_focus_report(bytes: &[u8]) -> bool {
+    matches!(bytes, b"\x1b[I" | b"\x1b[O")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{encode, parse_sequence};

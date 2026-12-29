@@ -2202,6 +2202,28 @@ fn wait_text_finds_a_line_that_wraps_and_huge_sizes_are_capped() {
     assert_eq!((i["cols"].as_u64(), i["rows"].as_u64()), (Some(1000), Some(500)));
 }
 
+/// A terminal reports by itself that it has the keyboard. Two of them would
+/// take the size from each other for ever.
+#[test]
+fn a_focus_report_does_not_take_the_size() {
+    let d = Daemon::new(None);
+    let ((c, _rx), (o, _rx2)) = (d.client(), d.client());
+    let b = new_session(&c, sh("stty raw -echo; echo ready; exec cat -v"));
+    wait_text(&c, &b, "ready");
+    let attach = |c: &Client| call(c, "terminal.attach", json!({"block": b, "cols": 80, "rows": 24}))["sub"].as_u64().unwrap() as u32;
+    let (mine, others) = (attach(&c), attach(&o));
+    let owner = || call(&c, "block.info", json!({"block": b}))["owner"].clone();
+    c.send_input(mine, 1, b"a").unwrap();
+    wait_text(&c, &b, "a");
+    let me = owner();
+    o.send_input(others, 1, b"\x1b[I").unwrap();
+    wait_text(&c, &b, "^[[I");
+    assert_eq!(owner(), me);
+    o.send_input(others, 2, b"b").unwrap();
+    wait_text(&c, &b, "^[[Ib");
+    assert_ne!(owner(), me);
+}
+
 /// Text that a flood takes off the screen at once was there all the same. What
 /// was there before the call was not waited for.
 #[test]

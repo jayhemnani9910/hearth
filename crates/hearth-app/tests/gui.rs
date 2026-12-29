@@ -3408,6 +3408,8 @@ fn gui_the_same_thing_is_told_once() {
     // An old error behind the questions of another helper is not news.
     let ask = ["state=blocked:id=x/2", "state=idle:id=x/2"];
     told("an error, and three questions", &[&["state=clear", "state=error:id=x/1"][..], &ask, &ask, &ask].concat(), 4);
+    let two = ["state=blocked:id=x/1:app=a", "state=blocked:id=x/2:app=a"];
+    told("two helpers with the same words", &[&["state=clear"][..], &two, &two, &two].concat(), 2);
     // One that ended meanwhile is.
     told("done behind a question", &["state=clear", "state=blocked:id=x/2", "state=done:id=x/1", "state=idle:id=x/2"], 2);
 }
@@ -3454,6 +3456,59 @@ fn gui_a_shell_has_the_rows_of_the_server_after_another_viewer_had_the_size() {
         e.act(&c, "next-tab", json!({}));
         at(&mut e, &other);
     }
+}
+
+/// Whoever reads back is not disturbed by another viewer that comes and goes,
+/// and has the server's rows from the next key on, also when the size is the
+/// same as before.
+#[test]
+fn gui_reading_back_is_not_disturbed_by_another_viewer() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 300; stty raw -echo; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let size = e.wait(&c, "the app's size", |p| (p["panes"][&b]["owner"].is_string() && pane_text(p, &b).contains("300")).then(|| p["panes"][&b]["pty"].clone()));
+    let (cols, rows) = (size[0].as_u64().unwrap(), size[1].as_u64().unwrap());
+    let (o, _rx2) = e.client();
+    let sub = call(&o, "terminal.attach", json!({"block": b, "cols": 80, "rows": rows - 6}))["sub"].clone();
+    call(&o, "block.own", json!({"block": b, "mode": "take"}));
+    call(&o, "terminal.resize", json!({"sub": sub, "cols": 80, "rows": rows - 6}));
+    e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"] == json!([80, rows - 6])).then_some(()));
+    let w = screen.shown()[0].0;
+    let p = e.probe(&c);
+    screen.wheel(w, cell_at(&p, &b, 5, 5), true, 10);
+    std::thread::sleep(Duration::from_millis(300));
+    screen.drag(w, cell_at(&p, &b, 0, 1), cell_at(&p, &b, 3, 1), 1, 0);
+    let seen = |p: &Value| (p["panes"][&b]["scroll"].clone(), p["panes"][&b]["selection"].clone(), p["panes"][&b]["sub"].clone());
+    let before = e.wait(&c, "a selection", |p| p["panes"][&b]["selection"].as_str().is_some_and(|s| !s.is_empty()).then(|| seen(p)));
+    call(&o, "terminal.detach", json!({"sub": sub}));
+    drop(o);
+    e.wait(&c, "the app's size again", |p| (p["panes"][&b]["pty"] == size).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(seen(&e.probe(&c)), before);
+    // The other one as large as the app, which has the size without a change.
+    let (o, _rx3) = e.client();
+    let sub = call(&o, "terminal.attach", json!({"block": b, "cols": cols, "rows": rows}))["sub"].clone();
+    screen.key('x' as u32, 0);
+    e.wait(&c, "a fresh screen", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["sub"] != before.2).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_same_screen(&mut e, &c, &b);
+    e.act(&c, "test-type", json!({"text": "\u{1b}[H\u{1b}[Jtop"}));
+    e.wait(&c, "a cleared screen", |p| pane_text(p, &b).starts_with("top").then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_same_screen(&mut e, &c, &b);
+    call(&o, "block.own", json!({"block": b, "mode": "take"}));
+    for less in [9, 0] {
+        call(&o, "terminal.resize", json!({"sub": sub, "cols": cols, "rows": rows - less}));
+        e.wait(&c, "the other's size", |p| (p["panes"][&b]["pty"][1] == rows - less).then_some(()));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    e.act(&c, "test-type", json!({"text": "x"}));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_same_screen(&mut e, &c, &b);
 }
 
 /// Random numbers that are the same for the same seed.

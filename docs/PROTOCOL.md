@@ -129,7 +129,7 @@ theme with `client.set {foreground, background}` (`#rrggbb`) and
   types, owns the block. A size given to `terminal.attach` counts as
   reporting one; when the viewer owns the block, that size is applied before
   the snapshot is taken. `block.own` can take, request or release ownership
-  explicitly.
+  explicitly. A focus report (`ESC [ I`, `ESC [ O`) is not typing.
 - Only the owner's `terminal.resize` changes the PTY size.
 - If the owner disconnects, ownership passes to another viewer that has a
   size preference.
