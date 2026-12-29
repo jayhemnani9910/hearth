@@ -1679,7 +1679,7 @@ impl Win {
             && let Some(p) = view["active_window"].as_str().and_then(|w| s.pages.get(w)) {
                 self.show_page(&p.page);
             }
-        self.keep(s, ours || first);
+        self.keep(s, ours || first && !self.in_search() && !self.in_menu());
         self.refresh_tabs(s);
         self.refresh_title(s);
         self.check_sizes_soon();
@@ -1835,9 +1835,11 @@ impl Win {
                 bytes.push(0);
             }
             // Not a key: a program's reports start with an escape, and are its
-            // own. Letters from an input method come later than their key.
+            // own, also those of a key that moves the focus. Letters from an
+            // input method come later than their key.
             let here = w.here();
-            let typed = w.in_key.get() || (here.as_ref() == Some(&id) && !bytes.starts_with(b"\x1b"));
+            let focus = matches!(&bytes[..], b"\x1b[I" | b"\x1b[O");
+            let typed = w.in_key.get() && !focus || (here.as_ref() == Some(&id) && !bytes.starts_with(b"\x1b"));
             if typed && w.awaited.borrow().is_some() {
                 w.late.borrow_mut().push_back(Late::Typed(bytes));
                 return;
@@ -1854,6 +1856,11 @@ impl Win {
                 let id = id.clone();
                 w.with(move |w, s| {
                     let Some(p) = s.panes.get_mut(&id) else { return };
+                    // As a snapshot has it, the server has it too: with a
+                    // smaller viewer that owns the size.
+                    if p.term.row_count() as u64 == p.pty.1 {
+                        return;
+                    }
                     p.least = p.least.min(p.term.row_count());
                     if p.least < p.sent_size.1 {
                         w.schedule_resize(s, &id);
@@ -2083,7 +2090,11 @@ impl Win {
 
     /// Whether the keyboard is with the panes, or nowhere. A menu keeps it.
     fn has_keyboard(&self) -> bool {
-        gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_none_or(|f| f.is_ancestor(&self.ui.tab_view) && f.ancestor(gtk::Popover::static_type()).is_none())
+        gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_none_or(|f| f.is_ancestor(&self.ui.tab_view)) && !self.in_menu()
+    }
+
+    fn in_menu(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.ancestor(gtk::Popover::static_type()).is_some())
     }
 
     fn show_page(&self, page: &adw::TabPage) {

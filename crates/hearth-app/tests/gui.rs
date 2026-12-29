@@ -455,6 +455,8 @@ fn gui_p07_size_ownership_between_app_and_another_viewer() {
     let b = ids["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
+    // Someone looks: there are frames.
+    let _screen = Screen::new(e.display);
     let app_size = e.wait(&c, "app owns the size", |p| {
         let pp = &p["panes"][&b];
         (pp["owner"].is_string() && pp["pty"] == json!([pp["cols"], pp["rows"]])).then(|| pp["pty"].clone())
@@ -468,6 +470,12 @@ fn gui_p07_size_ownership_between_app_and_another_viewer() {
         (pp["pty"] == json!([50, 12])).then(|| pp["note"].as_str().unwrap_or("").to_string())
     });
     assert!(note.contains("sized 50×12 by another viewer"), "note: {note}");
+    // And leaves it at that.
+    std::thread::sleep(Duration::from_millis(500));
+    let sub = e.probe(&c)["panes"][&b]["sub"].clone();
+    std::thread::sleep(Duration::from_millis(700));
+    let p = e.probe(&c);
+    assert_eq!((&p["panes"][&b]["sub"], &p["panes"][&b]["pty"]), (&sub, &json!([50, 12])));
     // Typing in the app takes the size back.
     e.act(&c, "test-type", json!({"text": "x"}));
     e.wait(&c, "app owns the size again", |p| (p["panes"][&b]["pty"] == app_size && p["panes"][&b]["note"] == "").then_some(()));
@@ -942,6 +950,68 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
             assert_same_screen(&mut e, &c, &b);
         }
     }
+}
+
+#[test]
+fn gui_a_window_with_a_smaller_viewer_is_at_rest() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let sub = call(&c, "terminal.attach", json!({"block": b, "cols": 80, "rows": 12}))["sub"].clone();
+    call(&c, "block.own", json!({"block": b, "mode": "take"}));
+    call(&c, "terminal.resize", json!({"sub": sub, "cols": 80, "rows": 12}));
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let first = e.wait(&c, "attached", |p| p["panes"][&b]["sub"].as_u64());
+    std::thread::sleep(Duration::from_millis(1000));
+    let p = e.probe(&c);
+    assert_eq!((p["panes"][&b]["sub"].as_u64(), &p["panes"][&b]["pty"]), (Some(first), &json!([80, 12])));
+}
+
+#[test]
+fn gui_focus_reports_go_to_the_program_that_asked() {
+    let mut e = Env::new(Some("hearth.bind('alt+n', 'next-tab') hearth.bind('alt+p', 'prev-tab')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", "stty raw -echo; exec cat -v"]}));
+    let plain = ids["block"].as_str().unwrap().to_string();
+    let asks = call(&c, "window.create", json!({"session": ids["session"], "command": ["sh", "-c", "stty raw -echo; printf '\\033[?1004h'; exec cat -v"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let at = |e: &mut Env, b: &str| e.wait(&c, b, |p| (p["panes"][b]["sub"].is_u64() && p["panes"][b]["focused"] == true).then_some(()));
+    at(&mut e, &asks);
+    std::thread::sleep(Duration::from_millis(500));
+    for _ in 0..2 {
+        screen.key('p' as u32, ALT);
+        at(&mut e, &plain);
+        screen.key('n' as u32, ALT);
+        at(&mut e, &asks);
+    }
+    wait_server_text(&c, &asks, "^[[O^[[I^[[O^[[I");
+    assert_eq!(server_text(&c, &plain).trim(), "");
+}
+
+#[test]
+fn gui_the_find_bar_keeps_the_keyboard_when_the_session_ends() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let one = call(&c, "session.create", json!({"command": ["cat"]}));
+    let two = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--session", one["session"].as_str().unwrap()]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["session"] == one["session"] && p["panes"][one["block"].as_str().unwrap()]["focused"] == true).then_some(()));
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
+    call(&c, "session.close", json!({"session": one["session"]}));
+    e.wait(&c, "the other session", |p| p["panes"][&two]["sub"].is_u64().then_some(()));
+    screen.text("rm");
+    e.wait(&c, "still in the bar", |p| (p["find"]["focused"] == true && p["find"]["text"] == "rm").then_some(()));
+    assert_eq!(server_text(&c, &two).trim(), "");
 }
 
 /// Pasting takes its time; what is typed after it does not overtake it.
