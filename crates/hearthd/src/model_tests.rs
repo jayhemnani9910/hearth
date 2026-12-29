@@ -198,6 +198,32 @@ fn modes_title_cwd_links() {
 }
 
 #[test]
+fn a_history_of_uneven_lines_is_cut_where_it_has_to_be() {
+    let colored = |n: usize| (0..n).map(|i| format!("\x1b[38;2;{};9;{}mx", i % 256, i % 7)).collect::<String>() + "\x1b[0m";
+    let max = 200_000;
+    for (name, old, new) in [
+        ("colored, then plain", (colored(78) + "\r\n").repeat(1000), "plain\r\n".repeat(2000)),
+        ("empty, then just too much", "\r\n".repeat(20_000), (colored(78) + "\r\n").repeat(180)),
+        ("wrapped and colored", "\x1b[31m".to_string() + &"red and long ".repeat(4000), (colored(500) + "\r\n").repeat(30)),
+        ("wide", "日本語のテキスト".repeat(9000), String::new()),
+    ] {
+        let mut m = Model::new(80, 5, 30_000);
+        feed(&mut m, (old + &new).as_bytes());
+        assert!(m.snapshot().len() > max, "{name}");
+        for out in [m.snapshot_within(max), m.text(max).into_bytes()] {
+            assert!(out.len() <= max && out.len() > max * 3 / 4, "{name}: {}", out.len());
+        }
+        let mut again = Model::new(80, 5, 30_000);
+        again.advance(&m.snapshot_within(max));
+        let (all, kept) = (m.capture_text(true, false), again.capture_text(true, false));
+        assert_eq!(again.capture_text(false, false), m.capture_text(false, false), "{name}");
+        // The first row kept may be the middle of a line.
+        let kept = kept.split_once('\n').map_or("", |k| k.1);
+        assert!(all.ends_with(kept), "{name}");
+    }
+}
+
+#[test]
 fn an_oversized_snapshot_drops_the_oldest_history() {
     let mut m = Model::new(30, 5, 1000);
     for i in 0..600 {

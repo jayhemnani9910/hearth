@@ -529,8 +529,6 @@ fn attaching_to_a_huge_colored_history_keeps_the_connection() {
     let script = r#"awk 'BEGIN { for (l = 0; l < 4100; l++) { s = ""; for (i = 0; i < 200; i++) s = s sprintf("\033[38;2;%d;%d;9mx", i, l % 256); print s } print "\033[0mbig-done" }'; sleep 600"#;
     let b = call(&c, "session.create", json!({"command": ["sh", "-c", script], "cols": 200, "rows": 20}))["block"].as_str().unwrap().to_string();
     call(&c, "terminal.wait_text", json!({"block": b, "text": "big-done", "timeout_ms": 60000}));
-    let full = call(&c, "terminal.capture", json!({"block": b, "format": "vt"}))["content"].as_str().unwrap().len();
-    assert!(full > 4 << 20, "history too small to test the cap: {full}");
     let (v, rx) = d.client();
     let sub = call(&v, "terminal.attach", json!({"block": b}))["sub"].as_u64().unwrap() as u32;
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -541,7 +539,9 @@ fn attaching_to_a_huge_colored_history_keeps_the_connection() {
             _ => assert!(Instant::now() < deadline, "no snapshot"),
         }
     };
-    assert!(snap.len() <= 12 << 20 && snap.len() > 8 << 20, "{} bytes", snap.len());
+    assert!(snap.len() <= 12 << 20 && snap.len() > 11 << 20, "{} bytes", snap.len());
+    let rows = snap.iter().filter(|b| **b == b'\n').count();
+    assert!(rows < 3900, "history too small to test the cap: all {rows} rows fit");
     // The link is still up.
     assert_eq!(call(&v, "block.info", json!({"block": b}))["id"], b.as_str());
 }
