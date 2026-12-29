@@ -94,7 +94,8 @@ hearth new -n work            # starts the server if needed, new session
 hearth ls
 hearth split -t b2 -d right -- htop
 hearth run -p window --wait -- make test
-hearth attach -t b2           # view a terminal here; Ctrl-] detaches
+hearth attach -t b2           # view a terminal here, instead of what this one shows and
+                              # can scroll back to; Ctrl-] detaches
 hearth capture -t b2 --history
 hearth --host ssh:me@box ls   # another machine (needs hearth installed there)
 ```

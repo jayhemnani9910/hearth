@@ -145,9 +145,10 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
                 match m {
                     Incoming::Snapshot { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
                         filter = QueryFilter::new();
-                        // A full reset also takes what the terminal around it
-                        // had to scroll back to. After that is this one's.
-                        let _ = out.write_all(if shown { &b"\x1bc"[..] } else { b"\x1b[!p\x1b[?7h\x1b[?1049l\x1b[r\x1b[H\x1b[2J" });
+                        // Also takes what the terminal around it had to scroll
+                        // back to. Old lines there would come into view when it
+                        // gets taller, and programs draw in the wrong rows.
+                        let _ = out.write_all(b"\x1bc");
                         let _ = out.write_all(&filter.push(&bytes));
                         shown = true;
                     }
