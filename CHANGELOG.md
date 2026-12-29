@@ -42,6 +42,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A message sent right before its terminal closed ("build finished") could be lost.
 - A terminal could go on saying that it is blocked or working when its program had ended.
 - What needs you while the connection is down is told once it is back.
+- After a lost connection, the first letters typed in a tab not looked at since were lost.
+- What is typed right after pasting no longer comes before what is pasted.
+- With two windows open, one could take back a question the other had just told about.
+- `less`, `vim` or `nano` showed other rows than they should after a pane had been smaller for a moment.
+- A tab whose command had ended was called `b4` or the like. It keeps the name of the command.
 - `hearth lua` runs scripts whose first line starts with `#!`.
 - After a lost connection, `less` or `nvim` came back without the rows that the "Disconnected" banner had pushed out.
 - After a dialog opened from the main menu, the keyboard stayed on the menu button instead of going back to the terminal.

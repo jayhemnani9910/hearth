@@ -191,6 +191,13 @@ attached client can never send a second answer.
   reach bound scopes, so the server ends them itself when it stops.
 - The server stops a scope itself when its last program has ended. The manager
   would, but not when the user's inotify watches have run out.
+- **One pane has the keyboard, one list has the notifications.** `Win.here` is
+  the pane in use: `go` when someone chooses one, `keep` when panes or tabs
+  change, and only `give` moves the keyboard to a terminal. What is typed goes
+  to `here`, or waits while a new pane is on its way. All windows on a server
+  share one `Desk`: the first window to hear of something speaks for all, and
+  the desktop shows what nobody has seen. Two random walks in `gui.rs`
+  check both rules after every step (`WALK=seed,steps` for longer ones).
 
 ## Dependencies (pinned in Cargo.lock)
 

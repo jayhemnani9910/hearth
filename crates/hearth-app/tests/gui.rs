@@ -658,16 +658,16 @@ fn gui_two_windows_do_not_take_back_each_others_notifications() {
     };
     let at = |app: &str, action: &str, args: Value| call(&c, "client.action", json!({"client": app, "action": action, "args": args}));
     let probe = e.dir.join("probe.json");
-    let told = |b: &str, want: Value| {
+    let told = |b: &str, want: &str| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             at(&first, "probe", json!({"nonce": 0}));
             std::thread::sleep(Duration::from_millis(100));
             let p: Value = std::fs::read_to_string(&probe).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-            if p["told"][b] == want {
+            if p["notified"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().unwrap().starts_with(&format!("{b}: ")) && n.as_str().unwrap().ends_with(want))) {
                 return;
             }
-            assert!(Instant::now() < deadline, "{b}: {} is not {want}", p["told"]);
+            assert!(Instant::now() < deadline, "{b}: {} is not {want}", p["notified"]);
         }
     };
     for _ in 0..4 {
@@ -679,13 +679,13 @@ fn gui_two_windows_do_not_take_back_each_others_notifications() {
         call(&c, "window.select", json!({"window": w}));
         let next = || call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
         next();
-        told(&b, json!(true));
+        told(&b, "needs your attention");
         at(&second, "switch-session-to", json!({"session": s}));
         std::thread::sleep(Duration::from_millis(500));
         next();
-        told(&b, json!(false));
+        told(&b, "is done");
         std::thread::sleep(Duration::from_millis(300));
-        told(&b, json!(false));
+        told(&b, "is done");
     }
 }
 
@@ -887,6 +887,58 @@ fn gui_a_full_screen_program_is_whole_after_a_lost_connection() {
         std::thread::sleep(Duration::from_millis(700));
         assert_same_screen(&mut e, &c, &b);
     }
+}
+
+/// It never hears of a size that is back before it was told.
+#[test]
+fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let full = "printf '\\033[?1049h\\033[H'; for i in $(seq 1 $(($(stty size | cut -d' ' -f1) - 1))); do echo row $i; done; printf 'status line'; exec cat";
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", format!("read x; {full}")]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    e.wait(&c, "the program", |p| pane_text(p, &b).contains("status line").then_some(()));
+    for gap in [10, 20, 30, 10, 20, 30, 10, 20, 30] {
+        for size in ['+', '0'] {
+            screen.typed_at_once(&[(size as u32, CTRL)]);
+            std::thread::sleep(Duration::from_millis(gap));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        assert_same_screen(&mut e, &c, &b);
+    }
+}
+
+/// Pasting takes its time; what is typed after it does not overtake it.
+#[test]
+fn gui_what_is_typed_after_a_paste_comes_after_it() {
+    let mut e = Env::new(Some("hearth.bind('alt+n', 'new-tab') hearth.bind('alt+v', 'paste')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"command": ["sh", "-c", "read x; printf '\\033]52;c;cGFzdGVk\\007'; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&a]["sub"].is_u64() && p["panes"][&a]["focused"] == true).then_some(()));
+    screen.text("\n");
+    e.wait(&c, "copied", |p| p["clipboard_note"].is_string().then_some(()));
+    let v = ('v' as u32, ALT);
+    screen.typed_at_once(&[v, ('1' as u32, 0), v, ('2' as u32, 0)]);
+    wait_server_text(&c, &a, "pasted1pasted2");
+    // And in a tab that is not there yet.
+    screen.typed_at_once(&[('n' as u32, ALT), v, ('3' as u32, 0)]);
+    std::thread::sleep(Duration::from_millis(150));
+    screen.text("4");
+    let b = e.wait(&c, "the tab", |p| p["focused"].as_str().filter(|b| *b != a).map(String::from));
+    wait_server_text(&c, &b, "pasted34");
+    drop(link);
 }
 
 #[test]
@@ -1578,6 +1630,7 @@ fn gui_sessions_are_in_order_and_ended_terminals_say_how() {
     assert_eq!(p["session"], made[0]);
     let note = p["panes"].as_object().unwrap().values().next().unwrap()["note"].clone();
     assert_eq!(note, "exited with code 3");
+    assert_eq!(p["tabs"][0]["title"], "sh", "{}", p["tabs"]);
     e.act(&c, "test-session-menu", json!({}));
     std::thread::sleep(Duration::from_millis(500));
     e.probe(&c);
@@ -1636,11 +1689,11 @@ fn gui_p16_osc_9_and_777_notify_for_a_hidden_pane() {
     e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
     e.act(&c, "new-tab", json!({}));
     e.wait(&c, "second tab selected", |p| (p["tabs"][1]["selected"] == true).then_some(()));
-    send(&c, &b, "printf '\\033]9;build finished\\007'; printf '\\033]777;notify;CI;all green\\007'");
-    e.wait(&c, "notifications", |p| {
-        let n: Vec<String> = p["notified"].as_array()?.iter().filter_map(|n| n.as_str().map(String::from)).collect();
-        (n.iter().any(|x| x.ends_with("| build finished")) && n.iter().any(|x| x.contains(": CI | all green"))).then_some(())
-    });
+    // The desktop shows the newest one of a terminal.
+    for (says, shown) in [("9;build finished", "| build finished"), ("777;notify;CI;all green", ": CI | all green")] {
+        send(&c, &b, &format!("printf '\\033]{says}\\007'"));
+        e.wait(&c, shown, |p| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap().ends_with(shown)).then_some(()));
+    }
 }
 
 #[test]
@@ -3130,4 +3183,349 @@ fn gui_a_tab_dropped_on_another_window_comes_back() {
     e.act(&c, "test-tab-to-other-window", json!({"window": first}));
     std::thread::sleep(Duration::from_millis(500));
     e.wait(&c, "the tab again", |p| (p["log"].as_array()?.iter().any(|l| l == "moving a tab") && p["shown_tabs"] == 2 && p["tabs"][0]["window"] == first.as_str()).then_some(()));
+}
+
+/// Random numbers that are the same for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn of(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % n
+    }
+
+    fn pick<T: Clone>(&mut self, all: &[T]) -> T {
+        all[self.of(all.len())].clone()
+    }
+}
+
+/// How many steps the random walks take, and from which seed: `WALK=7,400`.
+fn walk(steps: usize) -> (u64, usize) {
+    let given = std::env::var("WALK").unwrap_or_default();
+    let mut parts = given.split(',').map(|p| p.parse::<u64>().ok());
+    (parts.next().flatten().unwrap_or(1), parts.next().flatten().map_or(steps, |n| n as usize))
+}
+
+/// The rule: the pane the app says is in use is in sight and has the keyboard,
+/// and what is typed after a key that goes to another pane is typed there,
+/// whole, whatever the server and other clients do meanwhile.
+#[test]
+fn gui_the_keyboard_is_in_one_pane_whatever_happens() {
+    let mut e = Env::new(Some(
+        "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+d', 'split-down') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right') hearth.bind('alt+o', 'next-tab') hearth.bind('alt+p', 'prev-tab') hearth.bind('alt+z', 'zoom') hearth.bind('alt+m', 'new-session') hearth.bind('alt+r', 'rename-tab')",
+    ));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    let (seed, steps) = walk(20);
+    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let mut did: Vec<String> = vec![];
+    // Everything has come to rest: the view is the server's, and the rule holds.
+    let rest = |e: &mut Env, did: &[String]| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let p = e.probe(&c);
+            let here = p["focused"].as_str().unwrap_or("").to_string();
+            let all = call(&c, "session.bootstrap", json!({"subscribe": false}));
+            let theirs = all["sessions"].as_array().unwrap().iter().find(|s| s["id"] == p["session"]).map(|s| s["blocks"].as_object().unwrap().keys().cloned().collect::<HashSet<_>>());
+            let ours = p["panes"].as_object().unwrap();
+            let held: Vec<&String> = ours.iter().filter(|(_, v)| v["focused"] == true).map(|(b, _)| b).collect();
+            let same = p["connected"] == true && theirs.is_some_and(|t| t == ours.keys().cloned().collect()) && ours.values().all(|v| v["sub"].is_u64() || v["mapped"] == false);
+            if same && p["dialog"] == false && p["find"]["open"] == false && held == [&here] && ours[&here]["mapped"] == true && ours[&here]["sub"].is_u64() {
+                return (p, here);
+            }
+            assert!(Instant::now() < deadline, "seed {seed}, after {did:#?}: in use {here}, keyboard in {held:?} ({}), same view {same}, dialog {}", p["keyboard"], p["dialog"]);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Also while the connection comes back.
+    let show = |session: &Value| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while c.call("client.action", json!({"action": "switch-session-to", "args": {"session": session}})).is_err() {
+            assert!(Instant::now() < deadline, "the app is not back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    for step in 0..steps {
+        let (p, here) = rest(&mut e, &did);
+        let panes: Vec<String> = p["panes"].as_object().unwrap().keys().cloned().collect();
+        let seen: Vec<String> = panes.iter().filter(|b| p["panes"][*b]["mapped"] == true).cloned().collect();
+        let tabs = p["tabs"].as_array().unwrap().clone();
+        let word = format!("q{step}x");
+        let gap = dice.pick(&[0, 0, 15, 40, 90]);
+        let any = dice.pick(&panes);
+        let what = match dice.of(20) {
+            // Few enough to be seen.
+            _ if seen.len() > 5 => 10,
+            _ if tabs.len() > 6 => 11,
+            n => n,
+        };
+        let key = |k: char| screen.key(k as u32, ALT);
+        let name = match what {
+            0..=6 | 16 => {
+                let keys = ["n", "s", "d", "h", "l", "o", "p"];
+                let mut keys = keys[what % 7].to_string();
+                if what == 16 || dice.of(3) == 0 {
+                    keys.push(dice.pick(&['n', 's', 'h', 'l', 'o', 'p']));
+                }
+                keys.chars().for_each(key);
+                format!("keys {keys}")
+            }
+            7 => {
+                key('z');
+                "zoom".into()
+            }
+            8 => {
+                key('m');
+                "new session".into()
+            }
+            9 => {
+                let b = dice.pick(&seen);
+                let at = |i: usize| p["panes"][&b]["at"][i].as_i64().unwrap() as i32 + 12;
+                screen.click(screen.shown()[0].0, (at(0), at(1)), 1, 0);
+                format!("click {b}")
+            }
+            10 => {
+                let b = dice.pick(&seen);
+                call(&c, "block.close", json!({"block": b}));
+                format!("close {b}")
+            }
+            11 => {
+                call(&c, "window.close", json!({"window": dice.pick(&tabs)["window"]}));
+                "close a tab".into()
+            }
+            12 => {
+                call(&c, "block.split", json!({"block": any, "direction": dice.pick(&["left", "up"]), "command": ["cat"]}));
+                format!("another client splits {any}")
+            }
+            13 => {
+                let _ = c.call("block.focus", json!({"block": any}));
+                format!("another client goes to {any}")
+            }
+            14 => {
+                call(&c, "block.zoom", json!({"block": any}));
+                format!("another client zooms {any}")
+            }
+            15 => {
+                link.cut();
+                if dice.of(2) == 0 {
+                    call(&c, "block.close", json!({"block": here}));
+                }
+                "lost connection".into()
+            }
+            17 => {
+                screen.key('F' as u32, CTRL | SHIFT);
+                screen.text("ab");
+                std::thread::sleep(Duration::from_millis(200));
+                if dice.of(2) == 0 {
+                    call(&c, "block.split", json!({"block": any, "direction": "up", "command": ["cat"]}));
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                screen.key(0xff1b, 0);
+                "find".into()
+            }
+            18 => {
+                key('r');
+                e.wait(&c, "the dialog", |p| (p["dialog"] == true).then_some(()));
+                if dice.of(2) == 0 {
+                    call(&c, "block.close", json!({"block": here}));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                screen.key(0xff1b, 0);
+                "a dialog".into()
+            }
+            _ => {
+                let all = call(&c, "session.list", json!({}));
+                let to = dice.pick(all.as_array().unwrap())["id"].clone();
+                show(&to);
+                format!("session {to}")
+            }
+        };
+        did.push(format!("{step}: {name}, {gap} ms"));
+        // Closing the last one leaves an empty window.
+        if call(&c, "session.list", json!({})).as_array().unwrap().is_empty() {
+            let new = call(&c, "session.create", json!({"command": ["cat"]}))["session"].clone();
+            show(&new);
+            did.push("a new session".into());
+        }
+        // After a key, typed at once. What others do comes at no certain time.
+        if !(matches!(what, 0..=8 | 16)) {
+            rest(&mut e, &did);
+        }
+        for k in word.chars() {
+            screen.key(k as u32, 0);
+            std::thread::sleep(Duration::from_millis(gap));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_, now) = rest(&mut e, &did);
+            if server_text(&c, &now).contains(&word) {
+                break;
+            }
+            let all = call(&c, "session.bootstrap", json!({"subscribe": false}));
+            let texts = || all["sessions"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_object().unwrap().keys()).map(|b| (b.clone(), server_text(&c, b))).collect::<Vec<_>>();
+            assert!(Instant::now() < deadline, "seed {seed}, after {did:#?}: {word} is not in {now}: {:?}", texts());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+/// The rule: the desktop shows what a terminal said last and nobody has seen,
+/// and that it needs the user only as long as it does. Whichever window hears
+/// of it first, and also when nobody was there to hear.
+#[test]
+fn gui_notifications_are_what_nobody_has_seen_yet() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let link = SlowLink::new(e.dir.join("link.sock"), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", e.dir.join("link.sock").display(), bin("hearth").display());
+    let script = "while read x; do case $x in m) printf '\\033]9;hello\\007';; q) exit;; *) printf \"\\033]7501;state=$x\\033\\\\\";; esac; done";
+    let start = || {
+        let ids = call(&c, "session.create", json!({"command": ["sh", "-c", script]}));
+        (ids["block"].as_str().unwrap().to_string(), ids["session"].as_str().unwrap().to_string())
+    };
+    let mut live: Vec<(String, String)> = (0..4).map(|_| start()).collect();
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host, "--session", &live[0].1.clone()]);
+    e.wait_app(&c);
+    e.act(&c, "new-window", json!({}));
+    let apps = || call(&c, "client.list", json!({})).as_array().unwrap().iter().filter(|x| x["kind"] == "app").map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let probe = e.dir.join("probe.json");
+    // Every window's own state, once both are there and answer.
+    let windows = |did: &[String]| -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut all = vec![];
+            for a in apps() {
+                let _ = c.call("client.action", json!({"client": a, "action": "probe", "args": {"nonce": a}}));
+                let until = Instant::now() + Duration::from_millis(400);
+                while Instant::now() < until {
+                    if let Some(p) = std::fs::read(&probe).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok()).filter(|p| p["nonce"] == a.as_str() && p["client_id"] == a.as_str() && p["connected"] == true) {
+                        all.push(p);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if all.len() == 2 && apps().len() == 2 {
+                return all;
+            }
+            assert!(Instant::now() < deadline, "after {did:#?}: {} windows answer", all.len());
+        }
+    };
+    // What the user has before them.
+    let seen = |all: &[Value]| -> HashSet<String> {
+        all.iter().filter(|p| p["active"] == true).flat_map(|p| p["panes"].as_object().unwrap().iter().filter(|(_, v)| v["mapped"] == true).map(|(b, _)| b.clone()).collect::<Vec<_>>()).collect()
+    };
+    let (seed, steps) = walk(20);
+    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let mut did: Vec<String> = vec![];
+    let mut states: HashMap<String, &str> = HashMap::new();
+    let mut want: HashMap<String, &str> = HashMap::new();
+    let pid = e.app.as_ref().unwrap().id() as i32;
+    for step in 0..steps {
+        let before = seen(&windows(&did));
+        want.retain(|b, _| !before.contains(b));
+        let (b, _) = dice.pick(&live);
+        // Down, or busy, while it happens.
+        let gone = dice.of(5) == 0;
+        let busy = !gone && dice.of(4) == 0;
+        if gone {
+            link.cut();
+        } else if busy {
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+        }
+        let was = states.get(&b).copied().unwrap_or("");
+        let name = match dice.of(8) {
+            0 if live.len() > 3 => {
+                call(&c, "terminal.send_text", json!({"block": b, "text": "q\r"}));
+                call(&c, "block.close", json!({"block": b}));
+                live.retain(|(x, _)| *x != b);
+                if want.get(&b) == Some(&"needs your attention") {
+                    want.remove(&b);
+                }
+                format!("{b} ends")
+            }
+            1 => {
+                live.push(start());
+                "a new one".into()
+            }
+            2 | 3 if !gone && !busy => {
+                let (_, to) = dice.pick(&live);
+                let a = dice.pick(&apps());
+                let _ = c.call("client.action", json!({"client": a, "action": "switch-session-to", "args": {"session": to}}));
+                format!("{a} shows {to}")
+            }
+            _ => {
+                let says: Vec<&str> = (0..1 + dice.of(3)).map(|_| dice.pick(&["blocked", "blocked", "working", "done", "m"])).collect();
+                for x in &says {
+                    if *x == "m" {
+                        let heard = call(&c, "block.info", json!({"block": b}))["output_bytes"].as_u64();
+                        call(&c, "terminal.send_text", json!({"block": b, "text": "m\r"}));
+                        let end = Instant::now() + Duration::from_secs(5);
+                        while call(&c, "block.info", json!({"block": b}))["output_bytes"].as_u64() <= heard.map(|n| n + 5) {
+                            assert!(Instant::now() < end);
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        if !gone && !before.contains(&b) {
+                            want.insert(b.clone(), "| hello");
+                        }
+                    } else {
+                        call(&c, "terminal.send_text", json!({"block": b, "text": format!("{x}\r")}));
+                        let end = Instant::now() + Duration::from_secs(5);
+                        while call(&c, "terminal.status", json!({"block": b}))["summary"] != *x {
+                            assert!(Instant::now() < end);
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        let new = states.insert(b.clone(), x) != Some(x);
+                        if new && !gone && !before.contains(&b) {
+                            match *x {
+                                "blocked" => _ = want.insert(b.clone(), "needs your attention"),
+                                "done" => _ = want.insert(b.clone(), "is done"),
+                                _ if want.get(&b) == Some(&"needs your attention") => _ = want.remove(&b),
+                                _ => {}
+                            }
+                        }
+                    }
+                    // Told apart from the next one.
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                // Only what it is now was there to be asked for.
+                let now = states.get(&b).copied().unwrap_or("");
+                if gone && now != was {
+                    match now {
+                        "blocked" => _ = want.insert(b.clone(), "needs your attention"),
+                        "done" => _ = want.insert(b.clone(), "is done"),
+                        _ if want.get(&b) == Some(&"needs your attention") => _ = want.remove(&b),
+                        _ => {}
+                    }
+                }
+                format!("{b} says {says:?}")
+            }
+        };
+        if busy {
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        }
+        did.push(format!("{step}: {name}{}", if gone { ", connection lost" } else if busy { ", app busy" } else { "" }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut held = 0;
+        while held < 2 {
+            let all = windows(&did);
+            let sight = seen(&all);
+            want.retain(|b, _| !sight.contains(b));
+            let shown: HashMap<String, String> = all[0]["notified"].as_array().unwrap().iter().filter_map(|n| n.as_str()?.split_once(": ")).map(|(b, t)| (b.to_string(), t.to_string())).collect();
+            let right = shown.len() == want.len() && want.iter().all(|(b, t)| shown.get(b).is_some_and(|s| s.ends_with(t)));
+            held = if right { held + 1 } else { 0 };
+            assert!(right || Instant::now() < deadline, "seed {seed}, after {did:#?}: shown {shown:?}, expected {want:?}, in sight {sight:?}");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
 }

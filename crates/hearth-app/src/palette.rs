@@ -273,7 +273,7 @@ pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
     let name = def["name"].as_str().unwrap_or("").to_string();
     // The pane it was asked for, also when another one is shown by the time
     // the form is filled in.
-    let block = w.focused_block(s);
+    let block = w.here();
     let specs: Vec<Value> = def["args"].as_array().cloned().unwrap_or_default();
     let missing = specs.iter().any(|a| a["required"].as_bool().unwrap_or(false) && args.get(a["name"].as_str().unwrap_or("")).is_none());
     if !missing {

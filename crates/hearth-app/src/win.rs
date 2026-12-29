@@ -69,26 +69,25 @@ pub fn focus_from_notification(target: &str) {
             // It shows another host by now, where the same id is something else.
             _ if s.host != host => w.toast(s, &format!("That was a terminal on {host}")),
             Some(sid) if s.session.as_ref() != Some(&sid) => {
-                s.select_window = s.window_in(&sid, &block);
-                s.focus_block = Some(block);
+                let n = w.await_pane();
                 w.switch_session(s, sid);
+                w.pane_ready(s, n, Some(block));
             }
-            _ => w.focus_pane(s, &block),
+            _ => w.go(s, &block),
         });
     }
 }
 
 /// The keyboard is on its way to a pane that only the server can name yet: a
 /// new one, or a neighbor. What is typed until then is meant for that one.
-struct Move {
+struct Awaited {
     n: u64,
-    from: Option<String>,
     /// Once the server has answered.
-    to: Option<String>,
+    pane: Option<String>,
 }
 
 enum Late {
-    Typed(String, Vec<u8>),
+    Typed(Vec<u8>),
     Action(String, Value),
 }
 
@@ -101,9 +100,13 @@ fn follows_keyboard(action: &str) -> bool {
 
 pub struct Win {
     pub ui: Ui,
-    moving: RefCell<Option<Move>>,
-    moves: Cell<u64>,
-    /// Typed and pressed while `moving`, in order.
+    /// The pane that has the keyboard, or gets it back from the find bar, a
+    /// menu or a dialog. What is typed goes there. Only `go` and `keep` change
+    /// it, and only `give` moves the keyboard to it.
+    here: RefCell<Option<String>>,
+    awaited: RefCell<Option<Awaited>>,
+    awaits: Cell<u64>,
+    /// Typed and pressed while a pane is `awaited`, in order.
     late: RefCell<std::collections::VecDeque<Late>>,
     /// A key press is being handled.
     in_key: Cell<bool>,
@@ -153,6 +156,8 @@ struct Pane {
     resize_timer: Option<glib::SourceId>,
     /// Grid size last reported to the server.
     sent_size: (i64, i64),
+    /// It was smaller than that since.
+    shrunk: bool,
 }
 
 /// The program that closing a terminal would end: anything but a shell waiting
@@ -243,14 +248,10 @@ pub struct State {
     input_seq: u64,
     unacked: BTreeMap<u64, String>,
     remote_control: bool,
-    focused: Option<String>,
     /// Someone stopped the server: it is not started again without being asked.
     stopped: bool,
-    select_window: Option<String>,
-    focus_block: Option<String>,
     font_scale: f64,
     log: Vec<String>,
-    notified: Vec<String>,
     /// The last toast, and when.
     toasted: Option<(String, Instant)>,
     created_first: bool,
@@ -272,10 +273,21 @@ fn probe_path() -> Option<String> {
     std::env::var("HEARTH_APP_PROBE").ok().filter(|s| !s.is_empty())
 }
 
+/// What the app knows of one server, for the notifications on the desktop. All
+/// windows share it: each event is looked at once, by the window that gets it
+/// first.
+#[derive(Default)]
+struct Desk {
+    incarnation: String,
+    seq: u64,
+    /// What each terminal says of itself: its state, and why.
+    states: HashMap<String, [String; 3]>,
+    /// On the desktop: whether it asks the user for something, and its text.
+    shown: BTreeMap<String, (bool, String)>,
+}
+
 thread_local! {
-    /// Notifications on the desktop by host and terminal: all windows share
-    /// them (`State::told`).
-    static TOLD: RefCell<HashMap<(String, String), bool>> = RefCell::default();
+    static DESKS: RefCell<HashMap<String, Desk>> = RefCell::default();
 }
 
 pub fn target_for(host: &str) -> Result<Target, String> {
@@ -340,7 +352,6 @@ fn dropped(term: &vte::Terminal, value: &glib::Value) -> bool {
         return false;
     }
     term.paste_text(&text);
-    term.grab_focus();
     true
 }
 
@@ -350,8 +361,9 @@ impl Win {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let win = Rc::new(Win {
             ui,
-            moving: RefCell::default(),
-            moves: Cell::new(0),
+            here: RefCell::default(),
+            awaited: RefCell::default(),
+            awaits: Cell::new(0),
             late: RefCell::default(),
             in_key: Cell::new(false),
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -384,13 +396,9 @@ impl Win {
                 input_seq: 0,
                 unacked: BTreeMap::new(),
                 remote_control: opts.remote_control,
-                focused: None,
                 stopped: false,
-                select_window: None,
-                focus_block: None,
                 font_scale: 1.0,
                 log: vec![],
-                notified: vec![],
                 toasted: None,
                 created_first: false,
                 probe_nonce: Value::Null,
@@ -519,14 +527,9 @@ impl Win {
             let Some(holder) = tv.selected_page().map(|p| p.child()) else { return };
             w.with(move |w, s| {
                 let Some(wid) = s.window_of_holder(&holder) else { return };
-                if let Some(p) = s.pages.get(&wid) {
-                    p.page.set_needs_attention(false);
+                if s.pages.contains_key(&wid) {
+                    w.keep(s, true);
                 }
-                w.call(s, "window.select", json!({"window": wid}), |_, _, _| {});
-                if let Some(b) = s.shown_focus(&wid) {
-                    w.focus_pane(s, &b);
-                }
-                w.refresh_title(s);
             });
         });
         let w = Rc::downgrade(self);
@@ -534,6 +537,16 @@ impl Win {
             if let Some(w) = w.upgrade() {
                 w.with(|w, s| w.seen(s));
             }
+        });
+        // GTK hands the keyboard on by itself when what had it goes away.
+        let w = Rc::downgrade(self);
+        ui.window.connect_focus_widget_notify(move |_| {
+            let w = w.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(w) = w.upgrade().filter(|w| w.has_keyboard()) {
+                    w.with(|w, s| w.give(s));
+                }
+            });
         });
         // A dialog gives the keyboard back to what had it: the button of the
         // menu it was opened from.
@@ -545,12 +558,8 @@ impl Win {
             let w = w.clone();
             glib::idle_add_local_once(move || {
                 let Some(w) = w.upgrade() else { return };
-                if w.ui.window.visible_dialog().is_none() && !w.in_search() {
-                    w.with(|w, s| {
-                        if let Some(b) = w.focused_block(s) {
-                            w.focus_pane(s, &b);
-                        }
-                    });
+                if !w.in_search() {
+                    w.with(|w, s| w.give(s));
                 }
             });
         });
@@ -561,13 +570,7 @@ impl Win {
                 let w = w.clone();
                 glib::idle_add_local_once(move || {
                     let Some(w) = w.upgrade() else { return };
-                    if w.ui.window.visible_dialog().is_none() {
-                        w.with(|w, s| {
-                            if let Some(b) = w.focused_block(s) {
-                                w.focus_pane(s, &b);
-                            }
-                        });
-                    }
+                    w.with(|w, s| w.give(s));
                 });
             });
         }
@@ -680,7 +683,8 @@ impl Win {
                     id.remove();
                 }
                 WINDOWS.with(|ws| ws.borrow_mut().retain(|(i, _)| *i != w.id));
-                w.with(|_, s| {
+                w.with(|w, s| {
+                    w.leave_desk(s);
                     // Programs keep running on the server; this only disconnects.
                     s.conn = Conn::Closed;
                     s.pending.clear();
@@ -706,7 +710,7 @@ impl Win {
             w.with(|w, s| {
                 // From what is in view: the selected match would be passed over
                 // while its text is still being typed.
-                if let Some(p) = w.focused_block(s).and_then(|b| s.panes.get(&b)) {
+                if let Some(p) = w.here().and_then(|b| s.panes.get(&b)) {
                     p.term.unselect_all();
                 }
                 w.find(s, true);
@@ -739,9 +743,7 @@ impl Win {
                 for p in s.panes.values() {
                     p.term.search_set_regex(None, 0);
                 }
-                if let Some(b) = w.focused_block(s) {
-                    w.focus_pane(s, &b);
-                }
+                w.give(s);
             });
         });
     }
@@ -758,7 +760,7 @@ impl Win {
         const UTF: u32 = 0x80000;
         let text = self.ui.search_entry.text().to_string();
         self.ui.search_entry.remove_css_class("error");
-        let Some(p) = self.focused_block(s).and_then(|b| s.panes.get(&b)) else { return };
+        let Some(p) = self.here().and_then(|b| s.panes.get(&b)) else { return };
         if text.is_empty() || !self.ui.search.is_search_mode() {
             return p.term.search_set_regex(None, 0);
         }
@@ -783,7 +785,7 @@ impl Win {
         self.refresh_title(&mut s);
         drop(s);
         match out {
-            Outcome::Run(a, args) if self.moving.borrow().is_some() && follows_keyboard(&a) => {
+            Outcome::Run(a, args) if self.awaited.borrow().is_some() && follows_keyboard(&a) => {
                 self.late.borrow_mut().push_back(Late::Action(a, args));
                 glib::Propagation::Stop
             }
@@ -934,14 +936,8 @@ impl Win {
                 }
             }
         }
-        // VTE cuts rows off a full-screen program when the pane gets smaller,
-        // as under the banner of a lost connection, and the program draws them
-        // again only when it hears of another size. So such a pane does not go
-        // on from what it has. Known by its missing scrollback; what has one
-        // keeps its rows there, and its place in it.
         for p in s.panes.values_mut().filter(|p| p.sub.is_none() && !p.attaching && p.term.is_mapped()) {
-            let resized = p.sent_size != (0, 0) && p.sent_size != (p.term.column_count(), p.term.row_count());
-            if resized && p.term.vadjustment().is_some_and(|a| a.upper() - a.lower() <= a.page_size()) {
+            if p.shrunk && no_scrollback(&p.term) {
                 p.generation.clear();
             }
         }
@@ -1057,6 +1053,13 @@ impl Win {
         if !s.incarnation.is_empty() && s.incarnation != inc {
             s.note("server restarted: terminals start from a fresh snapshot".into());
         }
+        DESKS.with_borrow_mut(|d| {
+            let desk = d.entry(s.host.clone()).or_default();
+            if desk.incarnation != inc {
+                (desk.incarnation, desk.seq) = (inc.clone(), 0);
+                desk.states.clear();
+            }
+        });
         s.incarnation = inc;
         s.reason.clear();
         self.ui.banner.set_revealed(false);
@@ -1137,24 +1140,13 @@ impl Win {
 
     fn on_bootstrap(self: &Rc<Win>, s: &mut State, v: Value) {
         s.seq = v["seq"].as_u64().unwrap_or(0);
-        let known = s.told_of();
-        let before: HashMap<String, Value> = s.sessions.values().flat_map(|v| v["blocks"].as_object().into_iter().flatten()).map(|(b, i)| (b.clone(), i["status_summary"].clone())).collect();
         s.sessions.clear();
         for view in v["sessions"].as_array().into_iter().flatten() {
             if let Some(id) = view["id"].as_str() {
                 s.sessions.insert(id.into(), view.clone());
             }
         }
-        // What happened while nobody listened, also in terminals that are new.
-        // The first time all of it is old.
-        if !before.is_empty() {
-            let blocks = s.sessions.values().flat_map(|v| v["blocks"].as_object().into_iter().flatten());
-            let news: Vec<(String, Value)> = blocks.filter(|(b, i)| before.get(*b) != Some(&i["status_summary"])).map(|(b, i)| (b.clone(), i.clone())).collect();
-            for (b, now) in news {
-                self.tell_status(s, &b, &now["status"], now["status_summary"].as_str().unwrap_or(""));
-            }
-        }
-        self.take_back_gone(s, known);
+        self.catch_up(s);
         let want = s.want_session.take();
         let fresh = std::mem::take(&mut s.new_session);
         let chosen = if fresh {
@@ -1278,6 +1270,7 @@ impl Win {
             }
             s.seq = seq;
         }
+        let first = self.hears_first(s);
         let d = &v["data"];
         let block = d["block"].as_str().unwrap_or("").to_string();
         match v["event"].as_str().unwrap_or("") {
@@ -1286,9 +1279,7 @@ impl Win {
                 let Some(id) = view["id"].as_str() else { return };
                 let newer = s.sessions.get(id).is_none_or(|old| old["revision"].as_u64() <= view["revision"].as_u64());
                 if newer {
-                    let known = s.told_of();
                     s.sessions.insert(id.into(), view.clone());
-                    self.take_back_gone(s, known);
                     if s.session.as_deref() == Some(id) {
                         self.sync(s);
                     }
@@ -1296,9 +1287,7 @@ impl Win {
             }
             "session.closed" => {
                 let Some(id) = d["session"].as_str() else { return };
-                let known = s.told_of();
                 s.sessions.remove(id);
-                self.take_back_gone(s, known);
                 if s.session.as_deref() == Some(id) {
                     let next = s.first_session();
                     s.session = None;
@@ -1318,7 +1307,9 @@ impl Win {
             "terminal.notify" => {
                 let title = d["title"].as_str().filter(|t| !t.is_empty()).map(String::from);
                 let body = d["body"].as_str().filter(|b| !b.is_empty()).map(String::from);
-                self.notify(s, &block, "notify", title, body);
+                if first {
+                    self.notify(s, &block, "notify", title, body);
+                }
             }
             "terminal.status" => {
                 if let Some(p) = s.panes.get_mut(&block) {
@@ -1332,7 +1323,6 @@ impl Win {
                         i.insert("status".into(), d["records"].clone());
                         i.insert("status_summary".into(), d["summary"].clone());
                     }
-                self.tell_status(s, &block, &d["records"], d["summary"].as_str().unwrap_or(""));
             }
             "terminal.bell" => {
                 if s.panes.contains_key(&block) && !self.pane_visible_and_active(s, &block)
@@ -1401,30 +1391,77 @@ impl Win {
             }
             _ => {}
         }
+        if first && matches!(v["event"].as_str(), Some("session.changed" | "session.closed" | "terminal.status")) {
+            self.news(s, false);
+        }
     }
 
-    /// Tells the user that a program needs them or has ended, and takes back
-    /// that it needs them once it does not.
-    fn tell_status(self: &Rc<Win>, s: &mut State, block: &str, records: &Value, summary: &str) {
-        // The record behind the summary names the agent and says why.
-        let rec = records.as_array().and_then(|r| r.iter().find(|x| x["state"] == summary)).cloned().unwrap_or_default();
-        let app = rec["app"].as_str().filter(|a| !a.is_empty()).map(String::from);
-        let msg = rec["msg"].as_str().filter(|m| !m.is_empty()).map(String::from);
-        if matches!(summary, "blocked" | "error" | "done") {
-            self.notify(s, block, summary, app, msg);
+    /// Whether no other window has looked at the event `s.seq` yet.
+    fn hears_first(&self, s: &State) -> bool {
+        DESKS.with_borrow_mut(|d| {
+            let desk = d.entry(s.host.clone()).or_default();
+            let first = s.seq > desk.seq;
+            desk.seq = desk.seq.max(s.seq);
+            first
+        })
+    }
+
+    /// The same after everything was asked for: what is new since the last
+    /// event. Seen for the first time, all of it is old.
+    fn catch_up(self: &Rc<Win>, s: &mut State) {
+        let known = DESKS.with_borrow(|d| d.get(&s.host).map_or(0, |d| d.seq));
+        if s.seq >= known {
+            self.hears_first(s);
+            self.news(s, known == 0);
         }
-        if summary != "blocked" && s.told(block) == Some(true) {
-            self.take_back(s, block);
+    }
+
+    /// Compares what the terminals say of themselves with what they said: one
+    /// that is blocked, done or failed is told once. That it is blocked is
+    /// taken back when it no longer is.
+    fn news(self: &Rc<Win>, s: &mut State, old: bool) {
+        let mut now = HashMap::new();
+        for (b, i) in s.sessions.values().filter_map(|v| v["blocks"].as_object()).flatten() {
+            let state = i["status_summary"].as_str().unwrap_or("");
+            // The record behind the summary names the agent and says why.
+            let rec = i["status"].as_array().and_then(|r| r.iter().find(|x| x["state"] == state));
+            let text = |k: &str| rec.and_then(|r| r[k].as_str()).unwrap_or("").to_string();
+            now.insert(b.clone(), [state.to_string(), text("app"), text("msg")]);
+        }
+        let (news, answered) = DESKS.with_borrow_mut(|d| {
+            let desk = d.entry(s.host.clone()).or_default();
+            let told = |x: &[String; 3]| matches!(x[0].as_str(), "blocked" | "error" | "done");
+            let news: Vec<_> = now.iter().filter(|(b, x)| !old && told(x) && desk.states.get(*b) != Some(x)).map(|(b, x)| (b.clone(), x.clone())).collect();
+            let answered: Vec<_> = desk.shown.iter().filter(|(b, (asks, _))| *asks && now.get(*b).is_none_or(|x| x[0] != "blocked")).map(|(b, _)| b.clone()).collect();
+            desk.states = now;
+            (news, answered)
+        });
+        for b in answered {
+            self.take_back(s, &b);
+        }
+        for (b, [state, app, msg]) in news {
+            let some = |t: String| Some(t).filter(|t| !t.is_empty());
+            self.notify(s, &b, &state, some(app), some(msg));
         }
     }
 
     fn notify(self: &Rc<Win>, s: &mut State, block: &str, summary: &str, app: Option<String>, msg: Option<String>) {
-        if self.pane_visible_and_active(s, block) || self.seen_elsewhere(s, block) || !self.speaks_for(s, block) {
+        let Some(sid) = s.session_of_block(block) else { return };
+        // A click on it goes to the window that shows its session.
+        let mut to = (s.session.as_ref() != Some(&sid), self.id);
+        let seen = WINDOWS.with_borrow(|ws| {
+            ws.iter().filter(|(id, _)| *id != self.id).any(|(id, w)| {
+                let Some(o) = w.st.try_borrow().ok().filter(|o| o.host == s.host) else { return false };
+                to = to.min((o.session.as_ref() != Some(&sid), *id));
+                w.pane_visible_and_active(&o, block)
+            })
+        });
+        if seen || self.pane_visible_and_active(s, block) {
             return;
         }
         let title = app.unwrap_or_else(|| match s.panes.get(block) {
             Some(p) => pane_title(&p.info, block),
-            None => s.session_of_block(block).map(|sid| pane_title(&s.sessions[&sid]["blocks"][block], block)).unwrap_or_else(|| block.to_string()),
+            None => pane_title(&s.sessions[&sid]["blocks"][block], block),
         });
         let head = match summary {
             "notify" => title,
@@ -1436,38 +1473,12 @@ impl Win {
         if let Some(m) = &msg {
             n.set_body(Some(m));
         }
-        n.set_default_action_and_target_value("app.focus-block", Some(&format!("{}/{block}/{}", self.id, s.host).to_variant()));
+        n.set_default_action_and_target_value("app.focus-block", Some(&format!("{}/{block}/{}", to.1, s.host).to_variant()));
         if let Some(app) = self.ui.window.application() {
             app.send_notification(Some(&format!("hearth-{block}-{}", s.host)), &n);
         }
-        TOLD.with_borrow_mut(|t| t.insert((s.host.clone(), block.to_string()), summary == "blocked"));
-        if probe_path().is_some() {
-            s.notified.push(format!("{block}: {head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default()));
-        }
-    }
-
-    /// Every window hears about every block. The one showing its session tells
-    /// the user, or else the oldest window on that host.
-    fn speaks_for(&self, s: &State, block: &str) -> bool {
-        let Some(sid) = s.session_of_block(block) else { return false };
-        if s.session.as_ref() == Some(&sid) {
-            return true;
-        }
-        WINDOWS.with(|ws| {
-            ws.borrow().iter().filter(|(id, _)| *id != self.id).all(|(id, w)| {
-                let Ok(o) = w.st.try_borrow() else { return true };
-                o.host != s.host || !matches!(o.conn, Conn::Up(..)) || (o.session.as_ref() != Some(&sid) && *id > self.id)
-            })
-        })
-    }
-
-    /// The user looks at it in another window.
-    fn seen_elsewhere(&self, s: &State, block: &str) -> bool {
-        WINDOWS.with(|ws| {
-            ws.borrow().iter().filter(|(id, _)| *id != self.id).any(|(_, w)| {
-                w.st.try_borrow().is_ok_and(|o| o.host == s.host && w.pane_visible_and_active(&o, block))
-            })
-        })
+        let text = format!("{head}{}", msg.map(|m| format!(" | {m}")).unwrap_or_default());
+        DESKS.with_borrow_mut(|d| d.entry(s.host.clone()).or_default().shown.insert(block.to_string(), (summary == "blocked", text)));
     }
 
     fn pane_visible_and_active(&self, s: &State, block: &str) -> bool {
@@ -1513,11 +1524,11 @@ impl Win {
 
     fn switch_host(self: &Rc<Win>, s: &mut State, host: String) {
         self.clear_view(s);
+        self.leave_desk(s);
         // The other server has terminals with the same ids: nothing meant for
         // this one may reach them.
         s.forget_connection();
         self.forget_typed();
-        (s.focused, s.select_window, s.focus_block) = (None, None, None);
         s.config = Value::Null;
         s.stopped = false;
         // It was allowed for the server before, not for this one.
@@ -1549,6 +1560,7 @@ impl Win {
             self.ui.tab_view.close_page(&p.page);
         }
         self.syncing.set(false);
+        self.here.take();
     }
 
     /// Makes tabs, layouts and panes match the current session view.
@@ -1556,26 +1568,24 @@ impl Win {
         let view = s.session.as_ref().and_then(|id| s.sessions.get(id)).cloned();
         let Some(view) = view else {
             self.ui.stack.set_visible_child_name("empty");
+            self.here.take();
             self.refresh_title(s);
             return;
         };
         self.ui.stack.set_visible_child_name("tabs");
-        let typing = gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| f.is::<vte::Terminal>());
-        let mut rebuilt = false;
+        // Moving the panes takes the keyboard from the one that has it.
+        let ours = self.has_keyboard();
         self.syncing.set(true);
         let mut windows = view["windows"].as_array().cloned().unwrap_or_default();
         let mut wanted: HashSet<String> = HashSet::new();
         // One tab per id: the positions below count on it.
         windows.retain(|w| w["id"].as_str().is_some_and(|id| wanted.insert(id.into())));
-        let shown = self.ui.tab_view.selected_page();
         let gone: Vec<String> = s.pages.keys().filter(|k| !wanted.contains(*k)).cloned().collect();
         for k in gone {
             if let Some(p) = s.pages.remove(&k) {
                 self.ui.tab_view.close_page(&p.page);
             }
         }
-        // The next tab shows now: GTK would give the keyboard to its first pane.
-        let next = shown.is_some() && self.ui.tab_view.selected_page() != shown;
         // Panes: create new ones, update info, drop removed ones.
         let blocks = view["blocks"].as_object().cloned().unwrap_or_default();
         let old: Vec<String> = s.panes.keys().filter(|k| !blocks.contains_key(*k)).cloned().collect();
@@ -1598,6 +1608,8 @@ impl Win {
                 // New, or back after a disconnect: attached by the tick once
                 // laid out, resuming from what we already hold.
                 p.want_attach = true;
+                // What is typed until then waits, as in a new pane.
+                p.term.set_input_enabled(true);
             }
             // Events write into it, which panics on anything but an object.
             p.info = if info.is_object() { info.clone() } else { json!({}) };
@@ -1621,8 +1633,6 @@ impl Win {
             }
             let key = layout_key(w);
             if s.pages[&wid].key != key {
-                // Of a tab that was there, and is the one shown.
-                rebuilt |= !s.pages[&wid].key.is_empty() && self.focused_window(s).as_ref() == Some(&wid);
                 self.rebuild_layout(s, &wid, w, key);
             } else {
                 let p = &s.pages[&wid];
@@ -1659,36 +1669,12 @@ impl Win {
                 glib::ControlFlow::Break
             });
         }
-        let select = s.select_window.take().or_else(|| first.then(|| view["active_window"].as_str().map(String::from)).flatten());
-        if let Some(wid) = select
-            && let Some(p) = s.pages.get(&wid) {
-                self.syncing.set(true);
-                self.ui.tab_view.set_selected_page(&p.page);
-                self.syncing.set(false);
-                if s.focus_block.is_none() {
-                    s.focus_block = s.shown_focus(&wid);
-                }
+        if first
+            && let Some(p) = view["active_window"].as_str().and_then(|w| s.pages.get(w)) {
+                self.show_page(&p.page);
             }
-        if typing && next && s.focus_block.is_none() {
-            s.focus_block = self.focused_window(s).and_then(|w| s.shown_focus(&w));
-        }
-        if typing && rebuilt && s.focus_block.is_none() {
-            // Moving the panes moved the keyboard to one of them.
-            let wid = self.focused_window(s);
-            // One that is zoomed hides the others.
-            let zoom = wid.as_ref().and_then(|w| s.window_view(w)).and_then(|w| w["zoom"].as_str().map(String::from));
-            s.focus_block = zoom.or_else(|| self.focused_block(s));
-        }
-        if let Some(b) = s.focus_block.take() {
-            if s.panes.contains_key(&b) {
-                self.focus_pane(s, &b);
-            } else {
-                s.focus_block = Some(b);
-            }
-        }
+        self.keep(s, ours || first);
         self.refresh_tabs(s);
-        // Another tab may show now, because the one before it closed.
-        self.clear_attention(s);
         self.refresh_title(s);
         self.check_sizes_soon();
     }
@@ -1842,16 +1828,33 @@ impl Win {
             if bytes.len() < size as usize {
                 bytes.push(0);
             }
-            // A program's reports start with an escape, and are its own.
-            if (w.in_key.get() || !bytes.starts_with(b"\x1b")) && w.moving.borrow().as_ref().is_some_and(|m| m.from.as_ref() == Some(&id)) {
-                w.late.borrow_mut().push_back(Late::Typed(id.clone(), bytes));
+            // Not a key: a program's reports start with an escape, and are its
+            // own. Letters from an input method come later than their key.
+            let here = w.here();
+            let typed = w.in_key.get() || (here.as_ref() == Some(&id) && !bytes.starts_with(b"\x1b"));
+            if typed && w.awaited.borrow().is_some() {
+                w.late.borrow_mut().push_back(Late::Typed(bytes));
                 return;
             }
             // Queue first, so keystrokes keep their order even when sending
             // has to wait for the state.
-            w.outbox.borrow_mut().push_back((id.clone(), bytes));
+            w.outbox.borrow_mut().push_back((here.filter(|_| typed).unwrap_or(id.clone()), bytes));
             w.with(|w, s| w.flush_input(s));
         });
+        if let Some(a) = term.vadjustment() {
+            let (id, weak) = (block.to_string(), Rc::downgrade(self));
+            a.connect_page_size_notify(move |_| {
+                let Some(w) = weak.upgrade() else { return };
+                let id = id.clone();
+                w.with(move |w, s| {
+                    let Some(p) = s.panes.get_mut(&id) else { return };
+                    if p.term.row_count() < p.sent_size.1 {
+                        p.shrunk = true;
+                        w.schedule_resize(s, &id);
+                    }
+                });
+            });
+        }
         for sig in ["map", "char-size-changed"] {
             let weak = Rc::downgrade(self);
             term.connect_local(sig, false, move |_| {
@@ -1861,39 +1864,29 @@ impl Win {
                 None
             });
         }
-        let focus = gtk::EventControllerFocus::new();
-        let id = block.to_string();
-        let weak = Rc::downgrade(self);
-        focus.connect_enter(move |_| {
+        // A click chooses it, with any button.
+        let choose = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let (id, weak) = (block.to_string(), Rc::downgrade(self));
+        choose.connect_pressed(move |_, _, _, _| {
             let Some(w) = weak.upgrade() else { return };
             let id = id.clone();
-            w.with(move |w, s| {
-                // Tabs that close hand the keyboard on, also those of a session
-                // that is left; it keeps the tab it had.
-                if s.focused.as_deref() == Some(&id) || !s.panes.contains_key(&id) {
-                    return;
-                }
-                if let Some(old) = s.focused.take().and_then(|o| s.panes.get(&o)) {
-                    old.root.remove_css_class("focused");
-                }
-                if let Some(p) = s.panes.get(&id) {
-                    p.root.add_css_class("focused");
-                }
-                s.focused = Some(id.clone());
-                w.call(s, "block.focus", json!({"block": id}), |_, _, _| {});
-                w.refresh_title(s);
-                if w.moving.borrow().as_ref().is_some_and(|m| m.to.as_ref() == Some(&id)) {
-                    w.moved(s);
-                }
-            });
+            w.with(move |w, s| w.go(s, &id));
         });
-        term.add_controller(focus);
+        term.add_controller(choose);
         // Files dropped on it are typed as their paths, text is pasted.
         let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
         drop.set_types(&[gdk::FileList::static_type(), glib::Type::STRING]);
         // Asked of the controller: a terminal held by its own handler would
         // never be freed.
-        drop.connect_drop(move |d, value, _, _| d.widget().and_downcast_ref::<vte::Terminal>().is_some_and(|t| dropped(t, value)));
+        let (id, weak) = (block.to_string(), Rc::downgrade(self));
+        drop.connect_drop(move |d, value, _, _| {
+            let done = d.widget().and_downcast_ref::<vte::Terminal>().is_some_and(|t| dropped(t, value));
+            if let Some(w) = weak.upgrade().filter(|_| done) {
+                let id = id.clone();
+                w.with(move |w, s| w.go(s, &id));
+            }
+            done
+        });
         term.add_controller(drop);
         // Ctrl+click opens links.
         let click = gtk::GestureClick::new();
@@ -1943,6 +1936,7 @@ impl Win {
             input_unsure: false,
             resize_timer: None,
             sent_size: (0, 0),
+            shrunk: false,
         }
     }
 
@@ -1957,6 +1951,7 @@ impl Win {
         p.attaching = true;
         p.want_attach = false;
         p.sent_size = (0, 0);
+        p.shrunk = false;
         let (cols, rows) = (p.term.column_count(), p.term.row_count());
         if p.term.is_mapped() && cols > 1 && rows > 1 {
             params["cols"] = json!(cols);
@@ -2017,67 +2012,120 @@ impl Win {
         });
     }
 
-    /// Holds what is typed until `arrive` is called with the number returned.
-    fn move_on(&self, from: Option<String>) -> u64 {
-        let n = self.moves.get() + 1;
-        self.moves.set(n);
-        *self.moving.borrow_mut() = Some(Move { n, from, to: None });
+    /// The pane that has the keyboard, or gets it back.
+    pub fn here(&self) -> Option<String> {
+        self.here.borrow().clone()
+    }
+
+    /// The user goes to a pane.
+    fn go(self: &Rc<Win>, s: &mut State, block: &str) {
+        let Some(wid) = s.window_of_block(block).filter(|_| s.panes.contains_key(block)) else { return };
+        if let Some(p) = s.pages.get(&wid) {
+            self.show_page(&p.page);
+        }
+        self.set_here(s, Some(block.to_string()));
+        self.give(s);
+    }
+
+    /// The panes or the tab shown have changed: to the pane that was waited
+    /// for, or the same one when it is still in sight, or the one the server
+    /// has the focus on. The keyboard only moves if it is `ours` to move.
+    fn keep(self: &Rc<Win>, s: &mut State, ours: bool) {
+        let came = self.awaited.borrow().as_ref().and_then(|a| a.pane.clone()).filter(|b| s.panes.contains_key(b));
+        if let Some(b) = came {
+            self.awaited.take();
+            self.go(s, &b);
+            return self.type_late(s);
+        }
+        let shown = self.focused_window(s);
+        let stays = self.here().filter(|b| s.panes.contains_key(b) && s.window_of_block(b) == shown);
+        // One that is zoomed hides the others.
+        let zoom = shown.as_ref().and_then(|w| s.window_view(w)?["zoom"].as_str().map(String::from));
+        self.set_here(s, zoom.or(stays).or_else(|| s.window_view(&shown?)?["focus"].as_str().map(String::from)));
+        if ours {
+            self.give(s);
+        }
+    }
+
+    fn set_here(self: &Rc<Win>, s: &mut State, block: Option<String>) {
+        let was = self.here.replace(block.clone());
+        if was != block {
+            for (b, p) in &s.panes {
+                if Some(b) == block.as_ref() { p.root.add_css_class("focused") } else { p.root.remove_css_class("focused") }
+            }
+            if let Some(b) = block {
+                self.call(s, "block.focus", json!({"block": b}), |_, _, _| {});
+            }
+            self.refresh_title(s);
+        }
+        self.seen(s);
+    }
+
+    /// Moves the keyboard to the pane it belongs to. A dialog keeps it.
+    pub fn give(&self, s: &State) {
+        if self.ui.window.visible_dialog().is_none()
+            && let Some(p) = self.here().and_then(|b| s.panes.get(&b)) {
+                p.term.grab_focus();
+            }
+    }
+
+    /// Whether the keyboard is with the panes, or nowhere. A menu keeps it.
+    fn has_keyboard(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_none_or(|f| f.is_ancestor(&self.ui.tab_view) && f.ancestor(gtk::Popover::static_type()).is_none())
+    }
+
+    fn show_page(&self, page: &adw::TabPage) {
+        let was = self.syncing.replace(true);
+        self.ui.tab_view.set_selected_page(page);
+        self.syncing.set(was);
+    }
+
+    /// Holds what is typed until `pane_ready` is called with the number
+    /// returned.
+    fn await_pane(&self) -> u64 {
+        let n = self.awaits.get() + 1;
+        self.awaits.set(n);
+        *self.awaited.borrow_mut() = Some(Awaited { n, pane: None });
         n
     }
 
-    /// The server's answer to move `n`: the pane, or none if it failed.
-    fn arrive(self: &Rc<Win>, s: &mut State, n: u64, to: Option<&str>) {
-        match self.moving.borrow_mut().as_mut() {
-            Some(m) if m.n == n => m.to = to.map(String::from),
+    /// The pane number `n` waited for, or none if there is none.
+    fn pane_ready(self: &Rc<Win>, s: &mut State, n: u64, pane: Option<String>) {
+        match self.awaited.borrow_mut().as_mut() {
+            Some(a) if a.n == n => a.pane = pane.clone(),
             _ => return,
         }
-        if to.is_none() || s.focused.as_deref() == to {
-            return self.moved(s);
+        if pane.is_some() {
+            self.keep(s, false);
+            // It shows with the next event, unless it is gone by now.
+            self.give_up_soon(n);
+        } else {
+            self.awaited.take();
+            self.type_late(s);
         }
-        // The pane is shown in a moment. If it is not, it still gets what was
-        // typed for it.
+    }
+
+    fn give_up_soon(self: &Rc<Win>, n: u64) {
         let w = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_secs(1), move || {
-            let Some(w) = w.upgrade() else { return };
-            w.with(move |w, s| {
-                if w.moving.borrow().as_ref().is_some_and(|m| m.n == n) {
-                    w.moved(s);
-                }
-            });
+            if let Some(w) = w.upgrade() {
+                w.with(move |w, s| w.pane_ready(s, n, None));
+            }
         });
     }
 
-    /// The keyboard is where it was to go: what waited goes there, in order.
-    fn moved(self: &Rc<Win>, s: &mut State) {
-        let Some(Move { from, to, .. }) = self.moving.take() else { return };
-        // The pane with the keyboard, as it moves on.
-        let mut at = to.or(from.clone());
-        let mut late = self.late.take();
-        while let Some(l) = late.pop_front() {
-            match l {
-                Late::Typed(b, bytes) => {
-                    let b = at.clone().filter(|_| Some(&b) == from.as_ref()).unwrap_or(b);
-                    self.outbox.borrow_mut().push_back((b, bytes));
-                    self.flush_input(s);
-                }
-                Late::Action(a, args) => {
-                    self.run_action(s, &a, args);
-                    if a == "next-tab" || a == "prev-tab" {
-                        at = self.focused_block(s);
-                    }
-                    if let Some(m) = &*self.moving.borrow() {
-                        // The rest waits for that one.
-                        for l in &mut late {
-                            if let Late::Typed(b, _) = l
-                                && Some(&*b) == from.as_ref()
-                                && let Some(now) = &m.from {
-                                    *b = now.clone();
-                                }
-                        }
-                        *self.late.borrow_mut() = late;
-                        return;
+    /// What was typed and pressed while a pane was waited for, in order.
+    fn type_late(self: &Rc<Win>, s: &mut State) {
+        while self.awaited.borrow().is_none() {
+            let Some(next) = self.late.borrow_mut().pop_front() else { return };
+            match next {
+                Late::Typed(bytes) => {
+                    if let Some(b) = self.here() {
+                        self.outbox.borrow_mut().push_back((b, bytes));
+                        self.flush_input(s);
                     }
                 }
+                Late::Action(a, args) => self.run_action(s, &a, args),
             }
         }
     }
@@ -2086,7 +2134,7 @@ impl Win {
     fn forget_typed(&self) {
         self.outbox.borrow_mut().clear();
         self.late.borrow_mut().clear();
-        self.moving.take();
+        self.awaited.take();
     }
 
     fn flush_input(self: &Rc<Win>, s: &mut State) {
@@ -2135,6 +2183,12 @@ impl Win {
                 if cols < 2 || rows < 2 || !p.term.is_mapped() {
                     return;
                 }
+                if std::mem::take(&mut p.shrunk) && p.sent_size == (cols, rows) {
+                    if no_scrollback(&p.term) {
+                        w.attach(s, &id, false);
+                    }
+                    return;
+                }
                 let params = json!({"sub": sub, "cols": cols, "rows": rows, "cell_w": p.term.char_width(), "cell_h": p.term.char_height()});
                 p.sent_size = (cols, rows);
                 w.call(s, "terminal.resize", params, |_, _, _| {});
@@ -2142,35 +2196,17 @@ impl Win {
         }));
     }
 
-    pub fn focus_pane(self: &Rc<Win>, s: &mut State, block: &str) {
-        let Some(wid) = s.window_of_block(block) else { return };
-        if let Some(p) = s.pages.get(&wid)
-            && self.ui.tab_view.selected_page().as_ref() != Some(&p.page) {
-                self.syncing.set(true);
-                self.ui.tab_view.set_selected_page(&p.page);
-                self.syncing.set(false);
-            }
-        self.seen(s);
-        if let Some(p) = s.panes.get(block) {
-            p.term.grab_focus();
-        }
-    }
-
-    fn clear_attention(&self, s: &State) {
-        if self.ui.window.is_active()
-            && let Some(p) = self.focused_window(s).and_then(|w| s.pages.get(&w)) {
-                p.page.set_needs_attention(false);
-            }
-    }
-
     /// The user looks at the selected tab: nothing there needs attention.
     fn seen(&self, s: &mut State) {
         if !self.ui.window.is_active() {
             return;
         }
-        self.clear_attention(s);
         let mut shown = vec![];
-        if let Some(w) = self.focused_window(s).and_then(|w| s.window_view(&w)) {
+        let wid = self.focused_window(s);
+        if let Some(p) = wid.as_ref().and_then(|w| s.pages.get(w)) {
+            p.page.set_needs_attention(false);
+        }
+        if let Some(w) = wid.and_then(|w| s.window_view(&w)) {
             match w["zoom"].as_str() {
                 Some(z) => shown.push(z.to_string()),
                 None => leaves(&w["layout"], &mut shown),
@@ -2182,24 +2218,19 @@ impl Win {
     }
 
     /// The notification about a terminal has done its work.
-    fn take_back(&self, s: &mut State, block: &str) {
-        if let Some(app) = self.ui.window.application() {
+    fn take_back(&self, s: &State, block: &str) {
+        let was = DESKS.with_borrow_mut(|d| d.get_mut(&s.host)?.shown.remove(block));
+        if let Some(app) = self.ui.window.application().filter(|_| was.is_some()) {
             app.withdraw_notification(&format!("hearth-{block}-{}", s.host));
         }
-        TOLD.with_borrow_mut(|t| t.remove(&(s.host.clone(), block.to_string())));
-        s.notified.retain(|n| !n.starts_with(&format!("{block}: ")));
     }
 
-    /// The same for those of `known` that are gone and wait for nobody now.
-    /// What another one had to say stays: many end right after saying it.
-    fn take_back_gone(&self, s: &mut State, known: Vec<String>) {
-        for b in known {
-            if s.session_of_block(&b).is_none() {
-                if s.told(&b) == Some(true) {
-                    self.take_back(s, &b);
-                }
-                TOLD.with_borrow_mut(|t| t.remove(&(s.host.clone(), b)));
-            }
+    /// The last window on a host forgets it: what happens there meanwhile is
+    /// old when one comes back.
+    fn leave_desk(&self, s: &State) {
+        let others = WINDOWS.with_borrow(|ws| ws.iter().any(|(id, w)| *id != self.id && w.st.try_borrow().is_ok_and(|o| o.host == s.host)));
+        if !others {
+            DESKS.with_borrow_mut(|d| d.remove(&s.host));
         }
     }
 
@@ -2319,21 +2350,6 @@ impl Win {
 
     // ------------------------------------------------------------ actions
 
-    pub fn focused_block(&self, s: &State) -> Option<String> {
-        let shown = self.focused_window(s);
-        // Someone else's zoom may have hidden the one that had the keyboard,
-        // and VTE ends the app when it is to select text in a hidden one.
-        let zoom = shown.as_ref().and_then(|w| s.window_view(w)?["zoom"].as_str().map(String::from));
-        if zoom.as_ref().is_some_and(|z| s.panes.contains_key(z)) {
-            return zoom;
-        }
-        // It may have been moved to another tab.
-        if let Some(f) = s.focused.clone().filter(|b| s.panes.contains_key(b) && (shown.is_none() || s.window_of_block(b) == shown)) {
-            return Some(f);
-        }
-        s.shown_focus(&shown?)
-    }
-
     fn focused_window(&self, s: &State) -> Option<String> {
         let page = self.ui.tab_view.selected_page()?.child();
         s.window_of_holder(&page)
@@ -2356,26 +2372,21 @@ impl Win {
     }
 
     pub fn run_action(self: &Rc<Win>, s: &mut State, name: &str, args: Value) {
-        let block = self.focused_block(s);
+        let block = self.here();
         let window = self.focused_window(s);
         match name {
             "new-tab" => {
                 let Some(sid) = s.session.clone() else { return self.run_action(s, "new-session", args) };
-                let n = self.move_on(block.clone());
+                let n = self.await_pane();
                 self.call_in_dir_of(s, block, "window.create", json!({"session": sid}), move |w, s, r| {
-                    match &r {
-                        Ok(ids) => {
-                            s.select_window = ids["window"].as_str().map(String::from);
-                            s.focus_block = ids["block"].as_str().map(String::from);
-                            w.sync(s);
-                        }
-                        Err(e) => w.toast(s, &format!("new tab: {}", e.message)),
+                    if let Err(e) = &r {
+                        w.toast(s, &format!("new tab: {}", e.message));
                     }
-                    w.arrive(s, n, r.ok().as_ref().and_then(|i| i["block"].as_str()));
+                    w.pane_ready(s, n, r.ok().and_then(|i| i["block"].as_str().map(String::from)));
                 });
             }
             "new-session" => {
-                let n = self.move_on(block.clone());
+                let n = self.await_pane();
                 self.call_in_dir_of(s, block, "session.create", json!({}), move |w, s, r| {
                     match &r {
                         Ok(ids) => {
@@ -2385,7 +2396,7 @@ impl Win {
                         }
                         Err(e) => w.toast(s, &format!("new session: {}", e.message)),
                     }
-                    w.arrive(s, n, r.ok().as_ref().and_then(|i| i["block"].as_str()));
+                    w.pane_ready(s, n, r.ok().and_then(|i| i["block"].as_str().map(String::from)));
                 });
             }
             "new-window" => {
@@ -2402,16 +2413,12 @@ impl Win {
             "split-right" | "split-left" | "split-up" | "split-down" => {
                 let Some(b) = block else { return };
                 let dir = &name["split-".len()..];
-                let n = self.move_on(Some(b.clone()));
+                let n = self.await_pane();
                 self.call_in_dir_of(s, Some(b.clone()), "block.split", json!({"block": b, "direction": dir}), move |w, s, r| {
-                    match &r {
-                        Ok(ids) => {
-                            s.focus_block = ids["block"].as_str().map(String::from);
-                            w.sync(s);
-                        }
-                        Err(e) => w.toast(s, &format!("split: {}", e.message)),
+                    if let Err(e) = &r {
+                        w.toast(s, &format!("split: {}", e.message));
                     }
-                    w.arrive(s, n, r.ok().as_ref().and_then(|i| i["block"].as_str()));
+                    w.pane_ready(s, n, r.ok().and_then(|i| i["block"].as_str().map(String::from)));
                 });
             }
             "close-pane" => {
@@ -2433,13 +2440,14 @@ impl Win {
             "focus-left" | "focus-right" | "focus-up" | "focus-down" => {
                 let Some(b) = block else { return };
                 let dir = &name["focus-".len()..];
-                let n = self.move_on(Some(b.clone()));
+                let n = self.await_pane();
+                let again = name.to_string();
                 self.call(s, "block.focus", json!({"block": b, "direction": dir}), move |w, s, r| {
-                    let to = r.ok().and_then(|ids| ids["block"].as_str().map(String::from));
-                    if let Some(t) = &to {
-                        w.focus_pane(s, t);
+                    if r.is_err() {
+                        // There is none: not for a key held down either.
+                        while w.late.borrow_mut().pop_front_if(|l| matches!(l, Late::Action(a, _) if *a == again)).is_some() {}
                     }
-                    w.arrive(s, n, to.as_deref());
+                    w.pane_ready(s, n, r.ok().and_then(|i| i["block"].as_str().map(String::from)));
                 });
             }
             "grow-left" | "grow-right" | "grow-up" | "grow-down" => {
@@ -2450,7 +2458,7 @@ impl Win {
             }
             "zoom" => {
                 if let Some(b) = block {
-                    s.focus_block = Some(b.clone());
+                    self.give(s);
                     self.call_toast(s, "block.zoom", json!({"block": b}));
                 }
             }
@@ -2465,10 +2473,16 @@ impl Win {
                 }
             }
             "next-tab" => {
+                let was = self.syncing.replace(true);
                 self.ui.tab_view.select_next_page();
+                self.syncing.set(was);
+                self.keep(s, true);
             }
             "prev-tab" => {
+                let was = self.syncing.replace(true);
                 self.ui.tab_view.select_previous_page();
+                self.syncing.set(was);
+                self.keep(s, true);
             }
             "rename-tab" => {
                 let Some(wid) = window else { return };
@@ -2509,9 +2523,22 @@ impl Win {
                 }
             }
             "paste" => {
-                if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
-                    p.term.paste_clipboard();
-                }
+                let Some(term) = block.and_then(|b| s.panes.get(&b)).map(|p| p.term.clone()) else { return };
+                // What is typed next waits for the clipboard, which may never
+                // answer.
+                let (n, w) = (self.await_pane(), Rc::downgrade(self));
+                self.give_up_soon(n);
+                self.ui.window.clipboard().read_text_async(gio::Cancellable::NONE, move |r| {
+                    let Some(w) = w.upgrade() else { return };
+                    let text = r.ok().flatten().unwrap_or_default();
+                    w.with(move |w, s| {
+                        w.awaited.borrow_mut().take_if(|a| a.n == n);
+                        if !text.is_empty() {
+                            term.paste_text(&text);
+                        }
+                        w.type_late(s);
+                    });
+                });
             }
             "select-all" => {
                 if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
@@ -2739,11 +2766,11 @@ impl Win {
             "connected": matches!(s.conn, Conn::Up(..)),
             "host": s.host, "client_id": s.client_id, "session": s.session,
             "sessions": s.sessions().iter().map(|(id, _)| id).collect::<Vec<_>>(),
-            "focused": self.focused_block(s), "tabs": tabs, "panes": panes,
+            "focused": self.here(), "tabs": tabs, "panes": panes,
             "banner": if self.ui.banner.is_revealed() { Some(self.ui.banner.title().to_string()) } else { None },
             "mode": s.keymap.mode, "keys": s.keymap.describe(), "subtitle": self.ui.title.subtitle().to_string(),
             "find": {"text": self.ui.search_entry.text().to_string(), "open": self.ui.search.is_search_mode(), "missing": self.ui.search_entry.has_css_class("error"), "focused": self.in_search()},
-            "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": s.notified, "told": s.told_of().into_iter().map(|b| (b.clone(), json!(s.told(&b)))).collect::<serde_json::Map<_, _>>(), "hosts": s.hosts, "config_loaded": !s.config.is_null(),
+            "active": self.ui.window.is_active(), "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": DESKS.with_borrow(|d| d.get(&s.host).map(|d| d.shown.iter().map(|(b, (_, text))| format!("{b}: {text}")).collect::<Vec<_>>())).unwrap_or_default(), "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "shown_tabs": self.ui.tab_view.n_pages(), "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
@@ -2779,24 +2806,6 @@ impl State {
     fn window_view(&self, wid: &str) -> Option<&Value> {
         let v = self.sessions.get(self.session.as_ref()?)?;
         v["windows"].as_array()?.iter().find(|w| w["id"] == wid)
-    }
-
-    /// The pane the server has the focus on. One that is zoomed hides the others.
-    fn shown_focus(&self, wid: &str) -> Option<String> {
-        let w = self.window_view(wid)?;
-        w["zoom"].as_str().or(w["focus"].as_str()).map(String::from)
-    }
-
-    /// Whether the desktop shows a notification about a terminal, and if so,
-    /// whether it says that it waits for the user.
-    fn told(&self, block: &str) -> Option<bool> {
-        TOLD.with_borrow(|t| t.get(&(self.host.clone(), block.to_string())).copied())
-    }
-
-    /// The terminals this window knows that have one.
-    fn told_of(&self) -> Vec<String> {
-        let all: Vec<String> = TOLD.with_borrow(|t| t.keys().filter(|(h, _)| *h == self.host).map(|(_, b)| b.clone()).collect());
-        all.into_iter().filter(|b| self.session_of_block(b).is_some()).collect()
     }
 
     fn session_of_block(&self, block: &str) -> Option<String> {
@@ -2987,10 +2996,17 @@ fn dir_of(info: &Value) -> Option<String> {
 }
 
 fn pane_title(info: &Value, block: &str) -> String {
-    match info["title"].as_str().filter(|t| !t.is_empty()) {
-        Some(t) => t.to_string(),
-        None => info["process"]["name"].as_str().map(String::from).unwrap_or_else(|| block.to_string()),
-    }
+    let title = info["title"].as_str().filter(|t| !t.is_empty()).or(info["process"]["name"].as_str());
+    // A program that has ended is known by its command.
+    let command = || info["argv"][0].as_str().and_then(|a| a.rsplit('/').next()).filter(|a| !a.is_empty());
+    title.or_else(command).unwrap_or(block).to_string()
+}
+
+/// VTE cuts rows off a full-screen program when the pane gets smaller, and the
+/// program draws them again only when it hears of another size. Such a pane is
+/// known by its missing scrollback; what has one keeps its rows there.
+fn no_scrollback(term: &vte::Terminal) -> bool {
+    term.vadjustment().is_some_and(|a| a.upper() - a.lower() <= a.page_size())
 }
 
 fn refresh_pane_header(p: &mut Pane, client_id: &str) {
