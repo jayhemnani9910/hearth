@@ -936,6 +936,8 @@ fn gui_a_session_chosen_without_a_connection_takes_no_typing() {
     e.wait(&c, "attached", |p| (p["panes"][&a]["sub"].is_u64() && p["panes"][&a]["focused"] == true).then_some(()));
     // Down for good.
     std::fs::remove_file(&at).unwrap();
+    // Nobody answers there. Without it the proxy would start a server.
+    let _deaf = std::os::unix::net::UnixListener::bind(&at).unwrap();
     link.cut();
     e.wait(&c, "lost", |p| (p["connected"] == false).then_some(()));
     screen.key('j' as u32, ALT);
@@ -1490,6 +1492,37 @@ fn gui_p04_new_terminals_open_where_the_shell_is_now() {
     // The app keeps as much scrollback as the server.
     let p = e.probe(&c);
     assert!(p["panes"].as_object().unwrap().values().all(|v| v["scrollback"] == 20000), "{}", p["panes"]);
+    // Less history is for new terminals.
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ history = 500 }").unwrap();
+    e.act(&c, "reload-config", json!({}));
+    std::thread::sleep(Duration::from_millis(700));
+    e.act(&c, "new-tab", json!({}));
+    let p = e.wait(&c, "a new one", |p| p["panes"].as_object()?.values().any(|v| v["scrollback"] == 500).then(|| p.clone()));
+    assert_eq!(p["panes"][&b]["scrollback"], 20000);
+}
+
+/// Nothing tells the app when a program in a shell ends.
+#[test]
+fn gui_a_tab_is_named_after_its_shell() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["bash", "--norc", "--noprofile"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let title = |p: &Value| p["tabs"][0]["title"].clone();
+    e.wait(&c, "bash", |p| (title(p) == "bash").then_some(()));
+    send(&c, &b, "sleep 60");
+    while call(&c, "block.info", json!({"block": b}))["process"]["name"] != "sleep" {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    e.act(&c, "split-right", json!({}));
+    e.wait(&c, "a split", |p| p["panes"].as_object()?.iter().any(|(id, v)| *id != b && v["focused"] == true && v["sub"].is_u64()).then_some(()));
+    e.act(&c, "focus-left", json!({}));
+    e.wait(&c, "the first pane", |p| (p["panes"][&b]["focused"] == true).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    let p = e.probe(&c);
+    assert_eq!((title(&p), p["panes"][&b]["title"].clone()), (json!("bash"), json!("bash")));
 }
 
 #[test]
@@ -2380,6 +2413,13 @@ fn gui_p16_status_indicators_notifications_bell_and_clipboard() {
     e.wait(&c, "clipboard toast", |p| p["clipboard_note"].as_str().filter(|s| s.contains(&b)).map(|_| ()));
     e.act(&c, "test-clipboard", json!({}));
     e.wait(&c, "clipboard content", |p| p["log"].as_array()?.iter().any(|l| l == "clipboard=from-osc52").then_some(()));
+    // Copy with nothing selected leaves it as it is.
+    e.act(&c, "copy", json!({}));
+    std::thread::sleep(Duration::from_millis(300));
+    e.act(&c, "test-clipboard", json!({}));
+    let read = |p: &Value| Some(p["log"].as_array()?.iter().filter_map(|l| l.as_str()?.strip_prefix("clipboard=")).map(String::from).collect::<Vec<_>>());
+    let all = e.wait(&c, "read again", |p| read(p).filter(|l| l.len() > 1));
+    assert_eq!(all.last().unwrap(), "from-osc52");
 
     // A pane closed elsewhere disappears.
     call(&c, "block.close", json!({"block": b}));
@@ -2472,13 +2512,15 @@ fn gui_plain_addresses_are_links_and_dropped_files_become_paths() {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    let script = r"printf 'see https://example.com/a_(b)?q=1. or\n(http://localhost:3000/x)\n\033]8;;https://marked.example\033\\here\033]8;;\033\\ plain\n'; exec cat";
-    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", script]}));
+    let script = r"printf 'see https://example.com/a_(b)?q=1. or\n(http://localhost:3000/x)\n\033]8;;https://marked.example\033\\here\033]8;;\033\\ plain\n'";
+    // One on a row, one over two at least.
+    let (long, longer) = (format!("https://example.com/{}", "a-path/".repeat(10)), format!("https://example.com/{}(x)", "a-path/".repeat(40)));
+    let ids = call(&c, "session.create", json!({"command": ["sh", "-c", format!("{script}; echo {long}.; echo '({longer})'; exec cat")]}));
     let b = ids["block"].as_str().unwrap().to_string();
     e.start_app(&["--remote-control"]);
     e.wait_app(&c);
     e.wait(&c, "attached", |p| (pane_text(p, &b).contains("here") && p["panes"][&b]["sub"].is_u64()).then_some(()));
-    for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none")] {
+    for (row, col, want) in [(0, 10, "https://example.com/a_(b)?q=1"), (0, 1, "none"), (1, 5, "http://localhost:3000/x"), (2, 1, "https://marked.example"), (2, 7, "none"), (3, 60, &long), (4, 20, &longer), (5, 3, &longer)] {
         e.act(&c, "test-link-at", json!({"row": row, "col": col}));
         let p = e.probe(&c);
         assert_eq!(p["log"].as_array().unwrap().last().unwrap(), &json!(format!("link {want}")), "row {row} col {col}");
@@ -3483,7 +3525,7 @@ fn gui_reading_back_is_not_disturbed_by_another_viewer() {
     std::thread::sleep(Duration::from_millis(300));
     screen.drag(w, cell_at(&p, &b, 0, 1), cell_at(&p, &b, 3, 1), 1, 0);
     let seen = |p: &Value| (p["panes"][&b]["scroll"].clone(), p["panes"][&b]["selection"].clone(), p["panes"][&b]["sub"].clone());
-    let before = e.wait(&c, "a selection", |p| p["panes"][&b]["selection"].as_str().is_some_and(|s| !s.is_empty()).then(|| seen(p)));
+    let before = e.wait(&c, "a selection", |p| p["panes"][&b]["selection"].as_str().is_some_and(|s| s.len() == 3).then(|| seen(p)));
     call(&o, "terminal.detach", json!({"sub": sub}));
     drop(o);
     e.wait(&c, "the app's size again", |p| (p["panes"][&b]["pty"] == size).then_some(()));

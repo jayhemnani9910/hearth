@@ -393,7 +393,7 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
                         if k == "listen" {
                             let port = |a: &str| {
                                 let a = a.strip_prefix("tcp:").unwrap_or(a);
-                                let named = a.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && !h.contains(':') && p.parse::<u16>().is_ok());
+                                let named = a.rsplit_once(':').is_some_and(|(h, p)| !h.is_empty() && (!h.contains(':') || h.parse::<std::net::Ipv6Addr>().is_ok()) && p.parse::<u16>().is_ok());
                                 named || a.parse::<std::net::SocketAddr>().is_ok()
                             };
                             let bad = list.iter().find(|a| !port(a)).cloned();

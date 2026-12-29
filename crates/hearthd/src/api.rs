@@ -333,8 +333,11 @@ impl Server {
             "session.rename" => {
                 let mut core = self.core.lk();
                 let sid = core.s.resolve_session(s(p, "session")?)?;
+                let given = s(p, "name")?;
+                // Like a tab without one, back to a name of its own.
+                let name = if given.trim().is_empty() { core.s.unused_name() } else { given.to_string() };
                 let sess = core.s.session_mut(&sid)?;
-                sess.name = s(p, "name")?.to_string();
+                sess.name = name;
                 sess.revision += 1;
                 Server::emit_session(&mut core, &sid);
                 ok()
@@ -728,7 +731,7 @@ impl Server {
             }
             "config.get" => Ok(self.lua.loaded().to_json()),
             "config.reload" => {
-                let r = self.lua.reload();
+                let r = self.reload_config();
                 let cfg = self.lua.loaded();
                 let mut core = self.core.lk();
                 Server::emit(&mut core, "config.reloaded", json!({"ok": r.is_ok()}));

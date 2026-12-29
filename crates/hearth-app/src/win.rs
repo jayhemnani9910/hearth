@@ -348,7 +348,9 @@ fn on_surface(w: &impl IsA<gtk::Widget>) -> Option<[i32; 2]> {
 }
 
 /// A web address in plain text, without the punctuation or bracket after it.
-const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?:\([^\s()<>"'`]*\)|[^\s()<>"'`])*(?:\([^\s()<>"'`]*\)|[^\s()<>"'`\[\]{}.,;:!?])"#;
+/// A group that takes one letter at a time finds none longer than 64: VTE
+/// limits the depth.
+const PLAIN_LINK: &str = r#"\b(?:https?|ftp)://(?=[^\s()<>"'`])[^\s()<>"'`]*(?:\([^\s()<>"'`]*\)[^\s()<>"'`]*)*(?<![\[\]{}.,;:!?])"#;
 
 /// The link under a point: one the program marked (OSC 8), or plain text.
 fn link_at(term: &vte::Terminal, x: f64, y: f64) -> Option<glib::GString> {
@@ -1173,8 +1175,9 @@ impl Win {
                     w.toast(s, &format!("config error: {e}"));
                 }
                 s.config = cfg;
+                // Less is for new terminals: here it would cut what is there.
                 for p in s.panes.values() {
-                    p.term.set_scrollback_lines(s.history());
+                    p.term.set_scrollback_lines(s.history().max(p.term.scrollback_lines()));
                 }
                 w.refresh_title(s);
             }
@@ -2617,7 +2620,8 @@ impl Win {
                 self.ui.window.clipboard().set_text(&e.chars(from, to));
             }
             "copy" => {
-                if let Some(p) = block.and_then(|b| s.panes.get(&b)) {
+                // With nothing selected VTE would empty the clipboard.
+                if let Some(p) = block.and_then(|b| s.panes.get(&b)).filter(|p| p.term.has_selection()) {
                     p.term.copy_clipboard_format(vte::Format::Text);
                 }
             }
@@ -3106,7 +3110,10 @@ fn dir_of(info: &Value) -> Option<String> {
 }
 
 fn pane_title(info: &Value, block: &str) -> String {
-    let title = info["title"].as_str().filter(|t| !t.is_empty()).or(info["process"]["name"].as_str());
+    // Not what runs in it: nothing tells when that ends. Older servers do not
+    // say what it was started with.
+    let process = &info["process"];
+    let title = info["title"].as_str().filter(|t| !t.is_empty()).or(process["first"].as_str()).or(process["name"].as_str());
     // A program that has ended is known by its command.
     let command = || info["argv"][0].as_str().and_then(|a| a.rsplit('/').next()).filter(|a| !a.is_empty());
     title.or_else(command).unwrap_or(block).to_string()

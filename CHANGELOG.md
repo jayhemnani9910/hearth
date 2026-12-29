@@ -52,6 +52,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After another viewer had sized a terminal, a shell showed other rows than the server had, and a menu drawn at the cursor came out in the wrong place.
 - Two windows on a far host no longer take the size from each other without end when a program (vim, tmux) asks for focus reports.
 - Pane → Take Size also shows the rows the server has, not only from the next key on.
+- Web addresses longer than 64 characters are links again.
+- Copy with nothing selected leaves the clipboard alone; it emptied it.
+- After `cd proj && vim`, a split or new tab opens in `proj`, also when the shell reports its directory.
+- Less `history` in config.lua no longer cuts the scrollback of windows that are open.
+- A tab without a title is named after its shell, not after a program that ran in it some time ago, and a session renamed to nothing gets a name again.
 - A mistake in config.lua when the server starts no longer deletes the text saved by `restore_text`.
 - `hearth wait --text` finds text that scrolled off the screen at once; it waited for ever.
 - Tab completes `hearth` commands after `--host ssh:me@box`, `unix:…` and `tcp:…` too.

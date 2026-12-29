@@ -58,6 +58,8 @@ pub struct Inner {
     pub killed: bool,
     /// The process group in front when the directory was last reported.
     cwd_from: Option<i32>,
+    /// The directory that program was in by then.
+    cwd_then: Option<String>,
 }
 
 pub struct Block {
@@ -204,6 +206,7 @@ impl Block {
                 last_output: None,
                 killed: false,
                 cwd_from: None,
+                cwd_then: None,
             }),
             exited: Condvar::new(),
             spec,
@@ -353,6 +356,7 @@ impl Block {
         let effects = inner.model.take_effects();
         if effects.iter().any(|e| matches!(e, Effect::Cwd(_))) {
             inner.cwd_from = self.foreground_pgrp();
+            inner.cwd_then = inner.cwd_from.and_then(pty::proc_cwd);
         }
         effects
     }
@@ -609,12 +613,17 @@ impl Block {
     }
 
     /// The directory a shell reported, as long as that shell is there: one
-    /// started inside another reports its own, and the first may never do.
+    /// started inside another reports its own, and the first may never do. Nor
+    /// when it went on without a word, as in `cd proj && vim`.
     pub fn reported_cwd(&self, inner: &mut Inner) -> Option<String> {
         let gone = |pg: i32| pg != self.pid && unsafe { libc::killpg(pg, 0) } < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         if inner.cwd_from.is_some_and(gone) {
             inner.cwd_from = None;
             inner.model.cwd = None;
+        }
+        let now = inner.cwd_from.and_then(pty::proc_cwd).filter(|d| !d.ends_with(" (deleted)"));
+        if inner.cwd_then.is_some() && now.is_some() && now != inner.cwd_then {
+            return None;
         }
         inner.model.cwd.clone()
     }
@@ -626,6 +635,7 @@ impl Block {
         let reported = self.reported_cwd(&mut inner);
         let fg = self.foreground_pgrp();
         let fg_name = fg.and_then(pty::proc_name);
+        let first = if inner.exit.is_none() { pty::proc_name(self.pid) } else { None };
         let proc_cwd = if inner.exit.is_none() { self.proc_cwd() } else { None };
         json!({
             "id": self.id,
@@ -639,7 +649,7 @@ impl Block {
             "rows": inner.model.rows(),
             "title": inner.model.title,
             "cwd": {"reported": reported, "process": proc_cwd},
-            "process": {"foreground_pgrp": fg, "name": fg_name},
+            "process": {"foreground_pgrp": fg, "name": fg_name, "first": first},
             "status": inner.model.status.records(),
             "status_summary": inner.model.status.summary(),
             "owner": inner.owner,

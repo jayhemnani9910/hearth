@@ -1611,8 +1611,18 @@ fn text_comes_back_after_a_restart_when_asked_for() {
             assert!(files.exists());
             std::fs::write(dir.join("cfg/config.lua"), "hearth.set{ restore_text = false }").unwrap();
             call(&c, "config.reload", json!({}));
+            assert!(!files.exists());
             d.stop(libc::SIGTERM);
             assert!(!files.exists());
+            ended.push(d);
+            // Corrected without a reload before the stop.
+            let mut d = Daemon::start(dir.clone(), Some("hearth.set{ restore_text = true"), &[]);
+            let (c, _rx) = d.client();
+            let b = new_session(&c, sh("echo last-MARK; exec sleep 60"));
+            wait_text(&c, &b, "last-MARK");
+            std::fs::write(dir.join("cfg/config.lua"), "hearth.set{ restore_text = true }").unwrap();
+            d.stop(libc::SIGTERM);
+            assert!(std::fs::read_dir(&files).unwrap().any(|f| std::fs::read_to_string(f.unwrap().path()).unwrap().contains("last-MARK")));
             ended.push(d);
         }
         // The program is gone, its screen and mouse mode too.
@@ -1932,6 +1942,33 @@ fn the_directory_of_a_shell_that_has_ended_is_forgotten() {
     call(&c, "terminal.send_text", json!({"block": b, "text": "cd /etc; echo out-$((1+2))\r"}));
     wait_text(&c, &b, "out-3");
     assert_eq!(cwd(), json!({"reported": null, "process": "/etc"}));
+}
+
+/// `cd proj && vim`: the shell reports the new directory at its next prompt.
+#[test]
+fn a_directory_the_shell_has_left_is_not_reported() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let report = "printf \"\\033]7;file://$(cat /proc/sys/kernel/hostname)/usr\\007\"";
+    let b = new_session(&c, sh(&format!("cd /usr; {report}; echo at-usr; read x; cd /etc; echo at-etc; sleep 60")));
+    let cwd = || call(&c, "block.info", json!({"block": b}))["cwd"].clone();
+    wait_text(&c, &b, "at-usr");
+    assert_eq!(cwd(), json!({"reported": "/usr", "process": "/usr"}));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    wait_text(&c, &b, "at-etc");
+    assert_eq!(cwd(), json!({"reported": null, "process": "/etc"}));
+}
+
+#[test]
+fn a_session_without_a_name_gets_one() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let s = call(&c, "session.create", json!({"name": "work", "command": ["cat"]}))["session"].clone();
+    for blank in ["", "   "] {
+        call(&c, "session.rename", json!({"session": s, "name": blank}));
+        assert_eq!(call(&c, "session.bootstrap", json!({}))["sessions"][0]["name"], "session 1");
+        call(&c, "session.rename", json!({"session": s, "name": "work"}));
+    }
 }
 
 #[test]
@@ -2300,7 +2337,7 @@ fn mistakes_that_would_only_show_later_are_listed() {
 
 #[test]
 fn listen_addresses_are_checked() {
-    let good = ["tcp:127.0.0.1:0", "127.0.0.1:0", "tcp:[::1]:0", "tcp:localhost:0"];
+    let good = ["tcp:::1:0", "tcp:127.0.0.1:0", "127.0.0.1:0", "tcp:[::1]:0", "tcp:localhost:0"];
     let bad = ["tcp:fd7a:115c:a1e0::1", "tcp:7701", "tcp:localhost", "tcp:127.0.0.1:99999"];
     for a in good.iter().chain(&bad) {
         let d = Daemon::new(Some(&format!("hearth.set{{ listen = {{ '{a}' }} }}")));

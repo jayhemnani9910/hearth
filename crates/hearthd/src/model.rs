@@ -4,7 +4,7 @@
 
 use crate::sync::Lock;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::grid::{Dimensions, Grid, Row};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::test::TermSize;
@@ -415,6 +415,8 @@ fn screen_state(grid: &Grid<Cell>, keep: usize, max: usize, made: usize) -> Stri
 
 pub struct Model {
     term: Term<Listener>,
+    /// The most lines of scrollback.
+    history: usize,
     parser: Processor,
     shared: Arc<Mutex<Shared>>,
     seg: Segmenter,
@@ -452,6 +454,7 @@ impl Model {
         let term = Term::new(config, &size(cols, rows), Listener(shared.clone()));
         Model {
             term,
+            history,
             parser: Processor::new(),
             shared,
             seg: Segmenter::new(),
@@ -958,16 +961,16 @@ impl Model {
 
     fn text_of(&self, lines: std::ops::Range<i32>, join: bool) -> String {
         let grid = self.term.grid();
-        let mut out = String::new();
+        let (mut out, mut s) = (String::new(), String::new());
         for l in lines {
             let row = &grid[Line(l)];
-            let mut s = String::new();
+            s.clear();
             for c in 0..grid.columns() {
                 let cell = &row[Column(c)];
                 if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                     continue;
                 }
-                s.push_str(&pen_cell_text(cell));
+                push_cell_text(&mut s, cell);
             }
             if join && row[Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE) {
                 out.push_str(&s);
@@ -984,26 +987,35 @@ impl Model {
 
     /// True when `text` is on the screen, also where a long line wraps, or in
     /// what has gone into the scrollback since the last look. That is not known
-    /// when the scrollback is full or the width has changed.
+    /// when the width has changed.
     pub fn shows(&self, text: &str, last: &mut Option<Seen>) -> bool {
         let grid = self.term.grid();
-        let newest = |back: usize| (back < grid.history_size()).then(|| self.text_of(-1 - back as i32..-(back as i32), false));
-        let now = Seen { cols: grid.columns(), rows: grid.screen_lines(), history: grid.history_size(), newest: newest(0) };
-        let since = |was: &Seen| {
-            let more = now.history.saturating_sub(was.history);
-            // `clear` empties the scrollback: all of it is new.
-            let cleared = now.history < was.history || more > 0 && was.newest.is_some() && newest(more) != was.newest;
-            if cleared && now.rows == was.rows { now.history } else { more }
+        let history = grid.history_size();
+        let line = |back: usize| &grid[Line(-1 - back as i32)];
+        let gone = |was: &Seen| {
+            let more = history.saturating_sub(was.history);
+            // The newest lines of the last look, `back` lines further up.
+            let there = |back: usize| was.newest.iter().enumerate().all(|(i, l)| back + i < history && line(back + i) == l);
+            if was.rows != grid.screen_lines() || history >= was.history && there(more) {
+                more
+            } else if history < self.history {
+                // Not where they must be: `clear` has emptied the scrollback.
+                history
+            } else {
+                // Full: it moves on without growing. Not in it: all is new.
+                (more..history).find(|b| there(*b)).unwrap_or(history)
+            }
         };
         // A full-screen program has no scrollback; the shell's is as it was.
-        let gone = if self.alt_screen() { 0 } else { last.as_ref().filter(|l| l.cols == now.cols).map_or(0, since) };
+        let gone = if self.alt_screen() { 0 } else { last.as_ref().filter(|l| l.cols == grid.columns()).map_or(0, gone) };
         if !self.alt_screen() {
-            *last = Some(now);
+            *last = Some(Seen { cols: grid.columns(), rows: grid.screen_lines(), history, newest: (0..history.min(3)).map(|i| line(i).clone()).collect() });
         }
         let top = -(gone as i32);
         let lines = top..grid.screen_lines() as i32;
-        let wraps = || lines.clone().any(|l| grid[Line(l)][Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE));
-        self.text_of(lines.clone(), false).contains(text) || wraps() && self.text_of(lines.clone(), true).contains(text)
+        // A line put together again has all that its rows have, but for the
+        // ends of rows that were asked for.
+        self.text_of(lines.clone(), true).contains(text) || text.contains('\n') && self.text_of(lines, false).contains(text)
     }
 
     pub fn capture_html(&self, history: bool) -> String {
@@ -1020,7 +1032,7 @@ impl Model {
                 while c < last && css(&row[Column(c)]) == style {
                     let cl = &row[Column(c)];
                     if !cl.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                        text.push_str(&pen_cell_text(cl));
+                        push_cell_text(&mut text, cl);
                     }
                     c += 1;
                 }
@@ -1066,7 +1078,7 @@ fn cursor_bytes(grid: &Grid<Cell>, top: u16, out: &mut String) {
         };
         let _ = write!(out, "\x1b[{};{}H", row, at + 1);
         Pen::from_cell(cell).set(out);
-        out.push_str(&pen_cell_text(cell));
+        push_cell_text(out, cell);
         out.push_str("\x1b[0m");
     }
 }
@@ -1076,8 +1088,8 @@ pub struct Seen {
     cols: usize,
     rows: usize,
     history: usize,
-    /// The newest line of the scrollback.
-    newest: Option<String>,
+    /// The newest lines of the scrollback, the last one first.
+    newest: Vec<Row<Cell>>,
 }
 
 fn line_range(grid: &Grid<Cell>, history: bool) -> std::ops::Range<i32> {
@@ -1138,15 +1150,13 @@ fn is_blank(cell: &Cell) -> bool {
         && cell.hyperlink().is_none()
 }
 
-fn pen_cell_text(cell: &Cell) -> String {
-    let mut s = String::new();
+fn push_cell_text(s: &mut String, cell: &Cell) {
     // The emulator marks where a tab was typed and leaves the cells it skipped
     // blank: written out as a tab, the blanks after it would come on top.
     s.push(if matches!(cell.c, '\0' | '\t') { ' ' } else { cell.c });
     if let Some(z) = cell.zerowidth() {
         s.extend(z.iter());
     }
-    s
 }
 
 /// Current SGR + hyperlink state while writing cells.
@@ -1307,7 +1317,7 @@ fn write_row(grid: &Grid<Cell>, l: i32, more: bool, out: &mut String, pen: &mut 
             // Half of a wide character, the rest was overwritten.
             out.push(' ');
         } else {
-            out.push_str(&pen_cell_text(cell));
+            push_cell_text(out, cell);
         }
     }
     wraps(grid, l) && next.is_some()

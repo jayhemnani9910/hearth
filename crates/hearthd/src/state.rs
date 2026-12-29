@@ -340,10 +340,13 @@ impl Structure {
     }
 
     /// `sid` comes from `alloc('s')` so the first shell can know it.
+    pub fn unused_name(&self) -> String {
+        (1..).map(|n| format!("session {n}")).find(|n| self.sessions.iter().all(|s| s.name != *n)).unwrap()
+    }
+
     pub fn new_session(&mut self, sid: String, name: Option<String>, block: &str, now: u64) -> (String, String) {
         let wid = self.alloc('w');
-        let unused = || (1..).map(|n| format!("session {n}")).find(|n| self.sessions.iter().all(|s| s.name != *n)).unwrap();
-        let name = name.unwrap_or_else(unused);
+        let name = name.unwrap_or_else(|| self.unused_name());
         self.sessions.push(Session {
             id: sid.clone(),
             name,

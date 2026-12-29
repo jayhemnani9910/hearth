@@ -489,19 +489,27 @@ impl Server {
     /// The last save, for the next start. After it nothing is saved any more:
     /// the programs that end now are not closed terminals.
     pub fn save_and_stop_saving(&self) {
+        // Corrected by now, maybe.
+        if self.lua.loaded().error.is_some() {
+            let _ = self.reload_config();
+        }
         let saving = self.saving.lk();
         self.persist(&saving);
-        if !self.opts.persist.swap(false, Ordering::Relaxed) {
-            return;
-        }
-        let config = self.lua.loaded();
-        if config.settings.restore_text {
+        if self.opts.persist.swap(false, Ordering::Relaxed) && self.lua.settings().restore_text {
             if let Err(e) = persist::write_text(&self.core.lk()) {
                 eprintln!("hearthd: cannot save the terminals' text: {e}");
             }
-        } else if config.error.is_none() {
+        }
+    }
+
+    /// Text kept because of a mistake in the config is on the screens; whether
+    /// more is written is known now.
+    pub fn reload_config(&self) -> Result<(), String> {
+        self.lua.reload()?;
+        if self.opts.persist.load(Ordering::Relaxed) {
             persist::remove_text();
         }
+        Ok(())
     }
 
     pub fn idle(&self) -> bool {

@@ -18,7 +18,7 @@ fn dump(m: &Model) -> String {
         let _ = write!(s, "{l:>4}|");
         for c in 0..g.columns() {
             let cell = &row[Column(c)];
-            let _ = write!(s, "{}", pen_cell_text(cell));
+            push_cell_text(&mut s, cell);
             if cell.fg != Color::Named(NamedColor::Foreground) || cell.bg != Color::Named(NamedColor::Background) || !(cell.flags - Flags::WRAPLINE).is_empty() {
                 let _ = write!(s, "{{{:?},{:?},{:?}}}", cell.fg, cell.bg, cell.flags - Flags::WRAPLINE);
             }
@@ -738,4 +738,34 @@ fn modes_in_one_sequence_apply_in_order() {
     let mut m = Model::new(10, 6, 50);
     feed(&mut m, b"\x1b[2;4r\x1b[5;5r\x1b[3;1H\x1b[9BX");
     assert_eq!(m.capture_text(false, false).trim_end(), "\n\n\nX");
+}
+
+/// Waiting for a text: what was there before is never found, also when the
+/// scrollback fills up meanwhile, and what is new is, however fast it goes by.
+#[test]
+fn only_new_text_is_waited_for() {
+    let lines = |m: &mut Model, word: &str, n: usize| (0..n).for_each(|i| feed(m, format!("{word} {i}\r\n").as_bytes()));
+    for r in (1..41u32).map(|i| i.wrapping_mul(2654435761) >> 7) {
+        let (a, b, c) = (r as usize % 300, (r >> 9) as usize % 100, 1 + (r >> 16) as usize % 50);
+        let mut m = Model::new(40, 10, 500);
+        lines(&mut m, "line", a);
+        feed(&mut m, b"MARK\r\n");
+        lines(&mut m, "then", 20 + b);
+        let mut last = None;
+        assert!(!m.shows("MARK", &mut last));
+        let mut n = 0;
+        while m.capture_text(true, false).contains("MARK") {
+            lines(&mut m, &format!("new {n}"), c);
+            assert!(!m.shows("MARK", &mut last), "{a} {b} {c}, look {n}");
+            n += 1;
+        }
+        // Full by now, or empty after a clear.
+        if b % 2 == 0 {
+            feed(&mut m, b"\x1b[H\x1b[2J\x1b[3J");
+        }
+        feed(&mut m, b"MARK\r\n");
+        lines(&mut m, "after", 20 + a);
+        assert!(m.shows("MARK", &mut last), "{a} {b} {c}, new");
+        assert!(!m.shows("MARK", &mut last), "{a} {b} {c}, again");
+    }
 }
