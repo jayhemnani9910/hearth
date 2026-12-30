@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- When the last program of a session ends, the window no longer goes on to another session: what was typed next went to a shell or an agent there, and a second Ctrl+D closed it. It says that the session is closed; the others are in the session menu.
+- When the last program of a session ends, the window no longer goes on to another session: what was typed next went to a shell or an agent there, and a second Ctrl+D closed it. It says that the session is closed; the others are in the session menu. The same when it ended while the connection was lost.
 - A program in a terminal that is not in view no longer changes the clipboard by itself (OSC 52): the window asks, with a Copy button.
 - `hearth agent setup` skips Claude Code or Codex when its folder does not exist, unless it is named with `--agent`.
 - A damaged saved layout is put aside as `state.json.bad` and the one before it used, instead of never saving again. `hearth server status` says when the layout cannot be saved, and why.

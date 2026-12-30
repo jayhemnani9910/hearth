@@ -1346,8 +1346,9 @@ impl Win {
             want.as_deref()
                 .and_then(|w| s.resolve_session(w))
                 .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
-                // The page that says it is closed stays, as before the link was lost.
-                .or_else(|| s.first_session().filter(|_| !self.on_empty_page()))
+                // Not when the one shown was closed, before the link was lost or
+                // since: the page says so, as with a link.
+                .or_else(|| s.first_session().filter(|_| s.session.is_none() && !self.on_empty_page()))
         };
         match chosen {
             Some(id) => {
@@ -1378,7 +1379,10 @@ impl Win {
                     Err(e) => w.toast(s, &format!("could not create a session: {}", e.message)),
                 });
             }
-            None => self.sync(s),
+            None => {
+                s.session = None;
+                self.sync(s);
+            }
         }
     }
 

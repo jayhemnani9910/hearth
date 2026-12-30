@@ -1772,6 +1772,32 @@ fn gui_what_is_typed_when_a_session_ends_goes_to_no_other() {
     wait_server_text(&c, &other, "here");
 }
 
+/// The same when it ends while the link is down.
+#[test]
+fn gui_a_session_closed_while_the_link_is_down_is_not_replaced_by_another() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let other = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let mine = call(&c, "session.create", json!({"name": "mine", "command": ["cat"]}));
+    let at = e.dir.join("link.sock");
+    let link = SlowLink::new(at.clone(), e.sock());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &format!("unix:{}", at.display()), "--session", "mine"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][mine["block"].as_str().unwrap()]["sub"].is_u64()).then_some(()));
+    let hidden = e.dir.join("away.sock");
+    std::fs::rename(&at, &hidden).unwrap();
+    link.cut();
+    e.wait(&c, "lost", |p| (p["connected"] == false).then_some(()));
+    call(&c, "session.close", json!({"session": mine["session"]}));
+    std::fs::rename(&hidden, &at).unwrap();
+    e.wait(&c, "back", |p| (p["connected"] == true).then_some(()));
+    screen.text("ls\n");
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!((&e.probe(&c)["stack"], view(&c).as_array().unwrap().len(), server_text(&c, &other).trim()), (&json!("empty"), 1, ""));
+}
+
 /// The link takes nothing for a while during a large paste: the window goes on,
 /// and all of it arrives in the end.
 #[test]
