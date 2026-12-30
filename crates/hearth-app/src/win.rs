@@ -1346,7 +1346,8 @@ impl Win {
             want.as_deref()
                 .and_then(|w| s.resolve_session(w))
                 .or_else(|| s.session.clone().filter(|id| s.sessions.contains_key(id)))
-                .or_else(|| s.first_session())
+                // The page that says it is closed stays, as before the link was lost.
+                .or_else(|| s.first_session().filter(|_| !self.on_empty_page()))
         };
         match chosen {
             Some(id) => {
@@ -1363,7 +1364,7 @@ impl Win {
                     self.tell_here(s);
                 }
             }
-            None if !s.created_first => {
+            None if !s.created_first && (fresh || s.sessions.is_empty()) => {
                 // Nothing to show yet: start a session so the window is usable.
                 s.created_first = true;
                 let name = want.unwrap_or_default();
@@ -1832,12 +1833,10 @@ impl Win {
             } else {
                 "This one is closed. The others are in the session menu."
             }));
-            // Its button would be pressed by what is still typed. With no session
-            // left that is what Enter is for.
-            let typing = self.here.take().is_some() && !s.sessions.is_empty() && !self.in_menu();
+            self.here.take();
             self.ui.stack.set_visible_child_name("empty");
-            if typing {
-                gtk::prelude::GtkWindowExt::set_focus(&self.ui.window, gtk::Widget::NONE);
+            if !self.in_menu() {
+                self.give(s);
             }
             self.refresh_title(s);
             return;
@@ -2372,14 +2371,14 @@ impl Win {
 
     /// Moves the keyboard to the pane it belongs to. A dialog keeps it.
     /// Without a pane yet nobody gets it: a button would be pressed by what is
-    /// typed. That of the page without sessions may.
+    /// typed. That of the page without sessions may, when there is none left.
     pub fn give(&self, s: &State) {
         if self.ui.window.visible_dialog().is_some() {
             return;
         }
         if let Some(p) = self.here().and_then(|b| s.panes.get(&b)) {
             p.term.grab_focus();
-        } else if self.ui.stack.visible_child_name().is_some_and(|n| n == "tabs") {
+        } else if !self.on_empty_page() || !s.sessions.is_empty() {
             gtk::prelude::GtkWindowExt::set_focus(&self.ui.window, gtk::Widget::NONE);
         }
     }

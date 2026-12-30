@@ -1744,6 +1744,30 @@ fn gui_what_is_typed_when_a_session_ends_goes_to_no_other() {
         screen.key(ENTER, 0);
         e.wait(&c, "the other session", |p| (p["panes"][&other]["focused"] == true && p["panes"][&other]["sub"].is_u64()).then_some(()));
     }
+    // A dialog that is open at that moment keeps the keyboard.
+    let old = e.probe(&c)["focused"].clone();
+    screen.key('n' as u32, ALT);
+    let p = e.wait(&c, "a new session", |p| p["focused"].as_str().filter(|b| *b != old && p["panes"][*b]["sub"].is_u64()).map(|_| p.clone()));
+    screen.key('P' as u32, CTRL | SHIFT);
+    e.wait(&c, "the palette", |p| p["palette"].is_array().then_some(()));
+    call(&c, "session.close", json!({"session": p["session"]}));
+    e.wait(&c, "the page behind it", |p| (p["stack"] == "empty").then_some(()));
+    screen.key(0xff1b, 0);
+    e.wait(&c, "the palette closed by Escape", |p| (p["dialog"] == false).then_some(()));
+    // The page is still there after a new connection.
+    std::thread::sleep(Duration::from_secs(2));
+    let was = e.probe(&c)["client_id"].clone();
+    e.act(&c, "reconnect", json!({}));
+    e.wait(&c, "a new connection", |p| (p["connected"] == true && p["client_id"] != was).then_some(()));
+    screen.text("ls");
+    screen.key(ENTER, 0);
+    std::thread::sleep(Duration::from_millis(700));
+    let p = e.probe(&c);
+    assert_eq!((&p["stack"], view(&c).as_array().unwrap().len(), server_text(&c, &other).trim()), (&json!("empty"), 1, ""));
+    screen.key('S' as u32, CTRL | SHIFT);
+    e.wait(&c, "the list", |p| p["palette"].is_array().then_some(()));
+    screen.key(ENTER, 0);
+    e.wait(&c, "the other session", |p| (p["panes"][&other]["focused"] == true && p["panes"][&other]["sub"].is_u64()).then_some(()));
     screen.text("here");
     wait_server_text(&c, &other, "here");
 }
