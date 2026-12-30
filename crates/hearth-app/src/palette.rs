@@ -269,14 +269,18 @@ pub fn prompt<F: FnOnce(&Rc<Win>, &mut State, String) + 'static>(w: &Rc<Win>, ti
 }
 
 /// Runs a config action, asking for required arguments that were not given.
+/// Whether an action of the user's own opens a form for what is missing.
+pub fn asks(def: &Value, args: &Value) -> bool {
+    def["args"].as_array().into_iter().flatten().any(|a| a["required"] == true && args.get(a["name"].as_str().unwrap_or("")).is_none())
+}
+
 pub fn run_config_action(w: &Rc<Win>, s: &mut State, def: &Value, args: Value) {
     let name = def["name"].as_str().unwrap_or("").to_string();
     // The pane it was asked for, also when another one is shown by the time
     // the form is filled in.
     let block = w.here();
     let specs: Vec<Value> = def["args"].as_array().cloned().unwrap_or_default();
-    let missing = specs.iter().any(|a| a["required"].as_bool().unwrap_or(false) && args.get(a["name"].as_str().unwrap_or("")).is_none());
-    if !missing {
+    if !asks(def, &args) {
         call_action(w, s, name, args, block);
         return;
     }

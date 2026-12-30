@@ -878,9 +878,11 @@ impl Win {
         let Ok(mut s) = self.st.try_borrow_mut() else { return glib::Propagation::Proceed };
         let out = s.keymap.press_on_layout(chord.clone(), latin);
         self.refresh_title(&mut s);
+        let own = |a: &str, args: &Value| s.config["actions"].as_array().and_then(|l| l.iter().find(|x| x["name"] == a)).is_some_and(|d| !palette::asks(d, args));
+        let waits = matches!(&out, Outcome::Run(a, args) if follows_keyboard(a) || own(a, args));
         drop(s);
         match out {
-            Outcome::Run(a, args) if self.awaited.borrow().is_some() && follows_keyboard(&a) => {
+            Outcome::Run(a, args) if self.awaited.borrow().is_some() && waits => {
                 self.late.borrow_mut().push_back(Late::Action(a, args));
                 glib::Propagation::Stop
             }

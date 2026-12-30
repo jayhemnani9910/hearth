@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - What is typed right after "new tab", "split" or "focus left" goes to the pane meant, also when the
   server is far away: it went to the old one until the answer came. A second shortcut waits as well,
   and so do Alt+1 to Alt+0 and Ctrl+Tab. With the find bar in use, it went there.
+  An action of your own is told the new pane too, not the old one.
 - Enter ends a new name or an action's argument at once: letters typed right after it were added.
 - `hearth kill -- b2` ended the terminal it was typed in. What follows `--` is an argument like any other.
 - `hearth run -- make` typed in a directory that is gone ran in the home directory.

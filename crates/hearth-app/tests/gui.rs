@@ -577,7 +577,7 @@ fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
 #[test]
 fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     let mut e = Env::new(Some(
-        "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right') hearth.bind('alt+p', 'prev-tab') hearth.bind('alt+m', 'new-session')",
+        "hearth.bind('alt+n', 'new-tab') hearth.bind('alt+s', 'split-right') hearth.bind('alt+h', 'focus-left') hearth.bind('alt+l', 'focus-right') hearth.bind('alt+p', 'prev-tab') hearth.bind('alt+m', 'new-session') hearth.bind('alt+o', 'own') hearth.action{ name = 'own', run = function(_, ctx) hearth.api.terminal_send_text{ block = ctx.block, text = 'OWN' } end }",
     ));
     // A name or a directory in the prompt could have the letters looked for.
     std::fs::write(e.dir.join("home/.bashrc"), "PS1='$ '\n").unwrap();
@@ -655,6 +655,9 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
     keys("n", "jw");
     assert_ne!(shows("jw"), first);
+    // An action of one's own is for the new pane as well.
+    keys("no", "vt");
+    assert_eq!(shows("OWN"), shows("vt"));
     // But it stays there when there is no pane to go to: Enter would run what
     // is in the shell.
     screen.key('F' as u32, CTRL | SHIFT);
