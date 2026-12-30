@@ -753,6 +753,13 @@ impl Model {
                             self.push_effect(Effect::Prompt);
                         }
                     }
+                    // The prompt as systemd's profile for bash tells it (Ubuntu
+                    // 26.04), where nothing sends the one above.
+                    b"3008" if rest.starts_with(b"start=") && rest.split(|b| *b == b';').any(|f| f == b"type=shell") => {
+                        if self.status.on_prompt_or_exit() {
+                            self.push_effect(Effect::StatusChanged);
+                        }
+                    }
                     b"9" if rest.starts_with(b"4;") && !self.stop_9_4 => {
                         // OSC 9;4 progress mapped to the root record.
                         let parts: Vec<&[u8]> = rest.split(|b| *b == b';').collect();

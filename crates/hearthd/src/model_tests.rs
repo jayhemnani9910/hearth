@@ -363,10 +363,16 @@ fn osc7501_and_prompt_lifecycle() {
     let mut m = Model::new(80, 24, 100);
     m.advance(b"\x1b]7501;state=working:app=x\x1b\\\x1b]7501;state=done:id=a\x07");
     assert_eq!(m.status.records().len(), 2);
-    m.advance(b"\x1b]133;A\x07");
-    let r = m.status.records();
-    assert_eq!(r.len(), 1);
-    assert_eq!(r[0].id, "a");
+    // The prompt of shells with integration, and that of systemd's profile
+    // for bash. The latter says too when a command starts.
+    for prompt in [&b"\x1b]133;A\x07"[..], b"\x1b]3008;start=1f-2;type=shell;user=me\x1b\\"] {
+        m.advance(b"\x1b]7501;state=working:app=x\x1b\\\x1b]3008;start=3a;type=command;cwd=/\x1b\\");
+        assert_eq!(m.status.records().len(), 2);
+        m.advance(prompt);
+        let r = m.status.records();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].id, "a");
+    }
 }
 
 #[test]

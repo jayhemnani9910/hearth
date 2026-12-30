@@ -1311,6 +1311,67 @@ fn gui_another_host_does_not_get_the_banner_of_the_one_before() {
     assert!(banner.is_null(), "{banner}, first {}", p["banner"]);
 }
 
+#[test]
+fn gui_typing_while_a_host_from_the_menu_logs_in_opens_no_menu() {
+    let mut e = Env::new(None);
+    let slow = e.dir.join("slow.sh");
+    std::fs::write(&slow, format!("sleep 3; exec {} proxy\n", bin("hearth").display())).unwrap();
+    let host = format!("cmd:sh {}", slow.display());
+    std::fs::create_dir_all(e.dir.join("cfg")).unwrap();
+    std::fs::write(e.dir.join("cfg/config.lua"), format!("hearth.host{{ name = 'far', address = '{host}' }}")).unwrap();
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "the host", |p| (p["hosts"].as_array()?.len() == 1 && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    let at = |p: &Value| p["keyboard"].as_str().filter(|k| k.contains("session") || k.starts_with("host:")).map(String::from);
+    // On a busy machine the click may come to nothing.
+    for _ in 0..5 {
+        screen.click(screen.shown()[0].0, (45, 48), 1, 0);
+        std::thread::sleep(Duration::from_millis(1000));
+        if at(&e.probe(&c)).is_some() {
+            break;
+        }
+    }
+    for _ in 0..8 {
+        if e.wait(&c, "the menu", at) == format!("host:{host}") {
+            break;
+        }
+        screen.key(0xff54, 0);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    screen.key(0xff0d, 0);
+    std::thread::sleep(Duration::from_millis(500));
+    screen.text("git status\nls\n");
+    // There the app takes no questions: the server says when it has come.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !call(&c, "server.status", json!({}))["clients"].as_array().unwrap().iter().any(|c| c["kind"] == "app") {
+        assert!(Instant::now() < deadline, "it did not come");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    screen.text("here\n");
+    wait_server_text(&c, &b, "here");
+    assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
+}
+
+/// Keys, font and colors are this computer's.
+#[test]
+fn gui_reload_in_a_window_on_another_host_takes_this_computers_config() {
+    let mut e = Env::new(Some("hearth.set{ font = 'monospace 12' }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control", "--host", &format!("cmd:{} proxy", bin("hearth").display())]);
+    e.wait_app(&c);
+    e.wait(&c, "the font", |p| (p["panes"][&b]["font"] == "monospace 12").then_some(()));
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ font = 'monospace 15' }").unwrap();
+    e.act(&c, "reload-config", json!({}));
+    e.wait(&c, "the new font", |p| (p["panes"][&b]["font"] == "monospace 15").then_some(()));
+}
+
 /// Waits for the so many-th line of a file: a process that a login started.
 fn wait_line(path: &Path, n: usize) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(8);

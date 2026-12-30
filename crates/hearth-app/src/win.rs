@@ -476,7 +476,7 @@ impl Win {
         win.st.borrow_mut().use_local(opts.config);
         win.wire();
         if !config_known && win.st.borrow().host != "local" {
-            win.ask_local_config();
+            win.ask_local_config("config.get");
         }
         WINDOWS.with(|ws| ws.borrow_mut().push((win.id, win.clone())));
         // The loop sleeps until the connection has something (see `waker`).
@@ -641,7 +641,7 @@ impl Win {
             glib::idle_add_local_once(move || {
                 let Some(w) = w.upgrade() else { return };
                 if !w.in_search() {
-                    w.with(|w, s| w.give_back(s));
+                    w.with(|w, s| w.give(s));
                 }
             });
         });
@@ -825,7 +825,7 @@ impl Win {
                 for p in s.panes.values() {
                     p.term.search_set_regex(None, 0);
                 }
-                w.give_back(s);
+                w.give(s);
             });
         });
     }
@@ -1270,14 +1270,24 @@ impl Win {
         self.send_theme(s);
     }
 
-    /// Keys, hosts and looks for a window opened straight on another host.
-    fn ask_local_config(self: &Rc<Win>) {
+    /// Keys, hosts and looks for a window on another host. `first` may be
+    /// `config.reload`.
+    fn ask_local_config(self: &Rc<Win>, first: &'static str) {
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let ask = || connect_blocking("local".into(), true).ok()?.0.call("config.get", json!({})).ok();
+            let ask = move || {
+                let c = connect_blocking("local".into(), true).ok()?.0;
+                c.call(first, json!({})).ok()?;
+                c.call("config.get", json!({})).ok()
+            };
             if let (Ok(Some(mut cfg)), Some(w)) = (gio::spawn_blocking(ask).await, w.upgrade()) {
                 drop_zero_bytes(&mut cfg);
-                w.with(move |w, s| w.apply_local(s, cfg));
+                w.with(move |w, s| {
+                    if let Some(e) = cfg["error"].as_str() {
+                        w.toast(s, &format!("config error on this computer: {e}"));
+                    }
+                    w.apply_local(s, cfg);
+                });
             }
         });
     }
@@ -2304,20 +2314,17 @@ impl Win {
     }
 
     /// Moves the keyboard to the pane it belongs to. A dialog keeps it.
+    /// Without a pane yet nobody gets it: a button would be pressed by what is
+    /// typed. That of the page without sessions may.
     pub fn give(&self, s: &State) {
-        if self.ui.window.visible_dialog().is_none()
-            && let Some(p) = self.here().and_then(|b| s.panes.get(&b)) {
-                p.term.grab_focus();
-            }
-    }
-
-    /// The same after a dialog or the find bar: GTK gives it to a button when
-    /// there is no pane yet.
-    fn give_back(&self, s: &State) {
-        if self.here().is_none() && self.ui.window.visible_dialog().is_none() {
+        if self.ui.window.visible_dialog().is_some() {
+            return;
+        }
+        if let Some(p) = self.here().and_then(|b| s.panes.get(&b)) {
+            p.term.grab_focus();
+        } else if self.ui.stack.visible_child_name().is_some_and(|n| n == "tabs") {
             gtk::prelude::GtkWindowExt::set_focus(&self.ui.window, gtk::Widget::NONE);
         }
-        self.give(s);
     }
 
     /// Whether the keyboard is with the panes, or nowhere. A menu keeps it.
@@ -2912,6 +2919,10 @@ impl Win {
                 }
             }
             "reload-config" => {
+                // The keys and looks are this computer's.
+                if s.host != "local" {
+                    self.ask_local_config("config.reload");
+                }
                 self.call(s, "config.reload", json!({}), |w, s, r| match r {
                     Ok(v) if v["ok"] == true => match v["diagnostics"][0].as_str() {
                         Some(d) => w.toast(s, &format!("Configuration reloaded, but: {d}")),
