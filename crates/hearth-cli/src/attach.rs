@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The byte of a key given as "ctrl-a" or "C-a". None if it is no such key.
 pub fn ctrl_key(s: &str) -> Option<u8> {
@@ -133,15 +133,20 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
             let mut shown = false;
             // The end is both: exit gives the code, eof the last output. Either can come first.
             let (mut exit_seen, mut eof_seen) = (exited, eof);
+            let mut last = Instant::now();
             while !d.load(Ordering::Relaxed) {
-                let Ok(m) = rx.recv_timeout(Duration::from_millis(100)) else {
-                    // Both ends seen, the screen drawn and nothing left queued.
-                    // Only ever sets done, so a detach is never undone.
-                    if shown && exit_seen && eof_seen {
-                        d.store(true, Ordering::Relaxed);
-                    }
-                    continue;
+                let m = rx.recv_timeout(Duration::from_millis(100));
+                // The events of all terminals come here.
+                let ours = match &m {
+                    Ok(Incoming::Event(v)) => v["data"]["block"] == block_id.as_str() || v["event"] == "terminal.lost",
+                    m => m.is_ok(),
                 };
+                // Both ends seen, the screen drawn and nothing left queued.
+                // Only ever sets done, so a detach is never undone.
+                if !ours && shown && exit_seen && eof_seen && last.elapsed() >= Duration::from_millis(100) {
+                    d.store(true, Ordering::Relaxed);
+                }
+                let Ok(m) = m else { continue };
                 match m {
                     Incoming::Snapshot { sub, bytes, .. } if sub == s2.load(Ordering::Relaxed) => {
                         filter = QueryFilter::new();
@@ -183,6 +188,9 @@ pub fn attach(c: &Client, rx: Receiver<Incoming>, block: &str, detach_key: Optio
                     _ => {}
                 }
                 let _ = out.flush();
+                if ours {
+                    last = Instant::now();
+                }
             }
         });
         let d = done.clone();

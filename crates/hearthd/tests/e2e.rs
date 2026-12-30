@@ -856,6 +856,12 @@ fn cli_attach_ends_with_the_programs_exit_code() {
     let b = new_session(&c, sh("sleep 1; kill -TERM $$"));
     let (code, _) = attach(&b);
     assert_eq!(code, Some(128 + 15));
+    // While another terminal shows in its title that it works.
+    new_session(&c, sh(r"i=0; while :; do i=$((i+1)); printf '\033]0;t%s\007' $i; sleep 0.04; done"));
+    let b = new_session(&c, sh("sleep 1; echo end-$((3+3)); exit 4"));
+    let (code, out) = attach(&b);
+    assert_eq!(code, Some(4));
+    assert!(out.contains("end-6"), "{out}");
 }
 
 #[test]
