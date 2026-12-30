@@ -34,8 +34,8 @@ hearth.set{
 
 `listen` and `allow` take effect on reload. A login taken off `allow` is
 disconnected; an address taken off `listen` only takes no new connections. Font and colors also change on reload, except in
-a window opened with `--host`, which reads them once. `history` is for
-terminals started after it.
+a window opened with `--host`, which reads them when it opens and when you
+choose Reload Configuration there. `history` is for terminals started after it.
 
 ## Keys
 
@@ -54,8 +54,9 @@ hearth.bind("ctrl+shift+l", "send-text", { args = { text = "clear\n" } })
   `right`, `up`, `down`, `plus`, `minus`, `comma`, `period`, `f1` to `f12`.
 - A binding for the same keys replaces the built-in one, and so does one that
   starts with them.
-- `H` is Shift and h. With other characters Shift is not written: `ctrl+!`, not
-  `ctrl+shift+1`.
+- `H` alone is Shift and h. Behind a modifier capitals do not count: write
+  `alt+shift+h`, as `alt+H` is Alt and h. With characters that are not letters
+  Shift is not written: `ctrl+!`, not `ctrl+shift+1`.
 - With a layout without Latin letters, the letter in the same place counts.
 
 A mode is a set of keys that work until you leave it (Escape, or `exit-mode`).
@@ -149,7 +150,8 @@ end }
 - `hearth.log(TEXT)` writes to the server's log
   (`journalctl --user -u hearth`).
 - Except for `hearth.log`, the calls only work inside `run`, not while the
-  file loads.
+  file loads. `hearth.set`, `bind`, `mode`, `host` and `action` are the other way
+  round.
 
 ## Other computers
 

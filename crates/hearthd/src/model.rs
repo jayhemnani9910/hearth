@@ -424,7 +424,7 @@ fn screen_state(grid: &Grid<Cell>, keep: usize, max: usize, tabs: bool, made: us
 pub struct Model {
     term: Term<Listener>,
     /// The most lines of scrollback.
-    history: usize,
+    pub history: usize,
     parser: Processor,
     shared: Arc<Mutex<Shared>>,
     seg: Segmenter,

@@ -692,6 +692,7 @@ impl Block {
             "killed": inner.killed,
             "eof": inner.eof,
             "output_bytes": inner.total,
+            "history": inner.model.history,
             "idle_ms": inner.last_output.map(|t| t.elapsed().as_millis() as u64),
         })
     }

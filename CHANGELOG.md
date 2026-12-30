@@ -74,6 +74,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A server started from inside tmux or screen no longer passes `TMUX` and `STY` on to its terminals, where tmux refused to start and `tmux kill-server` ended the one outside.
 - Restarting the service, as an upgrade does, could take 90 s when the file watches of the user were used up.
 - "Reload Configuration" in a window on another host also reloads this computer's config, which has the keys, font and colors.
+- After `history` was made less, a terminal opened before showed less of its scrollback once a window showed it anew.
+- `hearth.set`, `bind`, `mode`, `host` and `action` inside an action did nothing and did not say so.
+- A key bound to `send-text` or `send-keys` left the view where it was when scrolled up.
+- The arrows, Home, End, Insert and Page keys of the keypad were not known to key bindings.
+- The warning of input that was not confirmed went away by itself in programs that ask for the focus or the mouse, and a move of the mouse was told as lost input.
 - With two windows on one terminal, moving the mouse over the other one gave the program that one's size, if it follows the mouse.
 - With several windows on another host, one that heard late of a restart there could silence notifications for all of them.
 - A directory that was missing when the server started, on a disk mounted later, was forgotten: its terminals opened at home from then on.

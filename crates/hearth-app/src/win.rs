@@ -1826,6 +1826,10 @@ impl Win {
         for (id, info) in &blocks {
             if !s.panes.contains_key(id) {
                 let p = self.make_pane(id, s);
+                // Its own: the config may say another by now.
+                if let Some(n) = info["history"].as_i64() {
+                    p.term.set_scrollback_lines(n);
+                }
                 s.panes.insert(id.clone(), p);
             }
             let p = s.panes.get_mut(id).unwrap();
@@ -2474,9 +2478,11 @@ impl Win {
         }
         s.input_seq += 1;
         // Also when the link ends while it is sent: that is as lost.
-        s.unacked.insert(s.input_seq, block.to_string());
+        if typed {
+            s.unacked.insert(s.input_seq, block.to_string());
+        }
         let _ = c.send_input(sub, s.input_seq, bytes);
-        if p.input_unsure {
+        if typed && p.input_unsure {
             p.input_unsure = false;
             refresh_pane_header(p, &s.client_id);
         }
@@ -2959,6 +2965,10 @@ impl Win {
                     if let Some(p) = s.panes.get_mut(&b) {
                         // The server types it, which does not take the size.
                         p.stale |= p.astray && p.at_pty_size();
+                        // Nor does it take the view to the end, as a key does.
+                        if let Some(a) = p.term.vadjustment() {
+                            a.set_value(a.upper() - a.page_size());
+                        }
                     }
                     self.check_rows(s, &b);
                     self.call_toast(s, "terminal.send_text", json!({"block": b, "text": args["text"].as_str().unwrap_or(""), "paste": args["paste"].as_bool().unwrap_or(false)}));
@@ -2969,6 +2979,10 @@ impl Win {
                     if let Some(p) = s.panes.get_mut(&b) {
                         // The server types it, which does not take the size.
                         p.stale |= p.astray && p.at_pty_size();
+                        // Nor does it take the view to the end, as a key does.
+                        if let Some(a) = p.term.vadjustment() {
+                            a.set_value(a.upper() - a.page_size());
+                        }
                     }
                     self.check_rows(s, &b);
                     self.call_toast(s, "terminal.send_keys", json!({"block": b, "keys": args["keys"].clone()}));
@@ -3478,15 +3492,15 @@ pub fn chord_from(key: gdk::Key, mods: gdk::ModifierType) -> Option<Chord> {
         K::space => "space",
         K::BackSpace => "backspace",
         K::Delete | K::KP_Delete => "delete",
-        K::Insert => "insert",
-        K::Home => "home",
-        K::End => "end",
-        K::Page_Up => "pageup",
-        K::Page_Down => "pagedown",
-        K::Left => "left",
-        K::Right => "right",
-        K::Up => "up",
-        K::Down => "down",
+        K::Insert | K::KP_Insert => "insert",
+        K::Home | K::KP_Home => "home",
+        K::End | K::KP_End => "end",
+        K::Page_Up | K::KP_Page_Up => "pageup",
+        K::Page_Down | K::KP_Page_Down => "pagedown",
+        K::Left | K::KP_Left => "left",
+        K::Right | K::KP_Right => "right",
+        K::Up | K::KP_Up => "up",
+        K::Down | K::KP_Down => "down",
         K::plus | K::KP_Add => "plus",
         K::minus | K::KP_Subtract => "minus",
         K::comma => "comma",

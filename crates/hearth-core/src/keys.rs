@@ -159,17 +159,25 @@ pub fn nobody_typed(bytes: &[u8]) -> bool {
     // Shift, Alt and Ctrl may be held.
     let moved = |b: u32| b & !0b1_1100 == 35;
     let button = |r: &[u8]| std::str::from_utf8(r.split(|c| *c == b';').next()?).ok()?.parse().ok();
-    match bytes {
-        b"\x1b[I" | b"\x1b[O" => true,
-        [0x1b, b'[', b'<', rest @ ..] => button(rest).is_some_and(moved),
-        [0x1b, b'[', b'M', b, _, _] => moved(u32::from(*b).wrapping_sub(32)),
-        _ => false,
+    // `hearth attach` may read several at once, and a key with them.
+    let mut left = bytes;
+    while !left.is_empty() {
+        left = match left {
+            [0x1b, b'[', b'I' | b'O', rest @ ..] => rest,
+            [0x1b, b'[', b'<', rest @ ..] if button(rest).is_some_and(moved) => match rest.iter().position(|c| *c == b'M') {
+                Some(end) => &rest[end + 1..],
+                None => return false,
+            },
+            [0x1b, b'[', b'M', b, _, _, rest @ ..] if moved(u32::from(*b).wrapping_sub(32)) => rest,
+            _ => return false,
+        };
     }
+    !bytes.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{encode, parse_sequence};
+    use super::{encode, nobody_typed, parse_sequence};
 
     #[test]
     fn chords() {
@@ -188,6 +196,16 @@ mod tests {
         assert!(parse_sequence("ctrl+shift+1").unwrap_err().contains("ctrl+!"));
         for key in ["comma", "period", "minus", ","] {
             assert!(parse_sequence(&format!("ctrl+shift+{key}")).is_err(), "{key}");
+        }
+    }
+    #[test]
+    fn reports_that_nobody_typed() {
+        for b in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[<35;4;5M", b"\x1b[<63;140;5M", b"\x1b[MC%&", b"\x1b[I\x1b[<35;4;5M\x1b[<39;5;5M", b"\x1b[MC%&\x1b[MC&&"] {
+            assert!(nobody_typed(b), "{}", b.escape_ascii());
+        }
+        // A key, a click, a drag, a wheel or a paste, also after a report.
+        for b in [&b"a"[..], b"", b"\x1b", b"\x1b[A", b"\x1b[<0;4;5M", b"\x1b[<32;4;5M", b"\x1b[<64;4;5M", b"\x1b[M %&", b"\x1b[<35;4;5Ma", b"\x1b[<35;4;5M\x1b[<0;4;5M", b"\x1b[Ia", b"\x1b[MC%&\x1b[200~x"] {
+            assert!(!nobody_typed(b), "{}", b.escape_ascii());
         }
     }
     #[test]

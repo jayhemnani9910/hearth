@@ -1144,6 +1144,7 @@ hearth.action{ name = "mk", title = "Make session", args = { { name = "name", ty
 hearth.action{ name = "spin", run = function() while true do end end }
 hearth.action{ name = "boom", run = function() error("kaput") end }
 hearth.action{ name = "leave", run = function() os.exit() end }
+hearth.action{ name = "late", args = {{ name = "f", type = "string" }}, run = function(a) load("hearth." .. a.f)() end }
 "#;
 
 #[test]
@@ -1174,6 +1175,11 @@ fn p14_lua_config_actions_reload_and_errors() {
     // Not the end of the server.
     let e = c.call("action.run", json!({"name": "leave"})).unwrap_err();
     assert!(e.message.contains("use return"), "{}", e.message);
+    // What says how the file is to be read comes too late in an action.
+    for f in ["set{ history = 100 }", "bind('ctrl+y', 'new-tab')", "host{ name = 'x', address = 'ssh:x' }", "mode{ name = 'x' }", "action{ name = 'x', run = print }"] {
+        let e = c.call("action.run", json!({"name": "late", "args": {"f": f}})).unwrap_err();
+        assert!(e.message.contains("only works while config.lua loads"), "{f}: {}", e.message);
+    }
     // Syntax error on reload keeps the last good configuration.
     std::fs::write(d.dir.join("cfg/config.lua"), "hearth.bind(\"ctrl+x\", \"y\"\n").unwrap();
     let r = call(&c, "config.reload", json!({}));
@@ -1181,7 +1187,7 @@ fn p14_lua_config_actions_reload_and_errors() {
     assert!(r["error"].as_str().unwrap().contains("config.lua"));
     assert_eq!(r["diagnostics"], json!([]), "of the file before");
     let cfg = call(&c, "config.get", json!({}));
-    assert_eq!(cfg["actions"].as_array().unwrap().len(), 4, "previous actions still loaded");
+    assert_eq!(cfg["actions"].as_array().unwrap().len(), 5, "previous actions still loaded");
     // A good reload replaces it.
     std::fs::write(d.dir.join("cfg/config.lua"), "hearth.action{ name = 'only', run = function() return 1 end }").unwrap();
     assert_eq!(call(&c, "config.reload", json!({}))["ok"], true);

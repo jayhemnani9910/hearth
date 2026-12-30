@@ -521,6 +521,17 @@ fn gui_p10_reconnect_resumes_and_reports_unconfirmed_input() {
     assert_same_screen(&mut e, &c, &b);
     assert!(pane_text(&e.probe(&c), &b).contains("during-outage-9"));
 
+    // A move of the mouse is no input that was lost.
+    let px = proxy();
+    e.act(&c, "test-type", json!({"text": "\u{1b}[<35;4;5M", "delay_ms": 400}));
+    std::thread::sleep(Duration::from_millis(100));
+    unsafe { libc::kill(px, libc::SIGSTOP) };
+    std::thread::sleep(Duration::from_millis(600));
+    unsafe { libc::kill(px, libc::SIGKILL) };
+    let banner = e.wait(&c, "disconnect banner", |p| link_message(p, "Reconnecting"));
+    assert!(!banner.contains("not confirmed"), "{banner}");
+    e.wait(&c, "reconnected", |p| (p["connected"] == true && p["banner"].is_null() && p["panes"][&b]["sub"].is_u64()).then_some(()));
+
     // 2. Input that was never acknowledged is reported, not resent.
     // The typing is scheduled in the app before the link freezes, and
     // happens while it is frozen, so no acknowledgement can come back.
@@ -538,9 +549,16 @@ fn gui_p10_reconnect_resumes_and_reports_unconfirmed_input() {
             (p["connected"] == true && p["panes"][&b]["sub"].is_u64()).then(|| p["panes"][&b]["note"].as_str().unwrap_or("").to_string())
         });
         assert!(note.contains("not confirmed"), "{note}");
+        // Which it does not do by itself, nor with the mouse.
+        e.act(&c, "test-type", json!({"text": "\u{1b}[I"}));
+        e.act(&c, "test-type", json!({"text": "\u{1b}[<35;4;5M"}));
+        std::thread::sleep(Duration::from_millis(300));
+        let p = e.probe(&c);
+        assert!(p["panes"][&b]["note"].as_str().unwrap().contains("not confirmed"), "{}", p["panes"][&b]);
         assert!(!server_text(&c, &b).contains("lost-input"), "unacknowledged input must not be replayed");
-        // The warning clears once the user types again.
-        e.act(&c, "test-type", json!({"text": "echo ok-$((5+5))\r"}));
+        // The warning clears once the user types again. The shell took the
+        // reports for letters.
+        e.act(&c, "test-type", json!({"text": "\u{15}echo ok-$((5+5))\r"}));
         wait_server_text(&c, &b, "ok-10");
         e.wait(&c, "warning cleared", |p| (p["panes"][&b]["note"] == "").then_some(()));
     }
@@ -2188,6 +2206,66 @@ fn gui_a_tab_is_named_after_its_shell() {
     std::thread::sleep(Duration::from_millis(300));
     let p = e.probe(&c);
     assert_eq!((title(&p), p["panes"][&b]["title"].clone()), (json!("bash"), json!("bash")));
+}
+
+/// Less `history` is for new terminals: one that is open keeps its own, also
+/// when a window shows it anew.
+#[test]
+fn gui_a_terminal_keeps_the_history_it_was_started_with() {
+    let mut e = Env::new(Some("hearth.set{ history = 5000 }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 3000; exec cat"]}))["block"].as_str().unwrap().to_string();
+    wait_server_text(&c, &b, "3000");
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ history = 100 }").unwrap();
+    call(&c, "config.reload", json!({}));
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "all of it", |p| (p["panes"][&b]["scrollback"] == 5000 && p["panes"][&b]["scroll"].as_f64()? > 2900.0).then_some(()));
+}
+
+/// What a key of the config types is seen, as what is typed by hand.
+#[test]
+fn gui_a_key_that_sends_text_goes_to_the_end() {
+    let mut e = Env::new(Some("hearth.bind('ctrl+shift+k', 'send-text', { args = { text = 'one' } })\nhearth.bind('ctrl+shift+j', 'send-keys', { args = { keys = { 'x' } } })"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "seq 1 300; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let end = e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then(|| p["panes"][&b]["scroll"].as_f64()).flatten().filter(|s| *s > 100.0));
+    for key in ['K', 'J'] {
+        screen.key(0xff55, SHIFT);
+        e.wait(&c, "scrolled up", |p| (p["panes"][&b]["scroll"].as_f64()? < end).then_some(()));
+        screen.key(key as u32, CTRL | SHIFT);
+        e.wait(&c, "at the end", |p| (p["panes"][&b]["scroll"].as_f64()? >= end).then_some(()));
+    }
+}
+
+/// The arrows of the keypad, with Num Lock off, are arrows.
+#[test]
+fn gui_the_keys_of_the_keypad_count_as_the_others() {
+    let mut e = Env::new(Some("hearth.mode{ name = 'm', exclusive = true, bindings = { left = 'new-tab' } }\nhearth.bind('ctrl+shift+m', 'enter-mode', { args = { mode = 'm' } })"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": ["cat", "-v"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    let (left, right, home) = (0xff96, 0xff98, 0xff95);
+    screen.key(left, ALT);
+    e.wait(&c, "the left pane", |p| (p["panes"][&a]["focused"] == true).then_some(()));
+    screen.key(right, ALT);
+    e.wait(&c, "the right pane", |p| (p["panes"][&b]["focused"] == true).then_some(()));
+    // In a mode that keeps all others.
+    screen.key('M' as u32, CTRL | SHIFT);
+    screen.key(home, 0);
+    screen.key(left, 0);
+    e.wait(&c, "a new tab", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    assert!(!server_text(&c, &b).contains("^["), "{}", server_text(&c, &b));
 }
 
 #[test]

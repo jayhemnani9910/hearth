@@ -563,6 +563,15 @@ fn load(path: &PathBuf) -> Result<(Lua, Loaded), String> {
         lua.remove_global_hook();
     }
     in_config.store(false, Ordering::Relaxed);
+    // What they are told from now on would be read by nobody.
+    let too_late = || -> mlua::Result<()> {
+        let hearth: Table = lua.globals().get("hearth")?;
+        for name in ["bind", "mode", "action", "host", "set"] {
+            hearth.set(name, lua.create_function(move |_, _: mlua::MultiValue| Err::<(), _>(lerr(format!("hearth.{name} only works while config.lua loads, not inside an action"))))?)?;
+        }
+        Ok(())
+    };
+    too_late().map_err(|e| e.to_string())?;
     let mut d = decl.lk();
     let clashes = clashes(&d.bindings);
     d.diagnostics.extend(clashes);
