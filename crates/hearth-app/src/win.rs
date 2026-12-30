@@ -2911,6 +2911,8 @@ impl Win {
                 };
                 for p in s.panes.values() {
                     p.term.set_font_scale(s.font_scale);
+                    // VTE does not ask for it in a pane hidden by a zoomed one.
+                    p.term.queue_resize();
                 }
             }
             "command-palette" => palette::open(self, s, args["query"].as_str().unwrap_or(""), false),
@@ -3280,6 +3282,7 @@ impl State {
             font
         });
         term.set_font(font.as_ref());
+        term.queue_resize();
     }
 
     pub fn config(&self) -> &Value {

@@ -601,6 +601,44 @@ fn gui_what_is_typed_into_a_new_tab_at_once_arrives() {
     assert!(early > 0, "every pane was attached at once, so this shows nothing");
 }
 
+/// The panes that a zoomed one hides get the new size of the letters too.
+#[test]
+fn gui_letters_made_larger_while_a_pane_is_zoomed_leave_the_others_whole() {
+    let mut e = Env::new(Some("hearth.set{ font = 'monospace 12' }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let _screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    // The two are of the same height, so have the same number of rows.
+    let sized = |p: &Value, font: f64| {
+        let (a, b) = (&p["panes"][&a], &p["panes"][&b]);
+        let ok = |x: &Value| x["mapped"] == true && x["pty"] == json!([x["cols"], x["rows"]]) && x["font_scale"].as_f64().is_some_and(|f| (f - font).abs() < 0.01);
+        (ok(a) && ok(b) && a["rows"] == b["rows"]).then(|| a["rows"].as_u64()).flatten()
+    };
+    let before = e.wait(&c, "both", |p| sized(p, 1.0));
+    let zoomed = |p: &Value| (p["panes"][&a]["mapped"] == false && p["panes"][&b]["mapped"] == true).then_some(());
+    e.act(&c, "zoom", json!({}));
+    e.wait(&c, "zoomed", zoomed);
+    e.act(&c, "font-bigger", json!({}));
+    e.act(&c, "font-bigger", json!({}));
+    let scale = e.wait(&c, "larger letters", |p| p["panes"][&b]["font_scale"].as_f64().filter(|f| *f > 1.1));
+    e.act(&c, "zoom", json!({}));
+    let larger = e.wait(&c, "both with larger letters", |p| sized(p, scale));
+    assert!(larger < before, "{larger} of {before}");
+    // And those of another font.
+    e.act(&c, "zoom", json!({}));
+    e.wait(&c, "zoomed again", zoomed);
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ font = 'monospace 18' }").unwrap();
+    e.act(&c, "reload-config", json!({}));
+    e.wait(&c, "the font", |p| (p["panes"][&b]["font"] == "monospace 18").then_some(()));
+    e.act(&c, "zoom", json!({}));
+    let largest = e.wait(&c, "both with the other font", |p| sized(p, scale));
+    assert!(largest < larger, "{largest} of {larger}");
+}
+
 #[test]
 fn gui_a_font_that_is_not_installed_gives_a_monospace_one() {
     let mut e = Env::new(Some("hearth.set{ font = 'Monospace 13' }\n"));
