@@ -655,6 +655,15 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
     keys("n", "jw");
     assert_ne!(shows("jw"), first);
+    // But it stays there when there is no pane to go to: Enter would run what
+    // is in the shell.
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the find bar again", |p| (p["find"]["focused"] == true).then_some(()));
+    screen.key('h' as u32, ALT);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(e.probe(&c)["find"]["focused"], true);
+    screen.key(0xff1b, 0);
+    e.wait(&c, "the find bar gone", |p| (p["find"]["open"] == false).then_some(()));
     screen.typed_at_once(&[('1' as u32, ALT)]);
     keys("m", "session");
     let other = shows("session");

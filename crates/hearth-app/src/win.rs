@@ -2261,8 +2261,8 @@ impl Win {
     }
 
     /// Holds what is typed until `pane_ready` is called with the number
-    /// returned. Only what is typed into a pane: `give` it the keyboard, which
-    /// may be in the find bar.
+    /// returned. Only what is typed into a pane: when a new one is sure to come,
+    /// `give` it the keyboard, which may be in the find bar.
     fn await_pane(&self) -> u64 {
         let n = self.awaits.get() + 1;
         self.awaits.set(n);
@@ -2701,7 +2701,7 @@ impl Win {
                 let Some(b) = block else { return };
                 let dir = &name["focus-".len()..];
                 let n = self.await_pane();
-                self.give(s);
+                // The keyboard stays, in the find bar say, until there is one.
                 let again = name.to_string();
                 self.call(s, "block.focus", json!({"block": b, "direction": dir}), move |w, s, r| {
                     if r.is_err() {
