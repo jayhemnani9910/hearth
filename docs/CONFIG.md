@@ -86,7 +86,7 @@ For `hearth.bind`, the command palette and, when remote control is on,
 | `balance` | | the same area for every pane |
 | `focus-left`, `focus-right`, `focus-up`, `focus-down` | `alt+left`, `alt+right`, `alt+up`, `alt+down` | |
 | `grow-left`, `grow-right`, `grow-up`, `grow-down` | | move the divider that way |
-| `next-tab`, `prev-tab` | `ctrl+pagedown`, `ctrl+pageup` | also Ctrl+Tab, Ctrl+Shift+Tab, and Alt+1 to Alt+9 for one tab (Alt+0 is the tenth). To give one to programs: `hearth.bind("alt+1", "send-keys", { args = { keys = { "M-1" } } })` |
+| `next-tab`, `prev-tab` | `ctrl+pagedown`, `ctrl+pageup` | also Ctrl+Tab, Ctrl+Shift+Tab, and Alt+1 to Alt+9 for one tab (Alt+0 is the tenth). With a single tab, programs get those. To give one to programs: `hearth.bind("alt+1", "send-keys", { args = { keys = { "M-1" } } })` |
 | `rename-tab`, `rename-session` | | ask for a name, or take `{ name = "..." }` |
 | `switch-session` | `ctrl+shift+s` | choose from a list |
 | `switch-session-to` | | `{ session = "work" }` |
@@ -120,6 +120,9 @@ hearth.action{ name = "dev", title = "Dev layout",
   end }
 hearth.bind("ctrl+shift+m", "dev")
 ```
+
+This one makes a session, which is then in the list of Ctrl+Shift+S; the window
+stays where it is.
 
 A `command` is started as it is, with the `PATH` of the server, which is that
 of your login. A program that only your `.bashrc` puts there (nvm, pyenv) needs

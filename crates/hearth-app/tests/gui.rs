@@ -651,9 +651,9 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     assert_eq!(shows("fg"), first);
     screen.typed_at_once(&[('n' as u32, ALT), (0xff09, CTRL), ('u' as u32, 0), ('y' as u32, 0)]);
     assert_eq!(shows("uy"), first);
-    // One that leads nowhere is the program's.
+    // One that leads nowhere does nothing.
     screen.typed_at_once(&[('h' as u32, ALT), ('0' as u32, ALT), ('i' as u32, 0), ('k' as u32, 0)]);
-    assert_eq!(shows("^[0ik"), first);
+    assert_eq!(shows("uyik"), first);
     // Not into the find bar, where the keyboard is.
     screen.key('F' as u32, CTRL | SHIFT);
     e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
@@ -786,6 +786,54 @@ fn gui_enter_ends_a_name_or_an_argument() {
         assert_eq!(session().pointer(get).unwrap(), want);
         e.wait(&c, "the dialog gone", |p| (p["dialog"] == false).then_some(()));
     }
+}
+
+#[test]
+fn gui_alt_and_a_digit_is_for_the_tabs_when_there_are_some() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    // With a single one the program gets it.
+    screen.key('1' as u32, ALT);
+    screen.text("a");
+    wait_server_text(&c, &b, "^[1a");
+    call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}));
+    e.wait(&c, "two tabs", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    // Not the number of the tab shown, or of none: a shell takes it for "so
+    // many times" and repeats the next letter.
+    for (key, letter) in [('1', "b"), ('5', "c")] {
+        screen.key(key as u32, ALT);
+        screen.text(letter);
+    }
+    wait_server_text(&c, &b, "^[1abc");
+}
+
+#[test]
+fn gui_a_tab_is_named_after_the_pane_worked_in() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"command": ["sh", "-c", "printf '\\033]0;mine\\007'; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    let named = |p: &Value, name: &str| (p["tabs"][0]["title"].as_str()? == name).then_some(());
+    e.wait(&c, "its name", |p| named(p, "mine"));
+    // As `hearth split` does: the keyboard stays.
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": ["sh", "-c", "printf '\\033]0;other\\007'; exec cat"]}))["block"].as_str().unwrap().to_string();
+    e.wait(&c, "the other's title", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    let p = e.probe(&c);
+    assert!(p["focused"] == a.as_str() && named(&p, "mine").is_some(), "{} {}", p["focused"], p["tabs"]);
+    let p = e.wait(&c, "laid out", |p| (p["panes"][&b]["cols"].as_u64() > Some(20)).then(|| p.clone()));
+    screen.click(screen.shown()[0].0, cell_at(&p, &b, 5, 5), 1, 0);
+    e.wait(&c, "the other's name", |p| named(p, "other"));
 }
 
 #[test]

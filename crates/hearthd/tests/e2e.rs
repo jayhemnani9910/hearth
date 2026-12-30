@@ -1175,6 +1175,7 @@ fn p14_lua_config_actions_reload_and_errors() {
     let r = call(&c, "config.reload", json!({}));
     assert_eq!(r["ok"], false);
     assert!(r["error"].as_str().unwrap().contains("config.lua"));
+    assert_eq!(r["diagnostics"], json!([]), "of the file before");
     let cfg = call(&c, "config.get", json!({}));
     assert_eq!(cfg["actions"].as_array().unwrap().len(), 4, "previous actions still loaded");
     // A good reload replaces it.

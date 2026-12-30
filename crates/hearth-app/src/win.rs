@@ -903,8 +903,22 @@ impl Win {
                 self.late.borrow_mut().push_back(Late::Tab(chord));
                 glib::Propagation::Stop
             }
+            // The number of the tab shown, or of none: a shell would repeat the
+            // next letter as often.
+            Outcome::Pass if is_tab_key(&chord) && self.ui.tab_view.n_pages() > 1 && self.tab_for(&chord).is_none() => glib::Propagation::Stop,
             Outcome::Pass => glib::Propagation::Proceed,
         }
+    }
+
+    /// The tab one of the tab view's own keys goes to, if that is another one.
+    fn tab_for(&self, c: &Chord) -> Option<adw::TabPage> {
+        let v = &self.ui.tab_view;
+        let (n, at) = (v.n_pages(), v.selected_page().map_or(0, |p| v.page_position(&p)));
+        let to = match c.key.parse::<i32>() {
+            Ok(d) => (d + 9) % 10,
+            Err(_) => (at + if c.shift { n - 1 } else { 1 }) % n.max(1),
+        };
+        (to < n && to != at).then(|| v.nth_page(to))
     }
 
     // ---------------------------------------------------------------- RPC
@@ -2253,6 +2267,7 @@ impl Win {
             if let Some(b) = block {
                 self.call(s, "block.focus", json!({"block": b}), |_, _, _| {});
             }
+            self.refresh_tabs(s);
             self.refresh_title(s);
         }
         self.seen(s);
@@ -2329,17 +2344,11 @@ impl Win {
                 }
                 Late::Action(a, args) => self.run_action(s, &a, args),
                 Late::Tab(c) => {
-                    let v = &self.ui.tab_view;
-                    let (n, at) = (v.n_pages(), v.selected_page().map_or(0, |p| v.page_position(&p)));
-                    let to = match c.key.parse::<i32>() {
-                        Ok(d) => (d + 9) % 10,
-                        Err(_) => (at + if c.shift { n - 1 } else { 1 }) % n.max(1),
-                    };
-                    if to < n && to != at {
-                        self.show_page(&v.nth_page(to));
+                    if let Some(page) = self.tab_for(&c) {
+                        self.show_page(&page);
                         self.keep(s, true);
-                    } else if let Some(b) = self.here() {
-                        // One that changes nothing is the program's.
+                    } else if let Some(b) = self.here().filter(|_| self.ui.tab_view.n_pages() < 2) {
+                        // With a single tab it is the program's.
                         let bytes = if c.key != "tab" { format!("\x1b{}", c.key) } else if c.shift { "\x1b[Z".into() } else { "\t".into() };
                         self.outbox.borrow_mut().push_back((b, bytes.into_bytes()));
                         self.flush_input(s);
@@ -2517,7 +2526,10 @@ impl Win {
             let Some(w) = s.window_view(wid) else { continue };
             let mut ids = vec![];
             leaves(&w["layout"], &mut ids);
-            let focus = w["focus"].as_str().unwrap_or("");
+            // The pane worked in, which need not be the one the server has the
+            // focus on, as after `hearth split` typed there.
+            let here = self.here().filter(|b| ids.contains(b));
+            let focus = here.as_deref().or(w["focus"].as_str()).unwrap_or("");
             let name = w["name"].as_str().unwrap_or("");
             let title = if name.is_empty() {
                 s.panes.get(focus).map(|p| pane_title(&p.info, focus)).unwrap_or_else(|| wid.clone())

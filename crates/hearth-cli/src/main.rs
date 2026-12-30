@@ -37,6 +37,8 @@ sessions and layout
   focus [-t BLOCK] [-d DIR] | zoom [-t BLOCK] | balance -w WINDOW
   resize [-t BLOCK] -d DIR [--amount F] | swap A B | move BLOCK --to TARGET -d DIR
   move-window WINDOW INDEX | select-window WINDOW
+                                       (focus and select-window do not move
+                                       windows that are open)
 terminals
   run [-p window|session|right|down|left|up] [-t TARGET] [--shell none|login|interactive]
       [-c DIR] [--close] [--wait] -- CMD...

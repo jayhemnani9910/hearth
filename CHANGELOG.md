@@ -68,6 +68,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a window was opened again, a line with a background color that had wrapped at the bottom was painted to the right edge, and copied with blanks at its end.
 - After `hearth server stop --force` and Start it, all windows showed the first session: what was typed went into the wrong shell.
 - A program that ignores the hangup and saves when its terminal closes (a shell with `trap "" HUP` its history) can do so when the service is stopped. It was killed after 3 s.
+- Alt+3 with the third tab shown, or with no third tab, went to the shell, which then repeated the next letter. With more than one tab it does nothing now.
+- A tab is named after the pane you work in. After `hearth split -- CMD` it was called like CMD.
+- `ctrl+shift+comma`, `ctrl+shift+period` and `ctrl+shift+minus` in config.lua, which never happen, are listed as mistakes, as `ctrl+shift+1` is.
+- `hearth config reload` with an error in the file no longer lists the warnings of the file before.
 - Bengali, Tamil, Malayalam and Kannada text, and soft hyphens, took less room on the server than in the window: opened again, the cursor was in the wrong place, and the line shown was not the one that ran.
 - Text selected with the mouse while a program prints stays selected: it was gone with the next line, and Copy copied nothing.
 - Tabs stay tabs when a window is opened again: a line copied from a Makefile came with spaces.

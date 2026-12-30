@@ -128,13 +128,16 @@ pub fn parse_chord(s: &str) -> Result<Chord, String> {
         k => k,
     }
     .into();
+    let never = || format!("'{s}' never happens: write the character Shift gives, like 'ctrl+!' for Ctrl+Shift+1");
     if let Some(k) = c.key.chars().next().filter(|_| c.key.chars().count() == 1) {
         if k.is_alphabetic() {
             // `H` alone is Shift and h; `Ctrl+C` is how people write ctrl+c.
             c.shift |= mods.is_empty() && key.chars().any(char::is_uppercase);
         } else if c.shift {
-            return Err(format!("'{s}' never happens: write the character Shift gives, like 'ctrl+!' for Ctrl+Shift+1"));
+            return Err(never());
         }
+    } else if c.shift && ["comma", "period", "minus"].contains(&c.key.as_str()) {
+        return Err(never());
     }
     // Shift may be needed to type it.
     c.shift &= c.key != "plus";
@@ -174,6 +177,9 @@ mod tests {
             assert_eq!(one(a), one(b));
         }
         assert!(parse_sequence("ctrl+shift+1").unwrap_err().contains("ctrl+!"));
+        for key in ["comma", "period", "minus", ","] {
+            assert!(parse_sequence(&format!("ctrl+shift+{key}")).is_err(), "{key}");
+        }
     }
     #[test]
     fn keys() {

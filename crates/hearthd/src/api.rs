@@ -736,7 +736,9 @@ impl Server {
                 let cfg = self.lua.loaded();
                 let mut core = self.core.lk();
                 Server::emit(&mut core, "config.reloaded", json!({"ok": r.is_ok()}));
-                Ok(json!({"ok": r.is_ok(), "error": r.err(), "diagnostics": cfg.diagnostics}))
+                // With an error they are those of the file before.
+                let diagnostics = if r.is_ok() { cfg.diagnostics } else { vec![] };
+                Ok(json!({"ok": r.is_ok(), "error": r.err(), "diagnostics": diagnostics}))
             }
             "action.list" => Ok(json!(self.lua.loaded().actions)),
             "action.run" => {

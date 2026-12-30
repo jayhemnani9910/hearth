@@ -122,6 +122,9 @@ hearth.action{ name = "dev", title = "Dev layout",
 -- hearth.set{ listen = { "tcp:100.64.0.1:7701" }, allow = { "me@example.com" } }
 ```
 
+The action makes a session, which is then in the list of Ctrl+Shift+S; the window
+stays where it is.
+
 More settings, all actions, modes, and how scripts and agents report what
 they do: [docs/CONFIG.md](docs/CONFIG.md).
 
