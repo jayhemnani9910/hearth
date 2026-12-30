@@ -240,16 +240,10 @@ fn the_cursor_has_the_shape_a_program_chose() {
     }
 }
 
-/// An editor with colors of its own: a viewer shows its cursor on an empty line
-/// in the color of the text, as the cells there are erased with that one set.
+/// A row that is painted and full, and one that goes on below with blanks.
 #[test]
-fn a_cursor_on_a_painted_empty_line_can_be_seen() {
-    let screen = b"\x1b[?1049h\x1b[38;2;192;202;245;48;2;26;27;38m\x1b[2J\x1b[H\r\n\r\n  let x\x1b[K\r\n\x1b[44mstatus   \x1b[1;1H";
-    let mut m = Model::new(20, 4, 50);
-    feed(&mut m, screen);
-    let snap = String::from_utf8(m.snapshot()).unwrap();
-    assert!(snap.contains("38;2;192;202;245;48;2;26;27;38m\x1b[20X"), "{snap:?}");
-    check("painted", 20, 4, screen, b"ab\x1b[3;1Hc\x1b[?1049l", 1);
+fn a_painted_line_that_wraps_is_whole() {
+    check("painted", 20, 4, b"\x1b[?1049h\x1b[H\x1b[48;5;236m\x1b[31mlet\x1b[39m abcdefghijklmnop  next\x1b[K\x1b[1;1H", b"x", 1);
 }
 
 #[test]

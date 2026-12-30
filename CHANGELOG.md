@@ -31,7 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `tput init` and `tset` emptied the server's copy of the screen: the text was gone from `hearth capture`, and from the window when it was opened again.
-- After reopening a window the cursor could not be seen on empty lines of an editor whose background is the opposite of the desktop's style, and a steady block cursor blinked.
+- A steady block cursor, as nvim sets it, blinked after a window was opened again.
 - A large paste into a terminal on a slow or dead link stopped all windows until it was sent.
 - After a restart, shells that ended at once (a mistake in `.bashrc`) closed all restored tabs, and the saved layout was gone for good. Such a terminal stays open and shows what the shell said.
 - With more than about 170 terminals (fewer with a low `ulimit -n`) no more could be opened, and those over the limit were lost on a restart.
