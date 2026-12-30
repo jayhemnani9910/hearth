@@ -1161,6 +1161,7 @@ impl Win {
         s.reason = reason.clone();
         let unsure: HashSet<String> = s.unacked.values().cloned().collect();
         s.forget_connection();
+        let unsent = self.late.borrow().iter().any(|l| matches!(l, Late::Typed(_)));
         self.forget_typed();
         for (id, p) in s.panes.iter_mut() {
             p.sub = None;
@@ -1177,6 +1178,9 @@ impl Win {
             let mut v: Vec<_> = unsure.into_iter().collect();
             v.sort();
             text.push_str(&format!(" Input sent to {} was not confirmed.", v.join(", ")));
+        }
+        if unsent {
+            text.push_str(" What you typed last was not sent.");
         }
         if starts {
             text = "The server was stopped.".into();
@@ -2701,6 +2705,10 @@ impl Win {
     // ------------------------------------------------------------ actions
 
     fn focused_window(&self, s: &State) -> Option<String> {
+        // Behind the page without sessions is still the tab that ended.
+        if self.ui.stack.visible_child_name().is_some_and(|n| n == "empty") {
+            return None;
+        }
         let page = self.ui.tab_view.selected_page()?.child();
         s.window_of_holder(&page)
     }
@@ -2906,6 +2914,8 @@ impl Win {
                     p.term.select_all();
                 }
             }
+            // Nothing to find on the page without sessions.
+            "find" if self.ui.stack.visible_child_name().is_some_and(|n| n == "empty") => {}
             "find" => {
                 self.ui.search.set_search_mode(true);
                 if let Some(q) = args["text"].as_str() {

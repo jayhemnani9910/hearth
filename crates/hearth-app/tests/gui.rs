@@ -1791,6 +1791,30 @@ fn gui_a_question_answered_while_the_link_was_down_is_taken_back() {
     assert!(about(&e.probe(&c)).iter().any(|n| n.contains("is done")));
 }
 
+/// Typed for a pane that the server did not confirm yet: told as lost too.
+#[test]
+fn gui_what_is_typed_after_a_change_of_pane_on_a_dead_link_is_told_as_lost() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let (pids, login) = (e.dir.join("pids"), e.dir.join("login.sh"));
+    std::fs::write(&login, format!("echo $$ >> {}; exec {} proxy\n", pids.display(), bin("hearth").display())).unwrap();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &format!("cmd:sh {}", login.display())]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    let link = wait_line(&pids, 1);
+    unsafe { libc::kill(link, libc::SIGSTOP) };
+    screen.key(0xff51, ALT);
+    screen.text("cd");
+    std::thread::sleep(Duration::from_millis(500));
+    unsafe { libc::kill(link, libc::SIGKILL) };
+    let banner = e.wait(&c, "a word about the link", |p| link_message(p, "Reconnecting"));
+    assert!(banner.contains("was not sent"), "{banner}");
+}
+
 #[test]
 fn gui_the_place_in_the_scrollback_is_kept_over_a_lost_connection() {
     let mut e = Env::new(None);
@@ -4882,4 +4906,409 @@ fn gui_notifications_are_what_nobody_has_seen_yet() {
             std::thread::sleep(Duration::from_millis(80));
         }
     }
+}
+
+/// Who has the keyboard after an action, in each state of the window: the
+/// `same` pane, a `new` or an `other` one, the `find` bar, a dialog (`ask`),
+/// or `none`. `gone`: the pane closes, and with it all there is. Left out (.)
+/// where the state changes nothing for the action. Every action has a key here,
+/// its own or one of the config below.
+///
+/// States: one pane; several panes and tabs; one of them zoomed; no session;
+/// the find bar open; scrolled up with everything selected; a full-screen
+/// program; a program that has ended; a key mode; one that takes all keys; a
+/// dialog open; the session menu open. There Ctrl+Shift+D is left out: it is
+/// GTK's own, for its inspector.
+const OWNERS: &str = "\
+                 one   panes zoom  empty find  read  full  ended mode  only  ask   menu
+new-tab          new   new   new   new   new   new   new   new   new   same  same  same
+new-session      new   new   new   new   new   .     .     new   .     same  same  .
+split-right      new   new   new   none  new   new   new   new   new   same  .     .
+split-down       new   new   new   .     new   .     new   .     .     .     .     .
+split-left       new   new   new   .     .     new   .     .     .     .     .     .
+split-up         new   new   new   .     .     .     .     .     .     .     .     .
+close-pane       ask   ask   ask   none  ask   .     ask   gone  .     same  same  .
+close-tab        ask   ask   ask   none  ask   .     .     ask   .     .     .     same
+zoom             same  same  same  none  same  same  same  same  same  same  same  same
+balance          same  same  same  none  find  .     .     .     .     .     .     .
+take-size        same  same  .     none  find  .     .     .     .     .     .     .
+focus-left       same  same  same  none  find  .     .     .     .     .     .     .
+focus-right      same  other other .     .     same  .     same  .     same  same  .
+focus-up         same  same  .     .     .     .     .     .     .     .     .     .
+focus-down       same  other other .     .     .     .     .     .     .     .     .
+grow-left        same  same  .     none  find  .     .     .     .     .     .     .
+grow-right       same  same  .     .     .     .     .     .     .     .     .     .
+grow-up          same  same  .     .     .     .     .     .     .     .     .     .
+grow-down        same  same  .     .     .     .     .     .     .     .     .     .
+next-tab         same  other other none  .     same  .     same  .     same  same  .
+prev-tab         same  same  same  .     .     .     .     .     .     .     .     .
+rename-tab       ask   ask   .     none  ask   .     ask   ask   .     same  .     same
+rename-session   ask   .     .     none  ask   .     .     .     .     .     .     .
+switch-session   ask   .     .     ask   ask   .     .     .     .     .     .     .
+paste            same  same  same  none  find  same  same  .     same  same  .     same
+copy             same  .     .     none  find  same  .     .     .     .     .     .
+select-all       same  .     .     none  find  same  same  .     .     .     .     .
+find             find  find  find  none  find  find  find  find  find  same  same  same
+font-bigger      same  same  same  none  find  same  same  .     .     same  .     .
+font-smaller     same  .     .     .     .     .     same  .     .     .     .     .
+font-reset       same  .     .     .     find  .     .     .     .     .     .     .
+reload-config    same  .     .     none  find  same  .     .     same  .     .     .
+reconnect        same  .     same  none  find  .     .     same  .     .     .     .
+exit-mode        same  .     .     none  find  .     .     .     same  same  .     .
+command-palette  ask   ask   .     ask   ask   ask   ask   ask   ask   same  same  same";
+
+/// The keys of the table: the default ones, and the config's for the rest.
+const TABLE_KEYS: &[(&str, u32, i32)] = &[
+    ("new-tab", 'T' as u32, CTRL | SHIFT), ("close-pane", 'W' as u32, CTRL | SHIFT), ("split-right", 'D' as u32, CTRL | SHIFT), ("split-down", 'E' as u32, CTRL | SHIFT),
+    ("command-palette", 'P' as u32, CTRL | SHIFT), ("switch-session", 'S' as u32, CTRL | SHIFT), ("copy", 'C' as u32, CTRL | SHIFT), ("paste", 'V' as u32, CTRL | SHIFT),
+    ("find", 'F' as u32, CTRL | SHIFT), ("zoom", 'Z' as u32, CTRL | SHIFT), ("next-tab", 0xff56, CTRL), ("prev-tab", 0xff55, CTRL), ("focus-left", 0xff51, ALT), ("focus-right", 0xff53, ALT),
+    ("focus-up", 0xff52, ALT), ("focus-down", 0xff54, ALT), ("font-bigger", '+' as u32, CTRL | SHIFT), ("font-smaller", '-' as u32, CTRL), ("font-reset", '0' as u32, CTRL),
+    ("new-session", 'a' as u32, ALT), ("split-left", 'b' as u32, ALT), ("split-up", 'c' as u32, ALT), ("close-tab", 'd' as u32, ALT), ("balance", 'e' as u32, ALT), ("take-size", 'f' as u32, ALT),
+    ("grow-left", 'g' as u32, ALT), ("grow-right", 'h' as u32, ALT), ("grow-up", 'i' as u32, ALT), ("grow-down", 'j' as u32, ALT), ("rename-tab", 'k' as u32, ALT), ("rename-session", 'l' as u32, ALT),
+    ("select-all", 'm' as u32, ALT), ("reload-config", 'n' as u32, ALT), ("reconnect", 'o' as u32, ALT), ("exit-mode", 'p' as u32, ALT),
+];
+
+struct Table {
+    e: Env,
+    c: Client,
+    screen: Screen,
+    marks: u32,
+    wrong: Vec<String>,
+}
+
+impl Table {
+    fn new() -> Table {
+        let mut config = "hearth.mode{ name = 'mode', bindings = { Z = 'zoom' } } hearth.mode{ name = 'only', exclusive = true, bindings = { Z = 'zoom' } }".to_string();
+        for (a, k, _) in TABLE_KEYS.iter().filter(|(_, _, m)| *m == ALT) {
+            if let Some(k) = char::from_u32(*k).filter(char::is_ascii_lowercase) {
+                config += &format!(" hearth.bind('alt+{k}', '{a}')");
+            }
+        }
+        let mut e = Env::new(Some(&config));
+        // Also the shell of a new pane: one that draws its prompt late repeats
+        // what was typed before.
+        for f in [".bashrc", ".bash_profile"] {
+            std::fs::write(e.dir.join("home").join(f), "exec cat").unwrap();
+        }
+        e.start_daemon();
+        let (c, _) = e.client();
+        call(&c, "session.create", json!({"command": ["sh", "-c", "printf clip; exec cat"]}));
+        let screen = Screen::new(e.display);
+        e.start_app(&["--remote-control"]);
+        e.wait_app(&c);
+        let mut t = Table { e, c, screen, marks: 0, wrong: vec![] };
+        // Something to paste.
+        t.e.wait(&t.c, "the first pane", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["text"].as_str().is_some_and(|t| t.contains("clip"))).then_some(()));
+        t.press("select-all");
+        t.press("copy");
+        t
+    }
+
+    fn press(&self, action: &str) {
+        let (_, key, mods) = TABLE_KEYS.iter().find(|(a, ..)| *a == action).unwrap();
+        self.screen.key(*key, *mods);
+    }
+
+    /// Waits up to `ms` for something in the app's state; the state it had last.
+    fn until(&mut self, ms: u64, f: impl Fn(&Table, &Value) -> bool) -> (bool, Value) {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        loop {
+            let p = self.e.probe(&self.c);
+            let good = f(self, &p);
+            if good || Instant::now() > deadline {
+                return (good, p);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// A session of its own in the state asked for; the others end.
+    fn bring_about(&mut self, state: &str) -> Value {
+        let program = match state {
+            "read" => "seq 1 200; exec cat",
+            "full" => r"printf '\033[?1049h\033[2J\033[H'; exec cat",
+            "ended" => "exit 3",
+            _ => "exec cat",
+        };
+        let new = call(&self.c, "session.create", json!({"command": ["sh", "-c", program]}));
+        let (sid, b) = (new["session"].clone(), new["block"].as_str().unwrap().to_string());
+        let several = state == "panes" || state == "zoom";
+        if several {
+            for dir in ["right", "down"] {
+                call(&self.c, "block.split", json!({"block": b, "direction": dir, "command": ["cat"]}));
+            }
+            call(&self.c, "window.create", json!({"session": sid, "command": ["cat"]}));
+            call(&self.c, "block.focus", json!({"block": b}));
+            if state == "zoom" {
+                call(&self.c, "block.zoom", json!({"block": b}));
+            }
+        }
+        self.e.act(&self.c, "exit-mode", json!({}));
+        self.e.act(&self.c, "font-reset", json!({}));
+        self.e.act(&self.c, "switch-session-to", json!({"session": sid}));
+        for s in view(&self.c).as_array().unwrap().iter().filter(|s| s["id"] != sid) {
+            call(&self.c, "session.close", json!({"session": s["id"]}));
+        }
+        let seen = if state == "panes" { 3 } else { 1 };
+        let ready = |_: &Table, p: &Value| p["session"] == sid && p["focused"] == b.as_str() && p["panes"][&b]["focused"] == true && p["tabs"].as_array().unwrap().len() == 1 + several as usize
+            && p["panes"].as_object().unwrap().values().filter(|v| v["mapped"] == true && v["sub"].is_u64()).count() == seen
+            && p["panes"].as_object().unwrap().values().filter(|v| v["mapped"] == true).all(|v| v["pty"] == json!([v["cols"], v["rows"]]))
+            && match state { "read" => pane_text(p, &b).contains("200"), "ended" => p["panes"][&b]["note"] == "exited with code 3", _ => true };
+        let (good, p) = self.until(8000, ready);
+        assert!(good, "{state} is not there: {p}");
+        match state {
+            "empty" => {
+                call(&self.c, "session.close", json!({"session": sid}));
+            }
+            "find" => self.screen.key('F' as u32, CTRL | SHIFT),
+            "read" => {
+                self.press("select-all");
+                self.e.act(&self.c, "test-scroll", json!({"by": -50}));
+            }
+            "ask" => self.press("rename-tab"),
+            "menu" => {
+                self.e.act(&self.c, "test-session-menu", json!({}));
+            }
+            "mode" | "only" => {
+                self.e.act(&self.c, "enter-mode", json!({"mode": state}));
+            }
+            _ => {}
+        }
+        let end = p["panes"][&b]["scroll"].clone();
+        let (good, p) = self.until(5000, |_, p| match state {
+            "empty" => p["stack"] == "empty",
+            "find" => p["find"]["focused"] == true,
+            "read" => p["panes"][&b]["selected"] == true && p["panes"][&b]["scroll"] != end,
+            "mode" | "only" => p["mode"] == state,
+            "ask" => p["dialog"] == true && p["keyboard"] == "GtkText",
+            // Not the rows of the time before, which it opens with.
+            "menu" => p["keyboard"].as_str().is_some_and(|k| k == format!("session:{}", sid.as_str().unwrap())),
+            _ => true,
+        });
+        assert!(good, "{state} is not there: {p}");
+        p
+    }
+
+    /// Whether the action did what docs/CONFIG.md says of it.
+    fn effect(&self, action: &str, state: &str, was: &Value, p: &Value) -> bool {
+        let b = was["focused"].as_str().unwrap_or("");
+        let now = p["focused"].as_str().unwrap_or("");
+        let (old, new) = (&was["panes"][b], &p["panes"][b]);
+        let count = |p: &Value, k: &str| p[k].as_array().map_or(0, |a| a.len()) as i64;
+        let seen = |p: &Value| p["panes"].as_object().unwrap().values().filter(|v| v["mapped"] == true).count();
+        let at = |id: &str, i: usize| p["panes"][id]["at"][i].as_i64().unwrap_or(-1);
+        let divider = |p: &Value, i: usize| p["tabs"][0]["dividers"].as_array().and_then(|d| d.iter().find(|d| d["path"] == ["", "a"][i])).map_or(0, |d| d["position"].as_i64().unwrap());
+        let tab = |p: &Value| p["tabs"].as_array().unwrap().iter().position(|t| t["selected"] == true);
+        let scale = |v: &Value| v["font_scale"].as_f64().unwrap_or(1.0);
+        let several = state == "panes" || state == "zoom";
+        if state == "ask" || state == "menu" {
+            return (count(was, "tabs"), seen(was), &was["session"], &was["keyboard"]) == (count(p, "tabs"), seen(p), &p["session"], &p["keyboard"]) && p["find"]["open"] == false && p["palette"].is_null();
+        }
+        if state == "only" || state == "empty" && !["new-tab", "new-session", "switch-session", "command-palette"].contains(&action) {
+            return (count(was, "tabs"), seen(was), tab(was), scale(old)) == (count(p, "tabs"), seen(p), tab(p), scale(new)) && p["find"]["open"] == false && (state == "empty" || p["mode"] == "only");
+        }
+        match action {
+            "new-tab" if state != "empty" => count(p, "tabs") == count(was, "tabs") + 1 && tab(p) != tab(was),
+            "new-tab" | "new-session" => p["session"] != was["session"] && count(p, "tabs") == 1,
+            "split-right" => at(now, 0) > at(b, 0) && at(now, 1) == at(b, 1),
+            "split-left" => at(now, 0) < at(b, 0) && at(now, 1) == at(b, 1),
+            "split-down" => at(now, 1) > at(b, 1) && at(now, 0) == at(b, 0),
+            "split-up" => at(now, 1) < at(b, 1) && at(now, 0) == at(b, 0),
+            "zoom" => seen(p) == if state == "panes" { 1 } else if state == "zoom" { 3 } else { 1 },
+            "balance" if state == "panes" => divider(p, 0) > divider(was, 0) + 20,
+            "focus-right" if several => at(now, 0) > at(b, 0),
+            "focus-down" if several => at(now, 1) > at(b, 1),
+            "grow-left" if several => divider(p, 0) < divider(was, 0),
+            "grow-right" if several => divider(p, 0) > divider(was, 0),
+            "grow-up" if several => divider(p, 1) < divider(was, 1),
+            "grow-down" if several => divider(p, 1) > divider(was, 1),
+            "next-tab" if several => tab(p) == Some(1),
+            "paste" if state == "find" => p["find"]["text"].as_str().unwrap().contains("clip"),
+            "paste" => server_text(&self.c, b).contains("clip"),
+            "copy" if state == "read" => new["selected"] == true,
+            "select-all" if state != "find" => new["selected"] == true,
+            "find" => p["find"]["open"] == true,
+            "font-bigger" => scale(new) > scale(old),
+            "font-smaller" => scale(new) < scale(old),
+            "font-reset" => scale(new) == 1.0,
+            "reload-config" => p["log"].as_array().unwrap().last().is_some_and(|l| l == "Configuration reloaded"),
+            "reconnect" => p["connected"] == true && p["banner"].is_null() && (b.is_empty() || new["sub"].is_u64()) && p["client_id"] != was["client_id"],
+            "exit-mode" => p["mode"].is_null(),
+            "command-palette" | "switch-session" => p["palette"].is_array(),
+            _ => true,
+        }
+    }
+
+    /// What the app shows is what the server has; what is not, in words.
+    fn differs(&self, p: &Value) -> Option<String> {
+        let ours = p["session"].as_str().unwrap_or("");
+        let all = view(&self.c);
+        if p["stack"] == "empty" {
+            return (!all.as_array().unwrap().is_empty()).then(|| "no session shown, but there is one".into());
+        }
+        let v = self.c.call("session.view", json!({"session": ours})).ok()?;
+        let ids = |v: &Value, k: &str| v.as_array().unwrap().iter().map(|w| w[k].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        if ids(&v["windows"], "id") != ids(&p["tabs"], "window") {
+            return Some(format!("tabs {:?}, the server has {:?}", ids(&p["tabs"], "window"), ids(&v["windows"], "id")));
+        }
+        let shown = p["tabs"].as_array().unwrap().iter().position(|t| t["selected"] == true)?;
+        let w = &v["windows"][shown];
+        let mut want = vec![];
+        match w["zoom"].as_str() {
+            Some(z) => want.push(z.to_string()),
+            None => leaves(&w["layout"], &mut want),
+        }
+        want.sort();
+        let panes = p["panes"].as_object().unwrap();
+        let mut seen: Vec<String> = panes.iter().filter(|(_, v)| v["mapped"] == true).map(|(b, _)| b.clone()).collect();
+        seen.sort();
+        if seen != want || w["focus"] != p["focused"] {
+            return Some(format!("shows {seen:?} and uses {}, the server has {want:?} and {}", p["focused"], w["focus"]));
+        }
+        seen.iter().find_map(|b| {
+            let v = &panes[b];
+            let size = json!([v["cols"], v["rows"]]);
+            let (app, server) = (pane_text(p, b), server_text(&self.c, b));
+            if v["pty"] != size {
+                Some(format!("{b} is {size} and its terminal {}", v["pty"]))
+            } else {
+                (v["scroll"].as_f64() == Some(0.0) && app != server).then(|| format!("{b} shows {app:?}, the server has {server:?}"))
+            }
+        })
+    }
+
+    /// Types a word: it has to be where the owner says, once, and nowhere else.
+    fn marker(&mut self, owner: &str, was: &Value) -> Result<(), String> {
+        self.marks += 1;
+        let word = format!("q{}x", self.marks);
+        self.screen.text(&word);
+        let old = was["focused"].as_str().unwrap_or("").to_string();
+        let ended = was["panes"][&old]["note"].as_str().is_some_and(|n| n.starts_with("exited"));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let p = self.e.probe(&self.c);
+            let here = p["focused"].as_str().unwrap_or("").to_string();
+            let all = call(&self.c, "session.bootstrap", json!({"subscribe": false}));
+            let mut got = vec![];
+            for b in all["sessions"].as_array().unwrap().iter().flat_map(|s| s["blocks"].as_object().unwrap().keys()) {
+                got.extend(server_text(&self.c, b).matches(&word).map(|_| b.clone()));
+            }
+            if p["find"]["text"].as_str().is_some_and(|t| t.contains(&word)) {
+                got.push("find".into());
+            }
+            let is = p["keyboard"] == "VteTerminal" && p["panes"][&here]["focused"] == true;
+            let good = match owner {
+                "same" => is && here == old && (got == [here.clone()] || ended && got.is_empty()),
+                "new" => is && was["panes"].get(&here).is_none() && got == [here.clone()],
+                "other" => is && here != old && was["panes"].get(&here).is_some() && got == [here.clone()],
+                "find" => p["find"]["focused"] == true && got == ["find"],
+                _ => got.is_empty() && p["stack"] == "empty",
+            };
+            let differs = self.differs(&p);
+            if good && differs.is_none() {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(match differs {
+                    Some(d) if good => d,
+                    _ => format!("'{word}' is in {got:?}; in use was {old}, is {here}, the keyboard is on {}, find bar {}", p["keyboard"], p["find"]),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn cell(&mut self, action: &str, state: &str, owner: &str) -> Result<(), String> {
+        let was = self.bring_about(state);
+        self.press(action);
+        let asks = owner == "ask";
+        let (good, p) = self.until(4000, |t, p| p["dialog"] == (asks || state == "ask") && (owner == "gone") == (p["stack"] == "empty" && state != "empty") && t.effect(action, state, &was, p));
+        if !good {
+            return Err(format!("no effect: dialog {}, page {}, {} tabs, find bar {}, mode {}, connected {}, banner {}, log {}", p["dialog"], p["stack"], p["tabs"].as_array().unwrap().len(), p["find"], p["mode"], p["connected"], p["banner"], p["log"]));
+        }
+        if asks || state == "ask" || state == "menu" {
+            // For the dialog, not for what is behind it.
+            self.screen.text("q");
+            self.screen.key(0xff1b, 0);
+            if !self.until(4000, |_, p| p["dialog"] == false && !p["keyboard"].as_str().unwrap_or("").starts_with("session:")).0 {
+                return Err("Escape does not close the dialog".into());
+            }
+        }
+        let owner = match (owner, state) {
+            ("ask", "find") => "find",
+            ("ask", "empty") | ("gone", _) => "none",
+            ("ask", _) => "same",
+            (o, _) => o,
+        };
+        if state == "only" {
+            // It takes letters too.
+            self.e.act(&self.c, "exit-mode", json!({}));
+            self.until(3000, |_, p| p["mode"].is_null());
+        }
+        self.marker(owner, &was)?;
+        if owner == "none" {
+            // The page has one button.
+            self.screen.key(0xff0d, 0);
+            if !self.until(3000, |_, p| p["stack"] == "tabs" && p["panes"].as_object().unwrap().values().any(|v| v["focused"] == true)).0 {
+                return Err("Enter does not start a session".into());
+            }
+        }
+        if owner == "find" {
+            // Escape leaves a mode first.
+            self.e.act(&self.c, "exit-mode", json!({}));
+            self.until(3000, |_, p| p["mode"].is_null());
+            self.screen.key(0xff1b, 0);
+            if !self.until(3000, |_, p| p["find"]["open"] == false && p["keyboard"] == "VteTerminal").0 {
+                return Err("Escape does not close the find bar".into());
+            }
+        } else if state == "find" {
+            self.e.act(&self.c, "test-find", json!({"signal": "stop-search"}));
+        }
+        Ok(())
+    }
+
+    /// The columns asked for, or `TABLE=action,state`.
+    fn run(states: &[&str]) {
+        let only = std::env::var("TABLE").unwrap_or_default();
+        let mut only = only.split(',').map(String::from).chain([String::new(), String::new()]);
+        let (action, state) = (only.next().unwrap(), only.next().unwrap());
+        let mut t = Table::new();
+        let mut rows = OWNERS.lines().map(|l| l.split_whitespace().collect::<Vec<_>>());
+        let head = rows.next().unwrap();
+        for row in rows.filter(|r| action.is_empty() || r[0] == action) {
+            for (s, owner) in head.iter().zip(&row[1..]).filter(|(s, o)| states.contains(s) && **o != "." && (state.is_empty() || **s == state)) {
+                if let Err(e) = t.cell(row[0], s, owner) {
+                    t.wrong.push(format!("{} with {s}: {e}", row[0]));
+                    // Whatever is open would be in the way of the next.
+                    t.screen.key(0xff1b, 0);
+                    t.e.act(&t.c, "test-close-dialog", json!({}));
+                    t.e.act(&t.c, "test-find", json!({"signal": "stop-search"}));
+                    t.until(1000, |_, p| p["dialog"] == false && p["find"]["open"] == false);
+                }
+            }
+        }
+        assert!(t.wrong.is_empty(), "{} wrong:\n{}", t.wrong.len(), t.wrong.join("\n"));
+        let log = t.e.app_log();
+        assert!(!log.contains("CRITICAL") && !log.contains("panicked"), "{log}");
+    }
+}
+
+#[test]
+fn gui_every_action_leaves_the_keyboard_where_it_belongs() {
+    Table::run(&["one", "empty"]);
+}
+
+#[test]
+fn gui_every_action_with_several_panes_leaves_the_keyboard_where_it_belongs() {
+    Table::run(&["panes", "zoom"]);
+}
+
+#[test]
+fn gui_every_action_with_a_find_bar_a_dialog_or_a_menu_leaves_the_keyboard_where_it_belongs() {
+    Table::run(&["find", "ask", "menu"]);
+}
+
+#[test]
+fn gui_every_action_over_a_program_or_in_a_mode_leaves_the_keyboard_where_it_belongs() {
+    Table::run(&["read", "full", "ended", "mode", "only"]);
 }
