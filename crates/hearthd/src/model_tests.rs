@@ -221,6 +221,37 @@ fn modes_title_cwd_links() {
     check("modes", 20, 4, p, b"\x1b[1;1Hins", 1);
 }
 
+/// What `tput init` and `tset` send first is no reason to clear the screen.
+#[test]
+fn the_first_message_of_tput_init_leaves_the_screen_alone() {
+    let mut m = Model::new(20, 4, 50);
+    feed(&mut m, b"one\r\ntwo\x1b[!p\x1b[?3;4l\x1b[4l\x1b>\x1b[?3h!");
+    assert_eq!(m.capture_text(false, false).trim_end(), "one\ntwo!");
+}
+
+#[test]
+fn the_cursor_has_the_shape_a_program_chose() {
+    // None chosen, also after a program gave it back: the user's own.
+    for (seq, want) in [("", None), ("\x1b[2 q\x1b[0 q", None), ("\x1b[2 q", Some("\x1b[2 q")), ("\x1b[1 q", Some("\x1b[1 q")), ("\x1b[5 q\x1b[?12l", Some("\x1b[5 q")), ("\x1b[4 q", Some("\x1b[4 q"))] {
+        let mut m = Model::new(20, 4, 50);
+        feed(&mut m, seq.as_bytes());
+        let snap = String::from_utf8(m.snapshot()).unwrap();
+        assert_eq!(snap.find(" q").map(|i| &snap[i - 3..i + 2]), want, "{seq:?}");
+    }
+}
+
+/// An editor with colors of its own: a viewer shows its cursor on an empty line
+/// in the color of the text, as the cells there are erased with that one set.
+#[test]
+fn a_cursor_on_a_painted_empty_line_can_be_seen() {
+    let screen = b"\x1b[?1049h\x1b[38;2;192;202;245;48;2;26;27;38m\x1b[2J\x1b[H\r\n\r\n  let x\x1b[K\r\n\x1b[44mstatus   \x1b[1;1H";
+    let mut m = Model::new(20, 4, 50);
+    feed(&mut m, screen);
+    let snap = String::from_utf8(m.snapshot()).unwrap();
+    assert!(snap.contains("38;2;192;202;245;48;2;26;27;38m\x1b[20X"), "{snap:?}");
+    check("painted", 20, 4, screen, b"ab\x1b[3;1Hc\x1b[?1049l", 1);
+}
+
 #[test]
 fn a_history_of_uneven_lines_is_cut_where_it_has_to_be() {
     let colored = |n: usize| (0..n).map(|i| format!("\x1b[38;2;{};9;{}mx", i % 256, i % 7)).collect::<String>() + "\x1b[0m";

@@ -9,7 +9,7 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use hearth_core::osc7501::{self, Store};
 use hearth_core::scan::{Piece, Segmenter, Seq};
 use std::collections::HashMap;
@@ -217,7 +217,7 @@ fn newest_rows(grid: &Grid<Cell>, room: usize) -> usize {
             // On its own, from its first color or link to the end of its last,
             // a row takes at least what it does among others.
             let mut pen = Pen::default();
-            write_row(grid, -(*n as i32), true, false, &mut row, &mut pen);
+            write_row(grid, -(*n as i32), true, false, None, &mut row, &mut pen);
             pen.reset(&mut row);
             used += row.len() + "\r\n".len();
             used <= room
@@ -458,7 +458,9 @@ impl Model {
         let shared = Arc::new(Mutex::new(Shared { cols, rows, cell_w: 8, cell_h: 16, ..Default::default() }));
         // No kitty keyboard: VTE, which turns keys into bytes in the app, cannot
         // encode them, so answering CSI ? u would promise keys that never come.
-        let config = Config { scrolling_history: history, kitty_keyboard: false, ..Default::default() };
+        // A shape no program can ask for: the one the user's terminal has.
+        let default_cursor_style = CursorStyle { shape: CursorShape::HollowBlock, blinking: false };
+        let config = Config { scrolling_history: history, kitty_keyboard: false, default_cursor_style, ..Default::default() };
         let term = Term::new(config, &size(cols, rows), Listener(shared.clone()));
         Model {
             term,
@@ -685,6 +687,11 @@ impl Model {
                 let one = Seq::Csi { private: Some(b'?'), params: p.to_vec(), inter: vec![], fin: *fin };
                 self.apply_seq(&one, &[b"\x1b[?", p, &[*fin]].concat());
             }
+            return;
+        }
+        // VTE knows neither. In the first message of `tput init` the emulator
+        // would take the one for 80 columns as "clear the screen".
+        if [3, 12].iter().any(|m| seq.is_dec_mode(true, *m) || seq.is_dec_mode(false, *m)) {
             return;
         }
         match seq {
@@ -986,7 +993,7 @@ impl Model {
         }
         let style = self.term.cursor_style();
         let n = match (style.shape, style.blinking) {
-            (CursorShape::Block, false) => 0,
+            (CursorShape::Block, false) => 2,
             (CursorShape::Block, true) => 1,
             (CursorShape::Underline, true) => 3,
             (CursorShape::Underline, false) => 4,
@@ -1214,8 +1221,16 @@ fn parse_osc7(rest: &[u8]) -> Option<String> {
 }
 
 fn is_blank(cell: &Cell) -> bool {
-    matches!(cell.c, ' ' | '\t')
-        && cell.bg == Color::Named(NamedColor::Background)
+    matches!(cell.c, ' ' | '\t') && is_plain(cell, Color::Named(NamedColor::Background))
+}
+
+/// Nothing but this background.
+fn is_painted(cell: &Cell, bg: Color) -> bool {
+    cell.c == ' ' && is_plain(cell, bg)
+}
+
+fn is_plain(cell: &Cell, bg: Color) -> bool {
+    cell.bg == bg
         && cell.fg == Color::Named(NamedColor::Foreground)
         && (cell.flags - Flags::WRAPLINE).is_empty()
         && cell.underline_color().is_none()
@@ -1331,7 +1346,10 @@ impl Pen {
 
     /// Switch the pen to a cell's rendition, writing only on change.
     fn cell(&mut self, cell: &Cell, out: &mut String) {
-        let next = Pen::from_cell(cell);
+        self.change(Pen::from_cell(cell), out);
+    }
+
+    fn change(&mut self, next: Pen, out: &mut String) {
         if next.link != self.link {
             match &next.link {
                 Some((id, uri)) => {
@@ -1360,20 +1378,29 @@ impl Pen {
 /// Stops once there is more than `max`: it is of no use then.
 fn write_grid(grid: &Grid<Cell>, keep: usize, max: usize, tabs: bool, out: &mut String, pen: &mut Pen) {
     let last = grid.screen_lines() as i32 - 1;
+    let ink = ink_at_cursor(grid);
     for l in -(grid.history_size().min(keep) as i32)..=last {
         if out.len() > max {
             return;
         }
-        if !write_row(grid, l, l < last, tabs, out, pen) && l < last {
+        if !write_row(grid, l, l < last, tabs, ink, out, pen) && l < last {
             pen.reset(out);
             out.push_str("\r\n");
         }
     }
 }
 
+/// The background at the cursor, if a program painted it, and the color of
+/// the text on it.
+fn ink_at_cursor(grid: &Grid<Cell>) -> Option<(Color, Color)> {
+    let bg = Some(grid[grid.cursor.point].bg).filter(|bg| *bg != Color::Named(NamedColor::Background))?;
+    let text = |c: &&Cell| c.bg == bg && c.c != ' ' && c.fg != Color::Named(NamedColor::Foreground) && !c.flags.intersects(Flags::INVERSE | Flags::HIDDEN);
+    (0..grid.screen_lines() as i32).find_map(|l| grid[Line(l)].into_iter().find(text)).map(|c| (bg, c.fg))
+}
+
 /// One row; true when it goes on in the next one, if there is one (`more`).
 /// `tabs`: with the usual tab stops, a tab stays one and is copied as such.
-fn write_row(grid: &Grid<Cell>, l: i32, more: bool, tabs: bool, out: &mut String, pen: &mut Pen) -> bool {
+fn write_row(grid: &Grid<Cell>, l: i32, more: bool, tabs: bool, ink: Option<(Color, Color)>, out: &mut String, pen: &mut Pen) -> bool {
     let cols = grid.columns();
     let row = &grid[Line(l)];
     // A terminal wraps when the next character comes: not into an empty row.
@@ -1391,6 +1418,20 @@ fn write_row(grid: &Grid<Cell>, l: i32, more: bool, tabs: bool, out: &mut String
         let leads = cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER);
         if spacer(c) && c > 0 && wide(c - 1) || leads && c == cols - 1 && next.is_some_and(|l| grid[Line(l)][Column(0)].flags.contains(Flags::WIDE_CHAR)) {
             continue;
+        }
+        // Erased, not blanks: a viewer then keeps the color of the text there
+        // too, and shows its cursor in it. In the usual color it may not be seen.
+        if let Some((bg, fg)) = ink && is_painted(cell, bg) {
+            let end = (c..cols).find(|c| !is_painted(&row[Column(*c)], bg)).unwrap_or(cols);
+            if end < cols || !wraps(grid, l) {
+                pen.change(Pen { fg: Some(fg), bg: Some(bg), ..Pen::default() }, out);
+                let _ = write!(out, "\x1b[{}X", end - c);
+                if end < cols {
+                    let _ = write!(out, "\x1b[{}C", end - c);
+                }
+                skip = end;
+                continue;
+            }
         }
         pen.cell(cell, out);
         if wide(c) && !spacer(c + 1) || spacer(c) || leads {
