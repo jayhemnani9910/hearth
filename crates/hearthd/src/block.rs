@@ -554,7 +554,6 @@ impl Block {
         self.apply_size(&mut inner, cols, rows, (8, 16))
     }
 
-    /// Terminates the process group: SIGHUP, then SIGKILL after a grace.
     /// Releases a retired terminal's PTY, writer thread, output ring and
     /// scrollback; its exit status and last screen stay available.
     pub fn release(&self) {
@@ -569,7 +568,12 @@ impl Block {
         inner.model.drop_history();
     }
 
+    /// Terminates the process group: SIGHUP, then SIGKILL after a grace.
     pub fn kill(self: &Arc<Self>) {
+        self.kill_after(Duration::from_secs(3));
+    }
+
+    pub fn kill_after(self: &Arc<Self>, grace: Duration) {
         {
             let mut inner = self.inner.lk();
             if inner.reaped {
@@ -583,7 +587,7 @@ impl Block {
         }
         let b = self.clone();
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + grace;
             let mut inner = b.inner.lk();
             while !inner.reaped {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -598,6 +602,11 @@ impl Block {
                 inner = b.exited.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
             }
         });
+    }
+
+    /// Waits until nothing has the terminal open any more (or timeout).
+    pub fn wait_closed(&self, timeout: Duration) {
+        drop(self.exited.wait_timeout_while(self.inner.lk(), timeout, |i| i.exit.is_none() || !i.eof));
     }
 
     /// Wait for the child to exit (or timeout).

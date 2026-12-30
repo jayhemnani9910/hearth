@@ -265,21 +265,21 @@ fn main() {
     // The next server may start while this one ends its programs.
     drop(state_lock);
     drop(lock);
-    // One that ignores SIGHUP would outlive the server, so end each program
-    // here, waiting out the SIGKILL that follows a SIGHUP (a stop has already
-    // sent it). Until then it may save: it has its
-    // terminal for a while, to print to, and then sees it close.
+    // Hang up. Programs may save now: they have their terminal, to print to,
+    // until the last one there is gone or 3 s are over. Those that ignore the
+    // hangup see it close then, and have 3 s more before SIGKILL. All of them
+    // end here, or they would outlive the server.
     let blocks: Vec<_> = {
         let core = server.core.lk();
         core.blocks.values().chain(core.finished.iter()).cloned().collect()
     };
-    let deadline = Instant::now() + Duration::from_millis(3500);
+    let deadline = Instant::now() + Duration::from_millis(6500);
+    let close = Instant::now() + Duration::from_secs(3);
     for b in &blocks {
-        b.kill();
+        b.kill_after(Duration::from_secs(6));
     }
-    let soon = Instant::now() + Duration::from_millis(1500);
     for b in &blocks {
-        b.wait_exit(Some(soon.saturating_duration_since(Instant::now())));
+        b.wait_closed(close.saturating_duration_since(Instant::now()));
         b.release();
     }
     for b in &blocks {
