@@ -1216,6 +1216,29 @@ end }
 }
 
 #[test]
+fn an_action_that_waits_for_another_does_not_block_them_all() {
+    let d = Daemon::dir();
+    let ran = d.join("ran");
+    let config = format!(
+        r#"hearth.set{{ action_timeout_ms = 1000 }}
+hearth.action{{ name = "outer", run = function() os.execute("'{}' action run inner") end }}
+hearth.action{{ name = "inner", run = function() io.open("{}", "a"):write("x"):close() end }}"#,
+        bin("hearth").display(),
+        ran.display()
+    );
+    let d = Daemon::start(d, Some(&config), &["--no-persist"]);
+    let (c, _rx) = d.client();
+    let t = Instant::now();
+    let _ = c.call_timeout("action.run", json!({"name": "outer"}), Duration::from_secs(20));
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // Reported as not run, so it does not run later either.
+    c.call_timeout("config.reload", json!({}), Duration::from_secs(10)).unwrap();
+    assert!(!ran.exists());
+    c.call_timeout("action.run", json!({"name": "inner"}), Duration::from_secs(10)).unwrap();
+    assert!(ran.exists());
+}
+
+#[test]
 fn p14_lua_scripts_drive_a_live_server_with_events() {
     let d = Daemon::new(None);
     let script = d.dir.join("s.lua");

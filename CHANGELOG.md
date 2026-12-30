@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The first letters typed right after opening the find bar were lost.
 - What is typed right after "new tab", "split" or "focus left" goes to the pane meant, also when the
   server is far away: it went to the old one until the answer came. A second shortcut waits as well,
-  and so do Alt+1 to Alt+0 and Ctrl+Tab.
+  and so do Alt+1 to Alt+0 and Ctrl+Tab. With the find bar in use, it went there.
 - Enter ends a new name or an action's argument at once: letters typed right after it were added.
 - `hearth kill -- b2` ended the terminal it was typed in. What follows `--` is an argument like any other.
 - `hearth run -- make` typed in a directory that is gone ran in the home directory.
@@ -59,7 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A server on another host stays stopped while a window is open on it, until Start it is pressed in one. `hearth --host ssh:… server stop` does not start one either, with the new version on that host.
 - Web addresses longer than 64 characters are links again.
 - After `ls` or other output with tabs and a split, fzf and others that ask for the cursor's place could draw over the wrong row.
-- "Reconnect" also works while a link is silent, as after sleep, and while a try to connect has hung for 20 seconds. It did nothing then, for up to two minutes.
+- "Reconnect" also works while a link is silent, as after sleep, and while a try to connect has hung for 20 seconds. It did nothing then, for up to two minutes. Pressed just as the connection comes, it leaves that one alone.
 - After a switch to another host, the banner went on about the one before.
 - After a lost link, a window drew over the wrong rows when its size had changed meanwhile, or somebody had used the terminal at another size.
 - When `hearth attach` ended, its last line and the prompt were written over old text.
@@ -68,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tabs stay tabs when a window is opened again: a line copied from a Makefile came with spaces.
 - Copy with nothing selected leaves the clipboard alone; it emptied it.
 - After `cd proj && vim`, a split or new tab opens in `proj`, also when the shell reports its directory.
+- An action that ran `hearth action run` or `hearth config reload` waited for itself, and no action or reload worked any more. The inner one fails now after `action_timeout_ms`.
 - `os.exit()` in config.lua is an error. It ended the server, and all terminals with it.
 - Less `history` in config.lua no longer cuts the scrollback of windows that are open.
 - A tab without a title is named after its shell, not after a program that ran in it some time ago, and a session renamed to nothing gets a name again.

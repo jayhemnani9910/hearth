@@ -297,6 +297,8 @@ pub struct State {
     remote_control: bool,
     /// Someone stopped the server: it is not started again without being asked.
     stopped: bool,
+    /// When the last connection was made.
+    up_since: Instant,
     font_scale: f64,
     log: Vec<String>,
     /// The last toast, and when.
@@ -454,6 +456,7 @@ impl Win {
                 unacked: BTreeMap::new(),
                 remote_control: opts.remote_control,
                 stopped: false,
+                up_since: Instant::now(),
                 font_scale: 1.0,
                 log: vec![],
                 toasted: None,
@@ -1155,6 +1158,7 @@ impl Win {
         let Conn::Up(c, _) = &s.conn else { return };
         s.retry = FIRST_RETRY;
         s.stopped = false;
+        s.up_since = Instant::now();
         let welcome = c.welcome.clone();
         s.client_id = welcome["client_id"].as_str().unwrap_or("").into();
         let inc = welcome["server"]["incarnation"].as_str().unwrap_or("").to_string();
@@ -2257,7 +2261,8 @@ impl Win {
     }
 
     /// Holds what is typed until `pane_ready` is called with the number
-    /// returned.
+    /// returned. Only what is typed into a pane: `give` it the keyboard, which
+    /// may be in the find bar.
     fn await_pane(&self) -> u64 {
         let n = self.awaits.get() + 1;
         self.awaits.set(n);
@@ -2309,9 +2314,14 @@ impl Win {
                         Ok(d) => (d + 9) % 10,
                         Err(_) => (at + if c.shift { n - 1 } else { 1 }) % n.max(1),
                     };
-                    if to < n {
+                    if to < n && to != at {
                         self.show_page(&v.nth_page(to));
                         self.keep(s, true);
+                    } else if let Some(b) = self.here() {
+                        // One that changes nothing is the program's.
+                        let bytes = if c.key != "tab" { format!("\x1b{}", c.key) } else if c.shift { "\x1b[Z".into() } else { "\t".into() };
+                        self.outbox.borrow_mut().push_back((b, bytes.into_bytes()));
+                        self.flush_input(s);
                     }
                 }
             }
@@ -2625,6 +2635,7 @@ impl Win {
             "new-tab" => {
                 let Some(sid) = s.session.clone() else { return self.run_action(s, "new-session", args) };
                 let n = self.await_pane();
+                self.give(s);
                 self.call_in_dir_of(s, block, "window.create", json!({"session": sid}), move |w, s, r| {
                     if let Err(e) = &r {
                         w.toast(s, &format!("new tab: {}", e.message));
@@ -2634,6 +2645,7 @@ impl Win {
             }
             "new-session" => {
                 let n = self.await_pane();
+                self.give(s);
                 self.call_in_dir_of(s, block, "session.create", json!({}), move |w, s, r| {
                     match &r {
                         Ok(ids) => {
@@ -2661,6 +2673,7 @@ impl Win {
                 let Some(b) = block else { return };
                 let dir = &name["split-".len()..];
                 let n = self.await_pane();
+                self.give(s);
                 self.call_in_dir_of(s, Some(b.clone()), "block.split", json!({"block": b, "direction": dir}), move |w, s, r| {
                     if let Err(e) = &r {
                         w.toast(s, &format!("split: {}", e.message));
@@ -2688,6 +2701,7 @@ impl Win {
                 let Some(b) = block else { return };
                 let dir = &name["focus-".len()..];
                 let n = self.await_pane();
+                self.give(s);
                 let again = name.to_string();
                 self.call(s, "block.focus", json!({"block": b, "direction": dir}), move |w, s, r| {
                     if r.is_err() {
@@ -2872,6 +2886,10 @@ impl Win {
                 // with each click: time to type one. A try that only looks
                 // whether a server is there is no login.
                 if matches!(&s.conn, Conn::Connecting(at, _) if !s.stopped && at.elapsed() < Duration::from_secs(20)) {
+                    return;
+                }
+                // Meant for the try that has just got in.
+                if matches!(s.conn, Conn::Up(..)) && s.up_since.elapsed() < Duration::from_secs(2) {
                     return;
                 }
                 s.stopped = false;

@@ -647,6 +647,15 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     assert_eq!(shows("fg"), first);
     screen.typed_at_once(&[('n' as u32, ALT), (0xff09, CTRL), ('u' as u32, 0), ('y' as u32, 0)]);
     assert_eq!(shows("uy"), first);
+    // One that leads nowhere is the program's.
+    screen.typed_at_once(&[('h' as u32, ALT), ('0' as u32, ALT), ('i' as u32, 0), ('k' as u32, 0)]);
+    assert_eq!(shows("^[0ik"), first);
+    // Not into the find bar, where the keyboard is.
+    screen.key('F' as u32, CTRL | SHIFT);
+    e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
+    keys("n", "jw");
+    assert_ne!(shows("jw"), first);
+    screen.typed_at_once(&[('1' as u32, ALT)]);
     keys("m", "session");
     let other = shows("session");
     let views = call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"].clone();
@@ -1058,6 +1067,8 @@ fn gui_p10_reconnect_works_on_a_silent_link_and_a_hanging_try() {
         screen.text("Reconnect\n");
     };
     let first = wait_line(&logins, 1);
+    // Right after it got in, asking would do nothing.
+    std::thread::sleep(Duration::from_secs(2));
     unsafe { libc::kill(first, libc::SIGSTOP) };
     std::fs::write(&hang, "").unwrap();
     ask();
@@ -1071,6 +1082,11 @@ fn gui_p10_reconnect_works_on_a_silent_link_and_a_hanging_try() {
     ask();
     wait_line(&logins, 3);
     unsafe { libc::kill(first, libc::SIGKILL) };
+    // Asked once more just as it gets in.
+    e.wait(&c, "connected", |p| (p["connected"] == true).then_some(()));
+    call(&c, "client.action", json!({"action": "reconnect"}));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(std::fs::read_to_string(&logins).unwrap().lines().count(), 3);
     e.wait(&c, "back", |p| (p["connected"] == true && p["banner"].is_null() && p["panes"][&b]["sub"].is_u64()).then_some(()));
     screen.text("again\n");
     wait_server_text(&c, &b, "again");

@@ -98,8 +98,12 @@ enum Req {
     Run(String, Value, Value, Sender<Result<Value, ApiError>>),
 }
 
+/// A request, and where to say that its turn has come. Nobody there any more:
+/// it is not done.
+type Turn = (std::sync::mpsc::SyncSender<()>, Req);
+
 pub struct Engine {
-    tx: Mutex<Sender<Req>>,
+    tx: Mutex<Sender<Turn>>,
     loaded: Arc<Mutex<Loaded>>,
     cancel: Arc<AtomicBool>,
 }
@@ -110,7 +114,7 @@ pub fn config_path() -> PathBuf {
 
 impl Engine {
     pub fn start() -> Engine {
-        let (tx, rx) = mpsc::channel::<Req>();
+        let (tx, rx) = mpsc::channel::<Turn>();
         let loaded = Arc::new(Mutex::new(Loaded::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let l2 = loaded.clone();
@@ -119,7 +123,10 @@ impl Engine {
             .name("lua".into())
             .spawn(move || {
                 let mut current: Option<Lua> = None;
-                for req in rx {
+                for (turn, req) in rx {
+                    if turn.send(()).is_err() {
+                        continue;
+                    }
                     match req {
                         Req::Load(path, reply) => {
                             let r = load(&path);
@@ -162,9 +169,24 @@ impl Engine {
         self.loaded.lk().settings.clone()
     }
 
+    /// Whether its turn came in time. An action that waits for a `hearth action
+    /// run` or `hearth config reload` of its own would never end otherwise.
+    fn queue(&self, req: Req, limit: Duration) -> bool {
+        let (tx, turn) = mpsc::sync_channel(0);
+        let _ = self.tx.lk().send((tx, req));
+        turn.recv_timeout(limit).is_ok()
+    }
+
+    /// As long as the action before it may take.
+    fn patience(&self) -> Duration {
+        Duration::from_millis(self.settings().action_timeout_ms)
+    }
+
     pub fn load_file(&self, path: PathBuf) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
-        let _ = self.tx.lk().send(Req::Load(path, tx));
+        if !self.queue(Req::Load(path, tx), self.patience()) {
+            return Err("an action is still running".into());
+        }
         rx.recv().unwrap_or(Err("lua thread gone".into()))
     }
 
@@ -181,13 +203,18 @@ impl Engine {
         }
         let path = self.loaded.lk().path.clone().unwrap_or_else(config_path);
         let (tx, rx) = mpsc::channel();
-        let _ = self.tx.lk().send(Req::Load(path, tx));
-        rx.recv_timeout(Duration::from_secs(3)).unwrap_or(Err("lua is busy".into()))
+        let limit = Duration::from_secs(3);
+        if !self.queue(Req::Load(path, tx), limit) {
+            return Err("lua is busy".into());
+        }
+        rx.recv_timeout(limit).unwrap_or(Err("lua is busy".into()))
     }
 
     pub fn run_action(&self, name: &str, args: Value, context: Value) -> Result<Value, ApiError> {
         let (tx, rx) = mpsc::channel();
-        let _ = self.tx.lk().send(Req::Run(name.into(), args, context, tx));
+        if !self.queue(Req::Run(name.into(), args, context, tx), self.patience()) {
+            return Err(ApiError::new(code::TIMEOUT, "another action is still running"));
+        }
         rx.recv().unwrap_or(Err(ApiError::new(code::FAILED, "lua thread gone")))
     }
 
