@@ -201,18 +201,18 @@ impl Screen {
 
     /// Presses the left button at the first point and goes on to the others, at
     /// the speed of a hand. Lets go at the last one, or not at all.
-    pub fn drag_slowly(&self, surface: i32, points: &[(i32, i32)], let_go: bool) {
+    pub fn drag_slowly(&self, surface: i32, points: &[(i32, i32)], mods: i32, let_go: bool) {
         let [x, y, ..] = self.surfaces.lock().unwrap()[&surface].0;
         let at = |p: (i32, i32)| [surface, surface, x + p.0, y + p.1, p.0, p.1];
-        let held = 0x80 << 1;
-        self.input(2, &[&at(points[0])[..], &[0]].concat());
-        self.input(3, &[&at(points[0])[..], &[held, 1]].concat());
+        let held = mods | 0x80 << 1;
+        self.input(2, &[&at(points[0])[..], &[mods]].concat());
+        self.input(3, &[&at(points[0])[..], &[mods, 1]].concat());
         for p in points {
             self.input(2, &[&at(*p)[..], &[held]].concat());
             std::thread::sleep(Duration::from_millis(100));
         }
         if let_go {
-            self.input(4, &[&at(points[points.len() - 1])[..], &[0, 1]].concat());
+            self.input(4, &[&at(points[points.len() - 1])[..], &[mods, 1]].concat());
         }
     }
 

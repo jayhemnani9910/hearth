@@ -3463,9 +3463,10 @@ fn feed_held(term: &vte::Terminal, held: &Held) {
 /// held here.
 fn hold_while_selecting(term: &vte::Terminal) -> Held {
     let held = Held::default();
-    // Whether the button is down, and there was a selection before it was:
-    // that one stays when the click is for the program.
-    let (down, old) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    // Whether the button is down, and what was selected before: that stays when
+    // the click is for the program.
+    let (down, old) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(None)));
+    let selected = |t: &vte::Terminal| t.text_selected(vte::Format::Text);
     let mouse = gtk::EventControllerLegacy::new();
     mouse.set_propagation_phase(gtk::PropagationPhase::Capture);
     let h = held.clone();
@@ -3475,7 +3476,7 @@ fn hold_while_selecting(term: &vte::Terminal) -> Held {
         match e.event_type() {
             gdk::EventType::ButtonPress if left => {
                 down.set(true);
-                old.set(t.has_selection());
+                old.replace(selected(&t));
             }
             gdk::EventType::ButtonRelease if left => down.set(false),
             // Let go where nobody told us.
@@ -3486,10 +3487,9 @@ fn hold_while_selecting(term: &vte::Terminal) -> Held {
         let (h, down, old) = (h.clone(), down.clone(), old.clone());
         // Once the terminal has seen it too.
         glib::idle_add_local_full(glib::Priority::HIGH, move || {
-            old.set(old.get() && t.has_selection());
             if !down.get() {
                 feed_held(&t, &h);
-            } else if t.has_selection() && !old.get() && t.is_mapped() {
+            } else if h.borrow().is_none() && t.is_mapped() && t.has_selection() && selected(&t) != *old.borrow() {
                 h.borrow_mut().get_or_insert_default();
             }
             glib::ControlFlow::Break

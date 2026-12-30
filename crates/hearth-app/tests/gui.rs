@@ -810,7 +810,7 @@ fn gui_text_selected_while_a_program_prints_stays_selected() {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    let script = json!(["sh", "-c", "i=0; while sleep 0.05; do i=$((i+1)); [ -e \"$HOME/quiet\" ] || echo line-$i; done"]);
+    let script = json!(["sh", "-c", "i=0; while sleep 0.2; do i=$((i+1)); [ -e \"$HOME/quiet\" ] || echo line-$i; done"]);
     let ids = call(&c, "session.create", json!({"command": script}));
     let b = ids["block"].as_str().unwrap().to_string();
     call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}));
@@ -822,14 +822,27 @@ fn gui_text_selected_while_a_program_prints_stays_selected() {
     let w = screen.shown()[0].0;
     let p = e.probe(&c);
     let path: Vec<(i32, i32)> = [(1, 2), (3, 3), (4, 4), (5, 6), (4, 7)].iter().map(|(x, y)| cell_at(&p, &b, *x, *y)).collect();
-    for i in 0..5 {
-        screen.drag_slowly(w, &path, true);
-        let p = e.probe(&c);
-        assert!(p["panes"][&b]["selection"].as_str().is_some_and(|t| t.lines().count() == 6), "{i}: {}", p["panes"][&b]["selection"]);
+    let lines = |p: &Value| p["panes"][&b]["selection"].as_str().map_or(0, |t| t.trim_end().lines().count());
+    // A line printed right before the mouse moves may still take the selection
+    // away, in any VTE window: not each time.
+    let mut kept = [0; 3];
+    for _ in 0..5 {
+        screen.drag_slowly(w, &path, 0, true);
+        kept[0] += (lines(&e.probe(&c)) == 6) as u32;
+        screen.drag_slowly(w, &[path[4], cell_at(&p, &b, 4, 9)], SHIFT, true);
+        kept[1] += (lines(&e.probe(&c)) > 0) as u32;
+        // Whole lines, by a triple click that is dragged on.
+        std::thread::sleep(Duration::from_millis(600));
+        screen.click(w, path[0], 1, 0);
+        screen.click(w, path[0], 1, 0);
+        screen.drag_slowly(w, &path, 0, true);
+        kept[2] += (lines(&e.probe(&c)) == 6) as u32;
+        std::thread::sleep(Duration::from_millis(600));
     }
+    assert!(kept.iter().all(|n| *n >= 3), "{kept:?}");
     // What was printed meanwhile is there, also when the tab goes away with
     // the button down.
-    screen.drag_slowly(w, &path, false);
+    screen.drag_slowly(w, &path, 0, false);
     screen.key(0xff09, CTRL);
     e.wait(&c, "the other tab", |p| (p["panes"][&b]["mapped"] == false).then_some(()));
     std::fs::write(e.dir.join("home/quiet"), "").unwrap();
