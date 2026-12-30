@@ -66,6 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When `hearth attach` ended, its last line and the prompt were written over old text.
 - Rows copied from an editor came out as one line after its pane got another width. On a far host they still can, until the window is opened again: drawing the screen again would bring the whole history along.
 - After a window was opened again, a line with a background color that had wrapped at the bottom was painted to the right edge, and copied with blanks at its end.
+- Text selected with the mouse while a program prints stays selected: it was gone with the next line, and Copy copied nothing.
 - Tabs stay tabs when a window is opened again: a line copied from a Makefile came with spaces.
 - Copy with nothing selected leaves the clipboard alone; it emptied it.
 - After `cd proj && vim`, a split or new tab opens in `proj`, also when the shell reports its directory.

@@ -806,6 +806,39 @@ fn gui_what_is_typed_right_after_opening_find_arrives() {
 }
 
 #[test]
+fn gui_text_selected_while_a_program_prints_stays_selected() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let script = json!(["sh", "-c", "i=0; while sleep 0.05; do i=$((i+1)); [ -e \"$HOME/quiet\" ] || echo line-$i; done"]);
+    let ids = call(&c, "session.create", json!({"command": script}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    call(&c, "window.create", json!({"session": ids["session"], "command": ["cat"]}));
+    call(&c, "window.select", json!({"window": ids["window"]}));
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["focused"] == true && pane_text(p, &b).lines().count() > 12).then_some(()));
+    let w = screen.shown()[0].0;
+    let p = e.probe(&c);
+    let path: Vec<(i32, i32)> = [(1, 2), (3, 3), (4, 4), (5, 6), (4, 7)].iter().map(|(x, y)| cell_at(&p, &b, *x, *y)).collect();
+    for i in 0..5 {
+        screen.drag_slowly(w, &path, true);
+        let p = e.probe(&c);
+        assert!(p["panes"][&b]["selection"].as_str().is_some_and(|t| t.lines().count() == 6), "{i}: {}", p["panes"][&b]["selection"]);
+    }
+    // What was printed meanwhile is there, also when the tab goes away with
+    // the button down.
+    screen.drag_slowly(w, &path, false);
+    screen.key(0xff09, CTRL);
+    e.wait(&c, "the other tab", |p| (p["panes"][&b]["mapped"] == false).then_some(()));
+    std::fs::write(e.dir.join("home/quiet"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let last = server_text(&c, &b).trim_end().lines().last().unwrap().to_string();
+    e.wait(&c, "all of it", |p| (pane_text(p, &b).trim_end().lines().last() == Some(&last)).then_some(()));
+}
+
+#[test]
 fn gui_find_survives_a_zoom_from_outside() {
     let mut e = Env::new(None);
     e.start_daemon();

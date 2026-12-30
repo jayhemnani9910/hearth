@@ -156,6 +156,7 @@ struct Pane {
     want_attach: bool,
     /// Snapshots and data bytes fed to VTE (shown by the test probe).
     fed: (u64, u64),
+    held: Held,
     filter: QueryFilter,
     generation: String,
     offset: u64,
@@ -601,9 +602,16 @@ impl Win {
             });
         });
         let w = Rc::downgrade(self);
-        ui.window.connect_is_active_notify(move |_| {
+        ui.window.connect_is_active_notify(move |window| {
+            let active = window.is_active();
             if let Some(w) = w.upgrade() {
-                w.with(|w, s| w.seen(s));
+                w.with(move |w, s| {
+                    w.seen(s);
+                    // The mouse may be let go elsewhere, and nobody tells.
+                    if !active {
+                        s.panes.values().for_each(|p| feed_held(&p.term, &p.held));
+                    }
+                });
             }
         });
         // GTK hands the keyboard on by itself when what had it goes away.
@@ -1340,6 +1348,7 @@ impl Win {
                     p.filter = QueryFilter::new();
                     // A reset in the stream, as VTE may have output from
                     // before still to read, which `reset()` would leave.
+                    p.held.take();
                     p.term.feed(b"\x18\x1bc");
                     p.term.feed(&p.filter.push(&bytes));
                     if resize {
@@ -1367,7 +1376,15 @@ impl Win {
                     self.attach(s, &b, false);
                     return;
                 }
-                p.term.feed(&p.filter.push(&bytes));
+                let out = p.filter.push(&bytes);
+                if let Some(held) = &mut *p.held.borrow_mut() {
+                    held.extend_from_slice(&out);
+                } else {
+                    p.term.feed(&out);
+                }
+                if p.held.borrow().as_ref().is_some_and(|h| h.len() > MAX_BEHIND) {
+                    feed_held(&p.term, &p.held);
+                }
                 p.offset += bytes.len() as u64;
                 p.fed.1 += bytes.len() as u64;
             }
@@ -2036,6 +2053,7 @@ impl Win {
             w.with(move |w, s| w.go(s, &id));
         });
         term.add_controller(choose);
+        let held = hold_while_selecting(&term);
         // Files dropped on it are typed as their paths, text is pasted.
         let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
         drop.set_types(&[gdk::FileList::static_type(), glib::Type::STRING]);
@@ -2089,6 +2107,7 @@ impl Win {
             attaching: false,
             want_attach: false,
             fed: (0, 0),
+            held,
             filter: QueryFilter::new(),
             generation: String::new(),
             offset: 0,
@@ -2359,7 +2378,7 @@ impl Win {
     /// the first key after the change, and draws the screen again if so.
     fn check_rows(self: &Rc<Win>, s: &mut State, block: &str) {
         let Some(p) = s.panes.get_mut(block) else { return };
-        if !p.rewrapped || p.sub.is_none() || !p.at_pty_size() || p.ask_after.is_some_and(|t| Instant::now() < t) {
+        if !p.rewrapped || p.held.borrow().is_some() || p.sub.is_none() || !p.at_pty_size() || p.ask_after.is_some_and(|t| Instant::now() < t) {
             return;
         }
         // Scrolled up, the text in sight is not the screen. At the next key.
@@ -3428,6 +3447,59 @@ pub fn chord_from(key: gdk::Key, mods: gdk::ModifierType) -> Option<Chord> {
         sup: mods.contains(gdk::ModifierType::SUPER_MASK),
         key,
     })
+}
+
+/// Output that waits while text is selected with the mouse, none otherwise.
+type Held = Rc<RefCell<Option<Vec<u8>>>>;
+
+fn feed_held(term: &vte::Terminal, held: &Held) {
+    if let Some(out) = held.take() {
+        term.feed(&out);
+    }
+}
+
+/// VTE drops a selection when output comes while the mouse still draws it. It
+/// stops reading from a PTY of its own until then; what is fed to it has to be
+/// held here.
+fn hold_while_selecting(term: &vte::Terminal) -> Held {
+    let held = Held::default();
+    // Whether the button is down, and there was a selection before it was:
+    // that one stays when the click is for the program.
+    let (down, old) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let mouse = gtk::EventControllerLegacy::new();
+    mouse.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let h = held.clone();
+    mouse.connect_event(move |c, e| {
+        let Some(t) = c.widget().and_downcast::<vte::Terminal>() else { return glib::Propagation::Proceed };
+        let left = e.downcast_ref::<gdk::ButtonEvent>().is_some_and(|b| b.button() == 1);
+        match e.event_type() {
+            gdk::EventType::ButtonPress if left => {
+                down.set(true);
+                old.set(t.has_selection());
+            }
+            gdk::EventType::ButtonRelease if left => down.set(false),
+            // Let go where nobody told us.
+            gdk::EventType::MotionNotify | gdk::EventType::EnterNotify if !e.modifier_state().contains(gdk::ModifierType::BUTTON1_MASK) => down.set(false),
+            gdk::EventType::MotionNotify if down.get() => {}
+            _ => return glib::Propagation::Proceed,
+        }
+        let (h, down, old) = (h.clone(), down.clone(), old.clone());
+        // Once the terminal has seen it too.
+        glib::idle_add_local_full(glib::Priority::HIGH, move || {
+            old.set(old.get() && t.has_selection());
+            if !down.get() {
+                feed_held(&t, &h);
+            } else if t.has_selection() && !old.get() && t.is_mapped() {
+                h.borrow_mut().get_or_insert_default();
+            }
+            glib::ControlFlow::Break
+        });
+        glib::Propagation::Proceed
+    });
+    term.add_controller(mouse);
+    let h = held.clone();
+    term.connect_unmap(move |t| feed_held(t, &h));
+    held
 }
 
 fn build_ui(app: &adw::Application) -> Ui {
