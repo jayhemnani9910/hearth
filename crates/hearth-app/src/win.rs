@@ -127,7 +127,8 @@ pub struct Win {
 
 enum Conn {
     Up(Rc<Client>, Receiver<Incoming>),
-    Connecting(Receiver<Connected>),
+    /// Since when, and the outcome.
+    Connecting(Instant, Receiver<Connected>),
     /// `next`: when to try again; none waits to be asked.
     Down { next: Option<Instant> },
     Closed,
@@ -970,10 +971,10 @@ impl Win {
                     let _ = tx.send(connect_blocking(host, start));
                     wake();
                 });
-                s.conn = Conn::Connecting(rx);
+                s.conn = Conn::Connecting(Instant::now(), rx);
                 self.refresh_title(s);
             }
-            Conn::Connecting(rx) => match rx.try_recv() {
+            Conn::Connecting(_, rx) => match rx.try_recv() {
                 Ok(Ok((c, rx))) => {
                     c.limit_backlog(MAX_BEHIND);
                     c.set_waker(self.waker());
@@ -2501,7 +2502,7 @@ impl Win {
         let mut sub = vec![s.host.clone()];
         match &s.conn {
             Conn::Up(..) => {}
-            Conn::Connecting(_) => sub.push("connecting…".into()),
+            Conn::Connecting(..) => sub.push("connecting…".into()),
             Conn::Down { .. } => sub.push("disconnected".into()),
             Conn::Closed => {}
         }
@@ -2844,6 +2845,11 @@ impl Win {
                 }
             }
             "reconnect" => {
+                // Not a second login, and a second question for the password,
+                // with a double click. One that only looks starts nothing.
+                if matches!(&s.conn, Conn::Connecting(at, _) if !s.stopped && at.elapsed() < Duration::from_secs(5)) {
+                    return;
+                }
                 s.stopped = false;
                 // A dead link may look alive for long, and a try may hang.
                 if let Conn::Up(..) = s.conn {

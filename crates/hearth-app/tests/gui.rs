@@ -1051,7 +1051,11 @@ fn gui_p10_reconnect_works_on_a_silent_link_and_a_hanging_try() {
     ask();
     wait_line(&logins, 2);
     std::fs::remove_file(&hang).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // Asked again at once: one login is enough. Later the try counts as hung.
+    ask();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(std::fs::read_to_string(&logins).unwrap().lines().count(), 2);
+    std::thread::sleep(Duration::from_secs(5));
     ask();
     wait_line(&logins, 3);
     unsafe { libc::kill(first, libc::SIGKILL) };
