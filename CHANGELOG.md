@@ -83,6 +83,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - What was typed right after a change of pane on a dead link was lost without a word.
 - `hearth attach` did not end with its program while another terminal kept changing its title, as coding agents do.
 - `hearth agent status` did nothing, without a word, when an agent ran it as a command of its own: those have no terminal, or another one.
+- A window on a server that is still 0.1.3 tells every "done" and "needs you", also when one is the same as the last.
 - With two windows on one terminal, moving the mouse over the other one gave the program that one's size, if it follows the mouse.
 - With several windows on another host, one that heard late of a restart there could silence notifications for all of them.
 - A directory that was missing when the server started, on a disk mounted later, was forgotten: its terminals opened at home from then on.
@@ -138,7 +139,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When the pane in use was swapped into another tab, no pane had the keyboard and shortcuts acted on the hidden tab.
 - `hearth server stop` started a server that was not running, with all its saved shells.
 - A missing value (`exit` of a running terminal, `zoom` of a tab without one) counted as true in Lua actions and scripts. It is `nil` now.
-- Key bindings that could never run: `H` in a mode, `ctrl+,`, `ctrl+.` and `ctrl+-`, and sequences that start with a built-in binding. Others that cannot work are listed by `hearth config show`.
+- `H` in a mode or after a prefix means Shift+h; it ran with the plain `h`, and `h` is what to write for that now.
+- Key bindings that could never run: `ctrl+,`, `ctrl+.` and `ctrl+-`, and sequences that start with a built-in binding. Others that cannot work are listed by `hearth config show`.
 - Numbers in `command` and `env` given by Lua or the API were dropped without a word.
 - After closing a pane the keyboard went to the first pane of the tab, not to the one beside it.
 - `hearth close-window NAME` did not wait until the programs had ended, and `session.closed` was sent twice.

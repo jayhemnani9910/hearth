@@ -2984,6 +2984,65 @@ fn gui_p08_the_app_survives_a_server_that_talks_nonsense() {
     }
 }
 
+/// 0.1.3 does not number the reports: the same one again looks like the last.
+#[test]
+fn gui_a_report_said_again_by_an_older_server_is_told_again() {
+    use hearth_core::proto::{self, Frame};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    fn unnumbered(v: &mut Value) {
+        match v {
+            Value::Array(a) => a.iter_mut().for_each(unnumbered),
+            Value::Object(o) => {
+                if o.contains_key("state") {
+                    o.remove("n");
+                }
+                o.values_mut().for_each(unnumbered);
+            }
+            _ => {}
+        }
+    }
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["cat"]}));
+    let says = r"while read x; do printf '\033]7501;state=done:app=script\033\\'; done";
+    let other = call(&c, "window.create", json!({"session": ids["session"], "command": ["sh", "-c", says]}))["block"].as_str().unwrap().to_string();
+    call(&c, "block.focus", json!({"block": ids["block"]}));
+    let link = e.dir.join("link.sock");
+    let listener = UnixListener::bind(&link).unwrap();
+    let sock = e.sock();
+    std::thread::spawn(move || {
+        for app in listener.incoming() {
+            let (mut app, mut server) = (app.unwrap(), UnixStream::connect(&sock).unwrap());
+            let (mut from_app, mut to_server) = (app.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut from_app, &mut to_server));
+            while let Ok(Some(mut f)) = proto::read_frame(&mut server) {
+                if let Frame::Json(v) = &mut f {
+                    unnumbered(v);
+                }
+                if proto::write_frame(&mut app, &f).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    e.start_app(&["--remote-control", "--host", &format!("unix:{}", link.display())]);
+    e.wait_app(&c);
+    let here = |b: &Value| {
+        let b = b.as_str().unwrap().to_string();
+        move |p: &Value| (p["focused"] == b.as_str() && p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then_some(())
+    };
+    e.wait(&c, "the first tab", here(&ids["block"]));
+    for n in 1..=3 {
+        call(&c, "terminal.send_text", json!({"block": other, "text": "x\r"}));
+        e.wait(&c, &format!("told {n} times"), |p| (p["notified_times"] == n).then_some(()));
+        e.act(&c, "next-tab", json!({}));
+        e.wait(&c, "seen", here(&json!(other)));
+        e.act(&c, "prev-tab", json!({}));
+        e.wait(&c, "the first tab", here(&ids["block"]));
+    }
+}
+
 #[test]
 fn gui_p10_an_unreachable_host_is_tried_less_and_less_often() {
     let mut e = Env::new(None);

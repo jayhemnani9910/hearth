@@ -1589,6 +1589,10 @@ impl Win {
             }
             _ => {}
         }
+        // 0.1.3 and older do not number their reports: each one is a new one.
+        if first && v["event"] == "terminal.status" && v["data"]["records"].as_array().is_some_and(|r| r.iter().any(|r| r["n"].is_null())) {
+            DESKS.with_borrow_mut(|d| d.get_mut(&s.host).map(|d| d.told.remove(v["data"]["block"].as_str().unwrap_or(""))));
+        }
         if first && matches!(v["event"].as_str(), Some("session.changed" | "session.closed" | "terminal.status")) {
             self.news(s, false);
         }
