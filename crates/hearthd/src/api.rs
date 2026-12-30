@@ -289,7 +289,8 @@ impl Server {
                 let mut core = self.core.lk();
                 let ids: Vec<String> = core.blocks.keys().cloned().collect();
                 eprintln!("hearthd: server stop ({}) requested by {}", Self::describe_blocks(&core, &ids), Self::who(&core, ctx));
-                Self::kill_blocks(&mut core, &ids);
+                // They stay in the layout: a window goes back to its session and tab.
+                core.blocks.values().for_each(|b| b.kill());
                 Server::emit(&mut core, "server.stopping", json!({}));
                 self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 ok()

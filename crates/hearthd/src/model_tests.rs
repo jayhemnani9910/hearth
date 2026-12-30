@@ -299,6 +299,24 @@ fn osc7_percent_before_multibyte_char_does_not_panic() {
 }
 
 #[test]
+fn vowel_signs_beside_their_letter_and_soft_hyphens_take_a_cell() {
+    // As VTE and `wcwidth` have it, in cells.
+    for (text, cells) in [("আমার", 4), ("நான்", 3), ("മലയാളം", 6), ("Donau\u{ad}dampf", 11), ("नमस्ते", 4)] {
+        for split in 0..=text.len() {
+            let mut m = Model::new(40, 5, 100);
+            m.advance(&text.as_bytes()[..split]);
+            m.advance(&text.as_bytes()[split..]);
+            assert_eq!(m.term.grid().cursor.point.column.0, cells, "{text}, split at {split}");
+            assert_eq!(m.text(usize::MAX).trim_end(), text, "split at {split}");
+        }
+    }
+    // At the edge the next one goes to the next row.
+    let mut m = Model::new(4, 5, 100);
+    m.advance("abc\u{9be}\u{9be}".as_bytes());
+    assert_eq!((m.term.grid().cursor.point.line.0, m.term.grid().cursor.point.column.0), (1, 1));
+}
+
+#[test]
 fn split_inside_utf8_and_sequences_is_exact() {
     let p = "\x1b[38;5;196mr\u{e9}d\x1b]0;t\u{e9}tle\x1b\\ \u{1f600}\x1bP$qm\x1b\\ ok".as_bytes();
     check("splits", 20, 3, p, b" done", 1);

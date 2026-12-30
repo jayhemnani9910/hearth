@@ -94,8 +94,12 @@ impl Env {
     }
 
     fn start_daemon(&mut self) {
+        self.start_daemon_with(&["--no-persist"]);
+    }
+
+    fn start_daemon_with(&mut self, args: &[&str]) {
         let mut cmd = Command::new(bin("hearthd"));
-        cmd.arg("--no-persist").stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(self.dir.join("daemon.log")).unwrap());
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(self.dir.join("daemon.log")).unwrap());
         cmd.envs(self.envs());
         self.daemon = Some(cmd.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -3004,6 +3008,29 @@ fn gui_copy_and_paste_in_the_find_bar_are_about_its_text() {
     // Twice in the bar now, so not found, and nothing went to the terminal.
     e.wait(&c, "pasted into the bar", |p| (p["find"]["missing"] == true).then_some(()));
     assert_eq!(server_text(&c, &b).matches("needle").count(), 1);
+}
+
+#[test]
+fn gui_a_window_keeps_its_session_and_tab_when_the_server_is_stopped() {
+    let mut e = Env::new(None);
+    e.start_daemon_with(&[]);
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"name": "mail"}));
+    let ids = call(&c, "session.create", json!({"name": "work"}));
+    call(&c, "window.create", json!({"session": ids["session"]}));
+    e.start_app(&["--remote-control", "--session", "work"]);
+    e.wait_app(&c);
+    e.wait(&c, "two tabs", |p| (p["tabs"].as_array()?.len() == 2).then_some(()));
+    e.act(&c, "next-tab", json!({}));
+    let place = |p: &Value| (p["session"].clone(), p["tabs"].as_array().unwrap().iter().position(|t| t["selected"] == true));
+    e.wait(&c, "the second tab", |p| (place(p) == (ids["session"].clone(), Some(1))).then_some(()));
+    call(&c, "server.stop", json!({"force": true}));
+    let _ = e.daemon.take().unwrap().wait();
+    e.start_daemon_with(&[]);
+    let (c, _rx) = e.client();
+    e.wait_app(&c);
+    let p = e.wait(&c, "attached", |p| p["panes"].as_object()?.values().any(|v| v["sub"].is_u64()).then(|| p.clone()));
+    assert_eq!(place(&p), (ids["session"].clone(), Some(1)));
 }
 
 #[test]

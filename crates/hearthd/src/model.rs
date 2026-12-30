@@ -162,6 +162,13 @@ fn is_mark(c: char) -> bool {
         | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
+/// The soft hyphen and the vowel signs of Indian scripts that stand beside
+/// their letter.
+fn takes_a_cell(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{9be}' | '\u{9d7}' | '\u{b3e}' | '\u{b57}' | '\u{bbe}' | '\u{bd7}' | '\u{cc0}' | '\u{cc2}' | '\u{cc7}' | '\u{cc8}' | '\u{cca}' | '\u{ccb}'
+        | '\u{cd5}' | '\u{cd6}' | '\u{d3e}' | '\u{d57}' | '\u{dcf}' | '\u{ddf}' | '\u{1b35}')
+}
+
 /// `text` without the marks over the limit; `run` counts those in a row and
 /// goes on in the next text.
 fn limit_marks(mut text: Vec<u8>, run: &mut usize) -> Vec<u8> {
@@ -577,12 +584,35 @@ impl Model {
             match p {
                 Piece::Text(t) => {
                     let t = limit_marks(t, &mut self.marks);
-                    self.write(&t);
+                    self.write_text(&t);
                 }
                 Piece::Seq(seq, raw) => self.apply_seq(&seq, &raw),
             }
         }
         self.pieces = pieces;
+    }
+
+    /// Text with characters that take a cell of their own in VTE and by
+    /// `wcwidth`, and none in the emulator: a stand-in takes the cell.
+    fn write_text(&mut self, text: &[u8]) {
+        let mut from = 0;
+        let mut at = 0;
+        for chunk in text.utf8_chunks().take_while(|_| !text.is_ascii()) {
+            for c in chunk.valid().chars() {
+                if takes_a_cell(c) {
+                    self.write(&text[from..at]);
+                    self.write(b"x");
+                    let g = self.term.grid_mut();
+                    let p = g.cursor.point;
+                    let col = if g.cursor.input_needs_wrap { p.column } else { Column(p.column.0.saturating_sub(1)) };
+                    g[p.line][col].c = c;
+                    from = at + c.len_utf8();
+                }
+                at += c.len_utf8();
+            }
+            at += chunk.invalid().len();
+        }
+        self.write(&text[from..]);
     }
 
     /// Text and its colors. A row that a line feed scrolls in has the background
