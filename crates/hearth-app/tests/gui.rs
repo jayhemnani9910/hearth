@@ -518,23 +518,51 @@ fn gui_p10_reconnect_resumes_and_reports_unconfirmed_input() {
     // 2. Input that was never acknowledged is reported, not resent.
     // The typing is scheduled in the app before the link freezes, and
     // happens while it is frozen, so no acknowledgement can come back.
-    let px = proxy();
-    e.act(&c, "test-type", json!({"text": "echo lost-input\r", "delay_ms": 600}));
-    std::thread::sleep(Duration::from_millis(150));
-    unsafe { libc::kill(px, libc::SIGSTOP) };
-    std::thread::sleep(Duration::from_millis(900));
-    unsafe { libc::kill(px, libc::SIGKILL) };
-    let banner = e.wait(&c, "unconfirmed-input banner", |p| link_message(p, "not confirmed"));
-    assert!(banner.contains(&b), "{banner}");
-    let note = e.wait(&c, "reconnected with a pane warning", |p| {
-        (p["connected"] == true && p["panes"][&b]["sub"].is_u64()).then(|| p["panes"][&b]["note"].as_str().unwrap_or("").to_string())
-    });
-    assert!(note.contains("not confirmed"), "{note}");
-    assert!(!server_text(&c, &b).contains("lost-input"), "unacknowledged input must not be replayed");
-    // The warning clears once the user types again.
-    e.act(&c, "test-type", json!({"text": "echo ok-$((5+5))\r"}));
-    wait_server_text(&c, &b, "ok-10");
-    e.wait(&c, "warning cleared", |p| (p["panes"][&b]["note"] == "").then_some(()));
+    // The second is more than the link takes at once.
+    for text in ["echo lost-input\r".to_string(), "lost-input ".repeat(30_000)] {
+        let px = proxy();
+        e.act(&c, "test-type", json!({"text": text, "delay_ms": 600}));
+        std::thread::sleep(Duration::from_millis(150));
+        unsafe { libc::kill(px, libc::SIGSTOP) };
+        std::thread::sleep(Duration::from_millis(900));
+        unsafe { libc::kill(px, libc::SIGKILL) };
+        let banner = e.wait(&c, "unconfirmed-input banner", |p| link_message(p, "not confirmed"));
+        assert!(banner.contains(&b), "{banner}");
+        let note = e.wait(&c, "reconnected with a pane warning", |p| {
+            (p["connected"] == true && p["panes"][&b]["sub"].is_u64()).then(|| p["panes"][&b]["note"].as_str().unwrap_or("").to_string())
+        });
+        assert!(note.contains("not confirmed"), "{note}");
+        assert!(!server_text(&c, &b).contains("lost-input"), "unacknowledged input must not be replayed");
+        // The warning clears once the user types again.
+        e.act(&c, "test-type", json!({"text": "echo ok-$((5+5))\r"}));
+        wait_server_text(&c, &b, "ok-10");
+        e.wait(&c, "warning cleared", |p| (p["panes"][&b]["note"] == "").then_some(()));
+    }
+}
+
+#[test]
+fn gui_typing_before_the_other_host_answers_opens_no_menu() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    // A login that takes its time.
+    let slow = e.dir.join("slow.sh");
+    std::fs::write(&slow, format!("sleep 3; exec {} proxy\n", bin("hearth").display())).unwrap();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &format!("cmd:sh {}", slow.display())]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while screen.shown().is_empty() {
+        assert!(Instant::now() < deadline, "no window");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    screen.text("ls\n");
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    screen.text("here\n");
+    wait_server_text(&c, &b, "here");
+    assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
 }
 
 #[test]

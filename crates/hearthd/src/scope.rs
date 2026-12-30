@@ -95,9 +95,6 @@ impl Scope {
             // The hungry program is killed, its shell goes on.
             vec!["OOMPolicy", "s", "continue"],
             vec!["SendSIGHUP", "b", "true"],
-            // After a crash nobody but the manager ends what is left, see
-            // `end_bound`. The new server waits for that.
-            vec!["TimeoutStopUSec", "t", "10000000"],
         ];
         let pid_text = pid.to_string();
         props.push(vec!["PIDs", "au", "1", &pid_text]);
@@ -108,6 +105,9 @@ impl Scope {
         if let Some(service) = &own {
             props.push(vec!["BindsTo", "as", "1", service]);
             props.push(vec!["Before", "as", "1", service]);
+            // After a crash nobody but the manager ends what is left, see
+            // `end_bound`. The new server waits for that.
+            props.push(vec!["TimeoutStopUSec", "t", "10000000"]);
         }
         let count = props.len().to_string();
         let head = ["StartTransientUnit", "ssa(sv)a(sa(sv))", &name, "fail", &count];

@@ -503,6 +503,9 @@ impl Win {
         win.wake();
         win.with(|w, s| w.refresh_title(s));
         win.ui.window.present();
+        // Or the first button has the keyboard until there is a pane, and Enter
+        // opens its menu.
+        gtk::prelude::GtkWindowExt::set_focus(&win.ui.window, gtk::Widget::NONE);
         win
     }
 
@@ -2440,9 +2443,9 @@ impl Win {
             p.takes_size(&s.client_id);
         }
         s.input_seq += 1;
-        if c.send_input(sub, s.input_seq, bytes).is_ok() {
-            s.unacked.insert(s.input_seq, block.to_string());
-        }
+        // Also when the link ends while it is sent: that is as lost.
+        s.unacked.insert(s.input_seq, block.to_string());
+        let _ = c.send_input(sub, s.input_seq, bytes);
         if p.input_unsure {
             p.input_unsure = false;
             refresh_pane_header(p, &s.client_id);
