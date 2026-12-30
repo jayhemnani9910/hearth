@@ -1679,6 +1679,8 @@ impl Win {
         s.created_first = false;
         s.retry = FIRST_RETRY;
         s.conn = Conn::Down { next: Some(Instant::now()) };
+        // It is about the host before.
+        self.ui.banner.set_revealed(false);
         self.wake();
         self.refresh_title(s);
     }
@@ -2141,6 +2143,8 @@ impl Win {
             p.generation = v["generation"].as_str().unwrap_or("").into();
             if v["mode"] == "resume" {
                 p.offset = v["offset"].as_u64().unwrap_or(p.offset);
+                // Made with other rows, maybe: looked at with the next key.
+                p.rewrapped |= v["total"] != v["offset"];
             }
             p.pty = grid_size(&v);
             p.owner = v["owner"].as_str().map(String::from);
@@ -2841,7 +2845,11 @@ impl Win {
             }
             "reconnect" => {
                 s.stopped = false;
-                if let Conn::Down { .. } = s.conn {
+                // A dead link may look alive for long, and a try may hang.
+                if let Conn::Up(..) = s.conn {
+                    self.connection_lost(s, "asked to connect again".into());
+                }
+                if !matches!(s.conn, Conn::Closed) {
                     s.conn = Conn::Down { next: Some(Instant::now()) };
                     self.wake();
                 }

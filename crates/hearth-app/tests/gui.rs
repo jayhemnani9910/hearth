@@ -984,10 +984,93 @@ fn gui_a_full_screen_program_is_whole_after_a_quick_shrink_and_back() {
     }
 }
 
+/// What the banner says is about the host the window is on.
+#[test]
+fn gui_another_host_does_not_get_the_banner_of_the_one_before() {
+    let mut e = Env::new(Some("hearth.host{ name = 'gone', address = 'cmd:false' }\nhearth.host{ name = 'slow', address = 'cmd:sleep 100' }"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    call(&c, "session.create", json!({"command": ["cat"]}));
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "the hosts", |p| (p["hosts"].as_array()?.len() == 2).then_some(()));
+    e.act(&c, "test-session-menu", json!({"row": "host:cmd:false"}));
+    e.wait(&c, "the banner", |p| p["banner"].as_str().filter(|b| b.contains("cmd:false")).map(|_| ()));
+    screen.click(screen.shown()[0].0, (45, 48), 1, 0);
+    let at = |p: &Value| p["keyboard"].as_str().filter(|k| k.contains("session") || k.starts_with("host:")).map(String::from);
+    for _ in 0..8 {
+        if e.wait(&c, "the menu", at) == "host:cmd:sleep 100" {
+            break;
+        }
+        screen.key(0xff54, 0);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    screen.key(0xff0d, 0);
+    let p = e.wait(&c, "the other host", |p| (p["host"] == "cmd:sleep 100").then(|| p.clone()));
+    std::thread::sleep(Duration::from_millis(500));
+    let banner = e.probe(&c)["banner"].clone();
+    assert!(banner.is_null(), "{banner}, first {}", p["banner"]);
+}
+
+/// Waits for the so many-th line of a file: a process that a login started.
+fn wait_line(path: &Path, n: usize) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let lines: Vec<i32> = std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| l.parse().ok()).collect();
+        if lines.len() >= n {
+            return lines[n - 1];
+        }
+        assert!(Instant::now() < deadline, "login {n} did not come: {lines:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Asked to, a window logs in anew at once: also while the link is silent and
+/// not closed, as after sleep, and while a try hangs.
+#[test]
+fn gui_p10_reconnect_works_on_a_silent_link_and_a_hanging_try() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let (script, logins, hang) = (e.dir.join("login.sh"), e.dir.join("logins"), e.dir.join("hang"));
+    std::fs::write(&script, format!("echo $$ >> {}\n[ -e {} ] && exec sleep 100\nexec env HEARTH_SOCKET={} {} proxy\n", logins.display(), hang.display(), e.sock().display(), bin("hearth").display())).unwrap();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &format!("cmd:sh {}", script.display())]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    let ask = || {
+        screen.key('P' as u32, CTRL | SHIFT);
+        std::thread::sleep(Duration::from_millis(500));
+        screen.text("Reconnect\n");
+    };
+    let first = wait_line(&logins, 1);
+    unsafe { libc::kill(first, libc::SIGSTOP) };
+    std::fs::write(&hang, "").unwrap();
+    ask();
+    wait_line(&logins, 2);
+    std::fs::remove_file(&hang).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    ask();
+    wait_line(&logins, 3);
+    unsafe { libc::kill(first, libc::SIGKILL) };
+    e.wait(&c, "back", |p| (p["connected"] == true && p["banner"].is_null() && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    screen.text("again\n");
+    wait_server_text(&c, &b, "again");
+}
+
 /// The link drops, the same terminal is used from a smaller window, the link is
 /// back: what was printed for the other size is not drawn at this one.
 #[test]
 fn gui_p10_a_terminal_used_at_another_size_meanwhile_is_right_after_a_lost_link() {
+    used_at_another_size(40, 12, "echo one two three four five six seven eight nine ten eleven twelve", "\u{1}\u{4}\u{4}\u{4}\u{4}printf '%s '\u{5}; echo; echo done\r");
+    // As wide, with other rows: cleared, which leaves the history.
+    used_at_another_size(0, 9, "printf '\\033[H\\033[2J'; echo; echo done", "\r");
+}
+
+/// `text` is typed there, and then `then`.
+fn used_at_another_size(cols: u64, rows: u64, text: &str, then: &str) {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
@@ -1009,23 +1092,27 @@ fn gui_p10_a_terminal_used_at_another_size_meanwhile_is_right_after_a_lost_link(
     link.cut();
     e.wait(&c, "lost", |p| (p["connected"] == false).then_some(()));
     let (o, _rx2) = e.client();
-    let sub = call(&o, "terminal.attach", json!({"block": b, "cols": 40, "rows": 12}))["sub"].clone();
+    let cols = if cols == 0 { size[0].as_u64().unwrap() } else { cols };
+    let sub = call(&o, "terminal.attach", json!({"block": b, "cols": cols, "rows": rows}))["sub"].clone();
     call(&o, "block.own", json!({"block": b, "mode": "take"}));
-    call(&o, "terminal.resize", json!({"sub": sub, "cols": 40, "rows": 12}));
+    call(&o, "terminal.resize", json!({"sub": sub, "cols": cols, "rows": rows}));
     std::thread::sleep(Duration::from_millis(300));
-    // A command longer than a row, and changed at its start.
-    call(&o, "terminal.send_text", json!({"block": b, "text": "echo one two three four five six seven eight nine ten eleven twelve"}));
+    call(&o, "terminal.send_text", json!({"block": b, "text": text}));
     std::thread::sleep(Duration::from_millis(300));
-    call(&o, "terminal.send_text", json!({"block": b, "text": "\u{1}\u{4}\u{4}\u{4}\u{4}printf '%s '\u{5}; echo; echo done\r"}));
+    call(&o, "terminal.send_text", json!({"block": b, "text": then}));
     wait_server_text(&c, &b, "\ndone");
     drop(o);
     std::thread::sleep(Duration::from_millis(300));
     std::fs::rename(&hidden, &at).unwrap();
     drop(deaf);
     e.wait(&c, "back", |p| (p["connected"] == true && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["pty"] == size).then_some(()));
-    e.act(&c, "test-type", json!({"text": "xy"}));
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(pane_text(&e.probe(&c), &b).trim_end().ends_with("xy"));
+    // An echo faster than the answer puts the look at the rows off to the next key.
+    for key in ["w", "x", "y", "z"] {
+        e.act(&c, "test-type", json!({"text": key}));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(pane_text(&e.probe(&c), &b).trim_end().ends_with("wxyz"));
     assert_same_screen(&mut e, &c, &b);
 }
 
@@ -2403,6 +2490,12 @@ fn gui_p16_a_clicked_notification_goes_to_the_terminal_in_any_session() {
     let conf = e.dir.join("bus.conf");
     std::fs::write(&conf, format!("<busconfig><type>session</type><listen>unix:path={}</listen><policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow receive_type=\"method_call\"/><allow receive_type=\"method_return\"/><allow receive_type=\"error\"/><allow receive_type=\"signal\"/><allow own=\"*\"/></policy></busconfig>", bus.display())).unwrap();
     let _bus = KillOnDrop(Command::new("dbus-daemon").args(["--nofork", "--nopidfile", &format!("--config-file={}", conf.display())]).stdout(Stdio::null()).spawn().expect("dbus-daemon not found"));
+    // An app that comes first has no bus at all.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(&bus).is_err() {
+        assert!(Instant::now() < deadline, "no bus");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     e.start_daemon();
     // The default place of the socket, and of the display's.
     std::fs::create_dir(e.dir.join("hearth")).unwrap();

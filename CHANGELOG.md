@@ -58,7 +58,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A server on another host stays stopped while a window is open on it, until Start it is pressed in one. `hearth --host ssh:… server stop` does not start one either, with the new version on that host.
 - Web addresses longer than 64 characters are links again.
 - After `ls` or other output with tabs and a split, fzf and others that ask for the cursor's place could draw over the wrong row.
-- After a lost link, a window drew over the wrong rows when its width had changed meanwhile, or somebody had used the terminal at another width.
+- "Reconnect" also works while a link is silent, as after sleep, and while a try to connect hangs. It did nothing then, for up to two minutes.
+- After a switch to another host, the banner went on about the one before.
+- After a lost link, a window drew over the wrong rows when its size had changed meanwhile, or somebody had used the terminal at another size.
 - When `hearth attach` ended, its last line and the prompt were written over old text.
 - Rows copied from an editor came out as one line after its pane got another width. On a far host they still can, until the window is opened again: drawing the screen again would bring the whole history along.
 - After a window was opened again, a line with a background color that had wrapped at the bottom was painted to the right edge, and copied with blanks at its end.

@@ -98,7 +98,7 @@ For `hearth.bind`, the command palette and, when remote control is on,
 | `command-palette` | `ctrl+shift+p` | |
 | `reload-config` | | |
 | `toggle-remote-control` | | let `client.action` drive this window |
-| `reconnect` | | now, not at the next try |
+| `reconnect` | | now, not at the next try; also when the link seems to be up |
 | `enter-mode` | | `{ mode = "resize" }` |
 | `exit-mode` | | |
 | `send-text` | | `{ text = "ls\n", paste = false }` |
