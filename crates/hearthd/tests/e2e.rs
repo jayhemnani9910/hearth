@@ -1216,6 +1216,24 @@ end }
 }
 
 #[test]
+fn a_program_that_ignores_the_hangup_can_save_when_the_server_stops() {
+    for by_signal in [false, true] {
+        let mut d = Daemon::new(None);
+        let (c, _rx) = d.client();
+        let saved = d.dir.join("saved");
+        let b = new_session(&c, sh(&format!("trap '' HUP; echo ready; while read x; do :; done; echo yes > '{}'", saved.display())));
+        wait_text(&c, &b, "ready");
+        if by_signal {
+            unsafe { libc::kill(d.child.as_ref().unwrap().id() as i32, libc::SIGTERM) };
+        } else {
+            call(&c, "server.stop", json!({"force": true}));
+        }
+        let _ = d.child.take().unwrap().wait();
+        assert!(saved.exists(), "by signal: {by_signal}");
+    }
+}
+
+#[test]
 fn an_action_that_waits_for_another_does_not_block_them_all() {
     let d = Daemon::dir();
     let ran = d.join("ran");

@@ -301,7 +301,7 @@ fn osc7_percent_before_multibyte_char_does_not_panic() {
 #[test]
 fn vowel_signs_beside_their_letter_and_soft_hyphens_take_a_cell() {
     // As VTE and `wcwidth` have it, in cells.
-    for (text, cells) in [("আমার", 4), ("நான்", 3), ("മലയാളം", 6), ("Donau\u{ad}dampf", 11), ("नमस्ते", 4)] {
+    for (text, cells) in [("আমার", 4), ("நான்", 3), ("മലയാളം", 6), ("Donau\u{ad}dampf", 11), ("नमस्ते", 4), ("ꦱ\u{a9c0}", 2), ("ᬓ\u{1b44}", 2)] {
         for split in 0..=text.len() {
             let mut m = Model::new(40, 5, 100);
             m.advance(&text.as_bytes()[..split]);

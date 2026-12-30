@@ -162,11 +162,12 @@ fn is_mark(c: char) -> bool {
         | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
-/// The soft hyphen and the vowel signs of Indian scripts that stand beside
-/// their letter.
+/// The soft hyphen and the vowel signs of Indian and Indonesian scripts that
+/// stand beside their letter.
 fn takes_a_cell(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{9be}' | '\u{9d7}' | '\u{b3e}' | '\u{b57}' | '\u{bbe}' | '\u{bd7}' | '\u{cc0}' | '\u{cc2}' | '\u{cc7}' | '\u{cc8}' | '\u{cca}' | '\u{ccb}'
-        | '\u{cd5}' | '\u{cd6}' | '\u{d3e}' | '\u{d57}' | '\u{dcf}' | '\u{ddf}' | '\u{1b35}')
+        | '\u{cd5}' | '\u{cd6}' | '\u{d3e}' | '\u{d57}' | '\u{dcf}' | '\u{ddf}' | '\u{1b35}' | '\u{1b3b}' | '\u{1b3d}' | '\u{1b43}' | '\u{1b44}'
+        | '\u{1baa}' | '\u{1bf2}' | '\u{1bf3}' | '\u{a9c0}')
 }
 
 /// `text` without the marks over the limit; `run` counts those in a row and
@@ -597,7 +598,8 @@ impl Model {
     fn write_text(&mut self, text: &[u8]) {
         let mut from = 0;
         let mut at = 0;
-        for chunk in text.utf8_chunks().take_while(|_| !text.is_ascii()) {
+        let ascii = text.is_ascii();
+        for chunk in text.utf8_chunks().take_while(|_| !ascii) {
             for c in chunk.valid().chars() {
                 if takes_a_cell(c) {
                     self.write(&text[from..at]);
