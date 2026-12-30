@@ -82,6 +82,8 @@ pub struct Block {
     unread: Arc<AtomicUsize>,
     /// Someone has typed or sent something into it.
     pub used: AtomicBool,
+    /// The directory it was to start in, if that was not there.
+    pub missing_dir: Option<String>,
     /// Closed once the block is retired, which ends the reader: a program left
     /// in the background may hold the terminal long after.
     in_use: Mutex<Option<PipeWriter>>,
@@ -196,6 +198,7 @@ impl Block {
             input: Mutex::new(Some(tx)),
             unread,
             used: AtomicBool::new(false),
+            missing_dir: spec.cwd.as_ref().filter(|_| sp.elsewhere).map(|d| d.display().to_string()),
             in_use: Mutex::new(Some(in_use)),
             inner: Mutex::new(Inner {
                 model,

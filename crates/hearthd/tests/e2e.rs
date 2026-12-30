@@ -1909,8 +1909,11 @@ fn a_directory_missing_at_one_start_is_not_forgotten() {
     let saved = || std::fs::read_to_string(dir.join("state/state.json")).unwrap().contains("/work\"");
     assert!(saved());
     std::fs::rename(&work, &away).unwrap();
+    // The shell's own start file may go somewhere too.
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::write(dir.join("home/.bash_profile"), "cd /\n").unwrap();
     let start = || {
-        let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).env("HOME", dir.join("home")).env("SHELL", "/bin/bash").stderr(Stdio::null()).spawn().unwrap();
         // Longer than it takes to save.
         std::thread::sleep(Duration::from_millis(2500));
         unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };

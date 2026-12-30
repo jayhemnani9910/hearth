@@ -37,21 +37,15 @@ pub struct Saved {
 /// Where each terminal is now. A program that is already gone (the whole
 /// service is being stopped) keeps the directory last seen.
 pub fn dirs(core: &Core) -> HashMap<String, String> {
-    let home = paths::home();
-    let real_home = std::fs::canonicalize(&home).ok();
     let ids = core.s.all_blocks().into_iter();
     ids.filter_map(|id| {
         let b = core.blocks.get(&id)?;
-        let saved = core.saved_dirs.get(&id);
+        // Until it is used: a disk may come later than the server.
+        if let Some(dir) = b.missing_dir.clone().filter(|_| !b.used.load(Ordering::Relaxed)) {
+            return Some((id, dir));
+        }
         let reported = b.reported_cwd(&mut b.inner.lk());
-        // Restored, not used yet and at home: its directory may be missing
-        // only now, on a disk that comes later than the server.
-        let fell_back = |d: &String| {
-            let d = std::path::Path::new(d);
-            core.restored_from.contains_key(&id) && !b.used.load(Ordering::Relaxed) && (d == home || Some(d) == real_home.as_deref())
-        };
-        let now = reported.or_else(|| b.proc_cwd()).filter(|d| saved.is_none() || !fell_back(d));
-        let dir = now.or_else(|| saved.cloned())?;
+        let dir = reported.or_else(|| b.proc_cwd()).or_else(|| core.saved_dirs.get(&id).cloned())?;
         Some((id, dir))
     })
     .collect()

@@ -38,6 +38,8 @@ pub struct SpawnSpec {
 pub struct Spawned {
     pub master: OwnedFd,
     pub pid: i32,
+    /// The directory asked for was not there: it started in another.
+    pub elsewhere: bool,
 }
 
 /// `$SHELL`, or the account's shell, or one every system has: the first that is
@@ -163,12 +165,15 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     let dup = |fd: &OwnedFd| -> io::Result<Stdio> { Ok(Stdio::from(File::from(fd.try_clone()?))) };
     cmd.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
     let dir = spec.cwd.iter().cloned().chain([hearth_core::paths::home()]).find(|d| reachable_dir(d));
+    let elsewhere = spec.cwd.is_some() && dir != spec.cwd;
     // Without a slash at its end and the like.
     let dir: PathBuf = dir.unwrap_or("/".into()).components().collect();
     // Without the name a shell takes the one behind a link. One with `..` is
     // for the system to work out.
     if !dir.components().any(|c| c == std::path::Component::ParentDir) {
         cmd.env("PWD", &dir);
+    } else {
+        cmd.env_remove("PWD");
     }
     cmd.current_dir(dir);
     // Strip variables that belong to the daemon's own environment, and those of
@@ -227,7 +232,7 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     let pid = child.id() as i32;
     // We reap with waitpid ourselves; forget the std handle.
     std::mem::forget(child);
-    Ok(Spawned { master, pid })
+    Ok(Spawned { master, pid, elsewhere })
 }
 
 /// The limit on open files the server was started with, which programs get.
