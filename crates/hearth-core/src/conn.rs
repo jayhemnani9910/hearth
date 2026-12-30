@@ -150,7 +150,9 @@ type Pending = Arc<Mutex<HashMap<u64, Sender<Result<Value, ApiError>>>>>;
 type Waker = Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>;
 
 pub struct Client {
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: Mutex<Box<dyn Write + Send>>,
+    /// Ends when all is written, with `write_in_background`.
+    written: Mutex<Option<Receiver<()>>>,
     pending: Pending,
     /// The reader thread has ended.
     ended: Arc<AtomicBool>,
@@ -164,8 +166,27 @@ pub struct Client {
     shutdown: Shutdown,
 }
 
+/// Hands over what is written to a thread.
+struct Queue(Sender<Vec<u8>>);
+
+impl Write for Queue {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.send(buf.to_vec()).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
+        // The last keys are still sent, unless the link takes nothing.
+        if let Some(w) = self.written.lock().unwrap().take() {
+            *self.writer.lock().unwrap() = Box::new(std::io::sink());
+            let _ = w.recv_timeout(Duration::from_millis(200));
+        }
         (self.shutdown)();
     }
 }
@@ -335,8 +356,7 @@ impl Client {
     fn connect_within(limit: Duration, target: &Target, kind: &str, name: &str, start: bool) -> Result<(Client, Receiver<Incoming>), ConnectError> {
         let (r, w, helper, shutdown) = open(target, start)?;
         let mut reader = BufReader::with_capacity(1 << 16, r);
-        let writer: Box<dyn Write + Send> = Box::new(BufWriter::new(w));
-        let writer = Arc::new(Mutex::new(writer));
+        let mut writer: Box<dyn Write + Send> = Box::new(BufWriter::new(w));
         let hello = json!({
             "type": "hello",
             "protocol": proto::PROTOCOL,
@@ -345,7 +365,7 @@ impl Client {
             "client": {"kind": kind, "name": name, "version": env!("CARGO_PKG_VERSION")},
         });
         // A failed write means the other end is gone; reading says why.
-        let _ = proto::write_frame(&mut *writer.lock().unwrap(), &Frame::Json(hello));
+        let _ = proto::write_frame(&mut writer, &Frame::Json(hello));
         let (answered, waiting) = mpsc::channel::<()>();
         let give_up = shutdown.clone();
         let late = Arc::new(AtomicBool::new(false));
@@ -456,7 +476,8 @@ impl Client {
             .expect("spawn reader");
         Ok((
             Client {
-                writer,
+                writer: Mutex::new(writer),
+                written: Mutex::default(),
                 pending,
                 ended,
                 waker,
@@ -482,6 +503,23 @@ impl Client {
     /// again. Without this a slow reader keeps everything in memory.
     pub fn limit_backlog(&self, bytes: usize) {
         self.max_backlog.store(bytes, Ordering::Relaxed);
+    }
+
+    /// From now on sending never waits for the link, however slow: for a GUI,
+    /// which would stand still during a large paste.
+    pub fn write_in_background(&self) {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (done, written) = mpsc::channel();
+        let mut link = std::mem::replace(&mut *self.writer.lock().unwrap(), Box::new(BufWriter::new(Queue(tx))));
+        *self.written.lock().unwrap() = Some(written);
+        std::thread::spawn(move || {
+            let _done = done;
+            for b in rx {
+                if link.write_all(&b).and_then(|()| link.flush()).is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     fn send(&self, frame: &Frame) -> Result<(), ApiError> {

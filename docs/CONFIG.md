@@ -183,6 +183,14 @@ in a Hearth terminal itself. Inside ssh, print what it would:
 `printf '\033]7501;state=done\033\\'`. The older `OSC 9` and `OSC 777`
 notifications work too.
 
+A program that is stopped cannot take back `working` or `blocked`. The next
+prompt does, if the shell marks it (`OSC 133;A`), as bash does with systemd 257
+or newer. For zsh, add to `.zshrc`:
+
+```sh
+precmd() { print -Pn '\e]133;A\a' }
+```
+
 ## Clipboard and mouse
 
 A program can put text in the clipboard (OSC 52), as editors do over ssh. The

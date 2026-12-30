@@ -38,6 +38,8 @@ pub struct Ui {
     pub toasts: adw::ToastOverlay,
     pub title: adw::WindowTitle,
     pub stack: gtk::Stack,
+    /// Shown instead of the tabs when the session is closed.
+    empty: adw::StatusPage,
     pub session_button: gtk::MenuButton,
     main_menu: gtk::MenuButton,
     session_name: gtk::Label,
@@ -1035,6 +1037,7 @@ impl Win {
             Conn::Connecting(_, rx) => match rx.try_recv() {
                 Ok(Ok((c, rx))) => {
                     c.limit_backlog(MAX_BEHIND);
+                    c.write_in_background();
                     c.set_waker(self.waker());
                     s.conn = Conn::Up(Rc::new(c), rx);
                     self.on_connected(s);
@@ -1492,13 +1495,10 @@ impl Win {
             "session.closed" => {
                 let Some(id) = d["session"].as_str() else { return };
                 s.sessions.remove(id);
-                if s.session.as_deref() == Some(id) {
-                    let next = s.first_session();
-                    s.session = None;
-                    match next {
-                        Some(n) => self.switch_session(s, n),
-                        None => self.sync(s),
-                    }
+                // Not on to another session: what is typed next was not meant
+                // for its shell, or for the agent that waits there.
+                if s.session.take_if(|open| open == id).is_some() || self.on_empty_page() {
+                    self.sync(s);
                 }
             }
             "terminal.title" => {
@@ -1763,9 +1763,7 @@ impl Win {
                 if r.as_ref().is_err_and(|e| e.code == "not_found") && s.session.as_ref() == Some(&sid) {
                     // Closed while it was being chosen.
                     s.session = None;
-                    if let Some(n) = s.first_session() {
-                        w.switch_session(s, n);
-                    }
+                    w.sync(s);
                 } else if let Ok(v) = r {
                     let id = v["id"].as_str().unwrap_or("").to_string();
                     let newer = s.sessions.get(&id).is_none_or(|old| old["revision"].as_u64() <= v["revision"].as_u64());
@@ -1829,8 +1827,18 @@ impl Win {
     fn sync(self: &Rc<Win>, s: &mut State) {
         let view = s.session.as_ref().and_then(|id| s.sessions.get(id)).cloned();
         let Some(view) = view else {
+            self.ui.empty.set_description(Some(if s.sessions.is_empty() {
+                "Every session on this host is closed."
+            } else {
+                "This one is closed. The others are in the session menu."
+            }));
+            // Its button would be pressed by what is still typed. With no session
+            // left that is what Enter is for.
+            let typing = self.here.take().is_some() && !s.sessions.is_empty() && !self.in_menu();
             self.ui.stack.set_visible_child_name("empty");
-            self.here.take();
+            if typing {
+                gtk::prelude::GtkWindowExt::set_focus(&self.ui.window, gtk::Widget::NONE);
+            }
             self.refresh_title(s);
             return;
         };
@@ -2740,9 +2748,13 @@ impl Win {
 
     // ------------------------------------------------------------ actions
 
+    fn on_empty_page(&self) -> bool {
+        self.ui.stack.visible_child_name().is_some_and(|n| n == "empty")
+    }
+
     fn focused_window(&self, s: &State) -> Option<String> {
         // Behind the page without sessions is still the tab that ended.
-        if self.ui.stack.visible_child_name().is_some_and(|n| n == "empty") {
+        if self.on_empty_page() {
             return None;
         }
         let page = self.ui.tab_view.selected_page()?.child();
@@ -2951,7 +2963,7 @@ impl Win {
                 }
             }
             // Nothing to find on the page without sessions.
-            "find" if self.ui.stack.visible_child_name().is_some_and(|n| n == "empty") => {}
+            "find" if self.on_empty_page() => {}
             "find" => {
                 self.ui.search.set_search_mode(true);
                 if let Some(q) = args["text"].as_str() {
@@ -3694,7 +3706,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     header.pack_end(&main_menu);
 
     let banner = adw::Banner::builder().use_markup(false).build();
-    let empty = adw::StatusPage::builder().icon_name("utilities-terminal-symbolic").title("No session").description("Every session on this host is closed.").build();
+    let empty = adw::StatusPage::builder().icon_name("utilities-terminal-symbolic").title("No session").build();
     let new_btn = gtk::Button::with_label("New Session");
     new_btn.add_css_class("pill");
     new_btn.add_css_class("suggested-action");
@@ -3739,7 +3751,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     tv.add_top_bar(&header);
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
-    Ui { window, tab_view, tab_bar, banner, toasts, title, stack, session_button, main_menu, session_name, session_list, search, search_entry }
+    Ui { window, tab_view, tab_bar, banner, toasts, title, stack, empty, session_button, main_menu, session_name, session_list, search, search_entry }
 }
 
 #[cfg(test)]

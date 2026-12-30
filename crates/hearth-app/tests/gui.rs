@@ -1703,24 +1703,84 @@ fn gui_focus_reports_go_to_the_program_that_asked() {
     assert_eq!(server_text(&c, &plain).trim(), "");
 }
 
+/// A session ends under the user's hands: what is typed next goes to no other
+/// one, whether to its shell, to a program that waits there or to a button.
 #[test]
-fn gui_the_find_bar_keeps_the_keyboard_when_the_session_ends() {
+fn gui_what_is_typed_when_a_session_ends_goes_to_no_other() {
+    const ENTER: u32 = 0xff0d;
+    let mut e = Env::new(Some("hearth.bind('alt+n', 'new-session')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let other = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&other]["focused"] == true).then_some(()));
+    for find in [false, true] {
+        let old = e.probe(&c)["focused"].clone();
+        screen.key('n' as u32, ALT);
+        let b = e.wait(&c, "a new session", |p| p["focused"].as_str().filter(|b| *b != old && *b != other && p["panes"][*b]["sub"].is_u64()).map(String::from));
+        wait_server_text(&c, &b, "$");
+        if find {
+            screen.key('F' as u32, CTRL | SHIFT);
+            e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
+            let id = e.probe(&c)["session"].clone();
+            call(&c, "session.close", json!({"session": id}));
+        } else {
+            screen.key('d' as u32, CTRL);
+            screen.key('d' as u32, CTRL);
+        }
+        screen.text("ls");
+        screen.key(ENTER, 0);
+        e.wait(&c, "the page without a session", |p| (p["stack"] == "empty").then_some(()));
+        screen.text("rm");
+        screen.key(ENTER, 0);
+        std::thread::sleep(Duration::from_millis(700));
+        let p = e.probe(&c);
+        assert_eq!((&p["stack"], view(&c).as_array().unwrap().len(), server_text(&c, &other).trim()), (&json!("empty"), 1, ""), "find bar: {find}");
+        // From there to the other one.
+        screen.key('S' as u32, CTRL | SHIFT);
+        e.wait(&c, "the list", |p| p["palette"].is_array().then_some(()));
+        screen.key(ENTER, 0);
+        e.wait(&c, "the other session", |p| (p["panes"][&other]["focused"] == true && p["panes"][&other]["sub"].is_u64()).then_some(()));
+    }
+    screen.text("here");
+    wait_server_text(&c, &other, "here");
+}
+
+/// The link takes nothing for a while during a large paste: the window goes on,
+/// and all of it arrives in the end.
+#[test]
+fn gui_a_paste_into_a_slow_link_does_not_stop_the_window() {
     let mut e = Env::new(None);
     e.start_daemon();
     let (c, _rx) = e.client();
-    let one = call(&c, "session.create", json!({"command": ["cat"]}));
-    let two = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
-    let screen = Screen::new(e.display);
-    e.start_app(&["--remote-control", "--session", one["session"].as_str().unwrap()]);
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "stty raw -echo; echo ready; head -c 1000000 | tr -d x | wc -c; cat"]}))["block"].as_str().unwrap().to_string();
+    let link = e.dir.join("link.sock");
+    let (listener, server) = (UnixListener::bind(&link).unwrap(), e.sock());
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut near, _) = listener.accept().unwrap();
+        let mut far = UnixStream::connect(server).unwrap();
+        let (mut from, mut to) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+        let _ = std::io::copy(&mut (&mut near).take(60_000), &mut far);
+        let _ = wait.recv();
+        let _ = std::io::copy(&mut near, &mut far);
+    });
+    e.start_app(&["--remote-control", "--host", &format!("unix:{}", link.display())]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["session"] == one["session"] && p["panes"][one["block"].as_str().unwrap()]["focused"] == true).then_some(()));
-    screen.key('F' as u32, CTRL | SHIFT);
-    e.wait(&c, "the find bar", |p| (p["find"]["focused"] == true).then_some(()));
-    call(&c, "session.close", json!({"session": one["session"]}));
-    e.wait(&c, "the other session", |p| p["panes"][&two]["sub"].is_u64().then_some(()));
-    screen.text("rm");
-    e.wait(&c, "still in the bar", |p| (p["find"]["focused"] == true && p["find"]["text"] == "rm").then_some(()));
-    assert_eq!(server_text(&c, &two).trim(), "");
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && pane_text(p, &b).contains("ready")).then_some(()));
+    e.act(&c, "test-type", json!({"block": b, "text": "x".repeat(999_999) + "y"}));
+    for _ in 0..10 {
+        let t0 = Instant::now();
+        assert_eq!(e.probe(&c)["connected"], true);
+        assert!(t0.elapsed() < Duration::from_secs(1), "the window stood still for {:?}", t0.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!server_text(&c, &b).contains('1'));
+    go.send(()).unwrap();
+    wait_server_text(&c, &b, "1");
 }
 
 /// Pasting takes its time; what is typed after it does not overtake it.
@@ -3310,6 +3370,8 @@ fn gui_p16_status_indicators_notifications_bell_and_clipboard() {
 
     // OSC 52 from a program reaches the desktop clipboard.
     call(&c, "terminal.send_keys", json!({"block": b, "keys": ["C-c"]}));
+    // Right after Ctrl+C bash may lose the first letter.
+    e.wait(&c, "the prompt", |p| pane_text(p, &b).trim_end().ends_with('$').then_some(()));
     send(&c, &b, "printf '\\033]52;c;%s\\a' $(printf 'from-osc52' | base64)");
     e.wait(&c, "clipboard toast", |p| p["clipboard_note"].as_str().filter(|s| s.contains(&b)).map(|_| ()));
     e.act(&c, "test-clipboard", json!({}));
