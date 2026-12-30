@@ -1395,6 +1395,16 @@ fn agent_status_hook_reports_on_its_own_tab_and_is_silent_elsewhere() {
     let other = new_session(&c, sh(&format!("HEARTH_BLOCK={without} {} agent status done; echo MARK-$((3+3)); sleep 600", hearth.display())));
     wait_text(&c, &other, "MARK-6");
     assert_eq!((state(&without), state(&other)), (json!("done"), Value::Null));
+    // With commands meant for another server, which has terminals of the same ids.
+    let there = Daemon::new(None);
+    let (o, _rx) = there.client();
+    let mut last = String::new();
+    while last != other {
+        last = new_session(&o, json!(["sleep", "600"]));
+    }
+    let b = new_session(&c, sh(&format!("export HEARTH_BLOCK={other} HEARTH_SOCKET={}; {} agent status error; echo MARK-$((4+4)); sleep 600", there.sock.display(), hearth.display())));
+    wait_text(&c, &b, "MARK-8");
+    assert_eq!((state(&other), call(&o, "terminal.status", json!({"block": other}))["records"][0]["state"].clone()), (json!("error"), Value::Null));
     // Outside Hearth: no output, success, no error.
     let o = Command::new(bin("hearth")).args(["agent", "status", "done", "--app", "claude"]).env_remove("HEARTH_BLOCK").stdin(Stdio::null()).output().unwrap();
     assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");

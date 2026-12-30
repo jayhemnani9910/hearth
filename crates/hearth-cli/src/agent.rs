@@ -236,7 +236,9 @@ fn status(state: &str, app: Option<String>, mut msg: Option<String>) {
 fn own_terminal() -> Option<PathBuf> {
     use hearth_core::conn::{Client, Target};
     let block = std::env::var("HEARTH_BLOCK").ok()?;
-    let (c, _rx) = Client::connect_running(&Target::Unix(hearth_core::paths::socket_path()), "cli", "hearth-cli").ok()?;
+    // Not `$HEARTH_SOCKET`, which may be another one.
+    let server = std::env::var_os("HEARTH_SERVER")?.into();
+    let (c, _rx) = Client::connect_running(&Target::Unix(server), "cli", "hearth-cli").ok()?;
     let info = c.call_timeout("block.info", json!({"block": block}), std::time::Duration::from_secs(2)).ok()?;
     let tty = std::fs::read_link(format!("/proc/{}/fd/0", info["pid"].as_i64()?)).ok()?;
     tty.starts_with("/dev/pts").then_some(tty)
