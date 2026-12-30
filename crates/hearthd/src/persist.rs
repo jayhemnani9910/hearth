@@ -10,6 +10,7 @@ use hearth_core::paths;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -39,6 +40,11 @@ pub fn dirs(core: &Core) -> HashMap<String, String> {
     let ids = core.s.all_blocks().into_iter();
     ids.filter_map(|id| {
         let b = core.blocks.get(&id)?;
+        // Restored and not used yet: its directory may be missing only now, on
+        // a disk that comes later than the server.
+        if let (true, false, Some(dir)) = (core.restored_from.contains_key(&id), b.used.load(Ordering::Relaxed), core.saved_dirs.get(&id)) {
+            return Some((id, dir.clone()));
+        }
         let reported = b.reported_cwd(&mut b.inner.lk());
         let dir = reported.or_else(|| b.proc_cwd()).or_else(|| core.saved_dirs.get(&id).cloned())?;
         Some((id, dir))

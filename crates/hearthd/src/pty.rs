@@ -163,7 +163,9 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     let dup = |fd: &OwnedFd| -> io::Result<Stdio> { Ok(Stdio::from(File::from(fd.try_clone()?))) };
     cmd.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
     let dir = spec.cwd.iter().cloned().chain([hearth_core::paths::home()]).find(|d| reachable_dir(d));
-    cmd.current_dir(dir.unwrap_or("/".into()));
+    let dir = dir.unwrap_or("/".into());
+    // Without the name a shell takes the one behind a link.
+    cmd.env("PWD", &dir).current_dir(dir);
     // Strip variables that belong to the daemon's own environment, and those of
     // a tmux or screen it was started in: `tmux kill-server` would end that one.
     for k in ["HEARTH_SOCKET_FD", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "NOTIFY_SOCKET", "INVOCATION_ID", "TMUX", "TMUX_PANE", "STY"] {

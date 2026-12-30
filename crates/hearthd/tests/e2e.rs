@@ -1901,6 +1901,50 @@ fn a_directory_that_cannot_be_entered_does_not_lose_the_session() {
     assert_eq!(call(&c, "server.status", json!({}))["blocks"], 1);
 }
 
+/// A disk that is there later than the server.
+#[test]
+fn a_directory_missing_at_one_start_is_not_forgotten() {
+    let dir = saved_layout(|_, _, _| {});
+    let (work, away) = (dir.join("work"), dir.join("away"));
+    let saved = || std::fs::read_to_string(dir.join("state/state.json")).unwrap().contains("/work\"");
+    assert!(saved());
+    std::fs::rename(&work, &away).unwrap();
+    let start = || {
+        let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).stderr(Stdio::null()).spawn().unwrap();
+        // Longer than it takes to save.
+        std::thread::sleep(Duration::from_millis(2500));
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let _ = child.wait();
+    };
+    start();
+    assert!(saved(), "after a start without it");
+    std::fs::rename(&away, &work).unwrap();
+    let d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    let b = call(&c, "session.view", json!({"session": "keep"}))["blocks"].as_object().unwrap().keys().next().unwrap().clone();
+    call(&c, "terminal.send_text", json!({"block": b, "text": "echo \"in $(basename $PWD).\"\r"}));
+    wait_text(&c, &b, "in work.");
+    // Once it is used, where it is now counts.
+    call(&c, "terminal.send_text", json!({"block": b, "text": "cd / && echo mo''ved\r"}));
+    wait_text(&c, &b, "moved");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while saved() {
+        assert!(Instant::now() < deadline, "the new directory is not saved");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_directory_reached_through_a_link_keeps_its_name() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    std::fs::create_dir_all(d.dir.join("real/deep")).unwrap();
+    std::os::unix::fs::symlink(d.dir.join("real"), d.dir.join("link")).unwrap();
+    let b = call(&c, "session.create", json!({"cwd": d.dir.join("link/deep")}))["block"].as_str().unwrap().to_string();
+    call(&c, "terminal.send_text", json!({"block": b, "text": "cd .. && echo \"in $(basename $PWD).\"\r"}));
+    wait_text(&c, &b, "in link.");
+}
+
 #[test]
 fn a_terminal_opens_without_the_shell_or_home_that_is_set() {
     let dir = Daemon::dir();
