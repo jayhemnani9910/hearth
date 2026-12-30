@@ -2482,10 +2482,10 @@ fn wait_text_finds_a_line_that_wraps_and_huge_sizes_are_capped() {
     assert_eq!((i["cols"].as_u64(), i["rows"].as_u64()), (Some(1000), Some(500)));
 }
 
-/// A terminal reports by itself that it has the keyboard. Two of them would
-/// take the size from each other for ever.
+/// A terminal reports by itself that it has the keyboard, and where the mouse
+/// is. Two of them would take the size from each other for ever.
 #[test]
-fn a_focus_report_does_not_take_the_size() {
+fn a_report_nobody_typed_does_not_take_the_size() {
     let d = Daemon::new(None);
     let ((c, _rx), (o, _rx2)) = (d.client(), d.client());
     let b = new_session(&c, sh("stty raw -echo; echo ready; exec cat -v"));
@@ -2499,9 +2499,19 @@ fn a_focus_report_does_not_take_the_size() {
     o.send_input(others, 1, b"\x1b[I").unwrap();
     wait_text(&c, &b, "^[[I");
     assert_eq!(owner(), me);
-    o.send_input(others, 2, b"b").unwrap();
-    wait_text(&c, &b, "^[[Ib");
-    assert_ne!(owner(), me);
+    for (i, (moved, seen)) in [(&b"\x1b[<35;4;5M"[..], "^[[<35;4;5M"), (b"\x1b[<39;6;7M", "^[[<39;6;7M"), (b"\x1b[MC%&", "^[[MC%&")].into_iter().enumerate() {
+        o.send_input(others, 2 + i as u64, moved).unwrap();
+        wait_text(&c, &b, seen);
+        assert_eq!(owner(), me, "{seen}");
+    }
+    // A click does, as a key.
+    o.send_input(others, 5, b"\x1b[<0;8;9M").unwrap();
+    wait_text(&c, &b, "^[[<0;8;9M");
+    let them = owner();
+    assert_ne!(them, me);
+    c.send_input(mine, 2, b"b").unwrap();
+    wait_text(&c, &b, "^[[<0;8;9Mb");
+    assert_eq!(owner(), me);
 }
 
 /// Text that a flood takes off the screen at once was there all the same. What

@@ -374,8 +374,7 @@ impl Block {
     /// False when there is no program left to read it, or it has not read a
     /// lot already.
     pub fn write_input(&self, bytes: Vec<u8>) -> bool {
-        // Not the reports of a window that gets or loses the focus.
-        if bytes != b"\x1b[I" && bytes != b"\x1b[O" {
+        if !hearth_core::keys::nobody_typed(&bytes) {
             self.used.store(true, Ordering::Relaxed);
         }
         self.queue_input(bytes)

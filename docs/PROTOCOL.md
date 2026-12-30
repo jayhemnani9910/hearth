@@ -135,7 +135,8 @@ the program set itself wins.
   types, owns the block. A size given to `terminal.attach` counts as
   reporting one; when the viewer owns the block, that size is applied before
   the snapshot is taken. `block.own` can take, request or release ownership
-  explicitly. A focus report (`ESC [ I`, `ESC [ O`) is not typing.
+  explicitly. A focus report (`ESC [ I`, `ESC [ O`) is not typing,
+  nor is a move of the mouse with no button held.
 - Only the owner's `terminal.resize` changes the PTY size.
 - If the owner disconnects, ownership passes to another viewer that has a
   size preference.

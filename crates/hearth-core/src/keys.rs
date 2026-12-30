@@ -153,9 +153,18 @@ pub fn parse_sequence(s: &str) -> Result<Vec<Chord>, String> {
     }
 }
 
-/// What a terminal sends to a program that asked for focus reports.
-pub fn is_focus_report(bytes: &[u8]) -> bool {
-    matches!(bytes, b"\x1b[I" | b"\x1b[O")
+/// What a terminal sends by itself to a program that asked for it: that it has
+/// the keyboard or not, and where the mouse is with no button held.
+pub fn nobody_typed(bytes: &[u8]) -> bool {
+    // Shift, Alt and Ctrl may be held.
+    let moved = |b: u32| b & !0b1_1100 == 35;
+    let button = |r: &[u8]| std::str::from_utf8(r.split(|c| *c == b';').next()?).ok()?.parse().ok();
+    match bytes {
+        b"\x1b[I" | b"\x1b[O" => true,
+        [0x1b, b'[', b'<', rest @ ..] => button(rest).is_some_and(moved),
+        [0x1b, b'[', b'M', b, _, _] => moved(u32::from(*b).wrapping_sub(32)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

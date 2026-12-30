@@ -74,6 +74,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A server started from inside tmux or screen no longer passes `TMUX` and `STY` on to its terminals, where tmux refused to start and `tmux kill-server` ended the one outside.
 - Restarting the service, as an upgrade does, could take 90 s when the file watches of the user were used up.
 - "Reload Configuration" in a window on another host also reloads this computer's config, which has the keys, font and colors.
+- With two windows on one terminal, moving the mouse over the other one gave the program that one's size, if it follows the mouse.
+- With several windows on another host, one that heard late of a restart there could silence notifications for all of them.
 - A directory that was missing when the server started, on a disk mounted later, was forgotten: its terminals opened at home from then on.
 - A `default_cwd` reached through a link opened under the name behind the link, as did such a directory after a restart when the shell reports it.
 - After a change of the letter size while a pane was zoomed the other panes kept their old number of rows and columns.

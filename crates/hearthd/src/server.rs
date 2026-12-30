@@ -424,7 +424,7 @@ impl Server {
         };
         // The client that types owns the terminal size. A terminal says by
         // itself that it has the keyboard, also when it has just attached.
-        let owner_changed = !hearth_core::keys::is_focus_report(&bytes) && { block.inner.lk().owner.as_deref() != Some(client.as_str()) };
+        let owner_changed = !hearth_core::keys::nobody_typed(&bytes) && { block.inner.lk().owner.as_deref() != Some(client.as_str()) };
         if owner_changed {
             block.set_owner_and_size(&client);
         }

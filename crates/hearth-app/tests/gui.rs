@@ -811,6 +811,46 @@ fn gui_two_windows_do_not_take_back_each_others_notifications() {
     }
 }
 
+/// The last words of a server that is gone, heard late by one window, are not
+/// taken for those of the new one.
+#[test]
+fn gui_a_window_that_hears_of_a_restart_late_does_not_silence_notifications() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let s = call(&c, "session.create", json!({"command": ["cat"]}))["session"].clone();
+    let (pids, login) = (e.dir.join("pids"), e.dir.join("login.sh"));
+    std::fs::write(&login, format!("echo $$ >> {}; exec {} proxy --no-start\n", pids.display(), bin("hearth").display())).unwrap();
+    e.start_app(&["--remote-control", "--host", &format!("cmd:sh {}", login.display())]);
+    e.wait_app(&c);
+    e.act(&c, "new-window", json!({}));
+    let late = wait_line(&pids, 2);
+    let apps = |c: &Client| call(c, "client.list", json!({})).as_array().unwrap().iter().filter(|x| x["kind"] == "app").count();
+    let both = |c: &Client| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while apps(c) < 2 {
+            assert!(Instant::now() < deadline, "not both windows are there");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    both(&c);
+    unsafe { libc::kill(late, libc::SIGSTOP) };
+    for i in 0..200 {
+        call(&c, "session.rename", json!({"session": s, "name": format!("n{i}")}));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    drop(c);
+    kill(&mut e.daemon.take().unwrap());
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    e.wait_app(&c);
+    unsafe { libc::kill(late, libc::SIGCONT) };
+    both(&c);
+    let b = call(&c, "session.create", json!({"command": ["sh", "-c", "printf '\\033]7501;state=blocked\\033\\\\'; read x"]}))["block"].as_str().unwrap().to_string();
+    e.wait(&c, "the question", |p| p["notified"].as_array()?.iter().any(|n| n.as_str().unwrap().starts_with(&format!("{b}: "))).then_some(()));
+}
+
 #[test]
 fn gui_the_keyboard_is_back_where_it_was_when_the_next_tab_ends() {
     let mut e = Env::new(None);

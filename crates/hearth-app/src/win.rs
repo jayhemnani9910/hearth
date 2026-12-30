@@ -1599,6 +1599,10 @@ impl Win {
     fn hears_first(&self, s: &State, message: bool) -> bool {
         DESKS.with_borrow_mut(|d| {
             let desk = d.entry(s.host.clone()).or_default();
+            // The last words of a server that is gone, on a slow link.
+            if desk.incarnation != s.incarnation {
+                return false;
+            }
             let known = if message { &mut desk.said } else { &mut desk.seq };
             let first = s.seq > *known;
             *known = s.seq.max(*known);
@@ -2053,8 +2057,8 @@ impl Win {
             // own, also those of a key that moves the focus. Letters from an
             // input method come later than their key.
             let here = w.here();
-            let focus = hearth_core::keys::is_focus_report(&bytes);
-            let typed = w.in_key.get() && !focus || (here.as_ref() == Some(&id) && !bytes.starts_with(b"\x1b"));
+            let itself = hearth_core::keys::nobody_typed(&bytes);
+            let typed = w.in_key.get() && !itself || (here.as_ref() == Some(&id) && !bytes.starts_with(b"\x1b"));
             if typed && w.awaited.borrow().is_some() {
                 w.late.borrow_mut().push_back(Late::Typed(bytes));
                 return;
@@ -2458,7 +2462,7 @@ impl Win {
     }
 
     fn send_input(self: &Rc<Win>, s: &mut State, block: &str, bytes: &[u8]) {
-        let typed = !hearth_core::keys::is_focus_report(bytes);
+        let typed = !hearth_core::keys::nobody_typed(bytes);
         if typed {
             self.check_rows(s, block);
         }
