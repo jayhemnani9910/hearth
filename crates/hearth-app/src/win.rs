@@ -1161,8 +1161,7 @@ impl Win {
         s.reason = reason.clone();
         let unsure: HashSet<String> = s.unacked.values().cloned().collect();
         s.forget_connection();
-        let unsent = self.late.borrow().iter().any(|l| matches!(l, Late::Typed(_)));
-        self.forget_typed();
+        self.forget_typed(s);
         for (id, p) in s.panes.iter_mut() {
             p.sub = None;
             p.old_sub = None;
@@ -1178,9 +1177,6 @@ impl Win {
             let mut v: Vec<_> = unsure.into_iter().collect();
             v.sort();
             text.push_str(&format!(" Input sent to {} was not confirmed.", v.join(", ")));
-        }
-        if unsent {
-            text.push_str(" What you typed last was not sent.");
         }
         if starts {
             text = "The server was stopped.".into();
@@ -1754,7 +1750,7 @@ impl Win {
         // The other server has terminals with the same ids: nothing meant for
         // this one may reach them.
         s.forget_connection();
-        self.forget_typed();
+        self.forget_typed(s);
         s.config = Value::Null;
         s.stopped = false;
         // It was allowed for the server before, not for this one.
@@ -2421,10 +2417,13 @@ impl Win {
     }
 
     /// Nothing typed for one connection may reach another.
-    fn forget_typed(&self) {
-        self.outbox.borrow_mut().clear();
-        self.late.borrow_mut().clear();
+    fn forget_typed(self: &Rc<Win>, s: &mut State) {
+        let waited = self.outbox.take().into_iter().any(|(_, b)| !hearth_core::keys::nobody_typed(&b));
+        let late = self.late.take().into_iter().any(|l| matches!(l, Late::Typed(_)));
         self.awaited.take();
+        if waited || late {
+            self.toast(s, "What you typed last was not sent");
+        }
     }
 
     fn flush_input(self: &Rc<Win>, s: &mut State) {

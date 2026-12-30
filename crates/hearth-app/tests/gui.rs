@@ -1811,8 +1811,27 @@ fn gui_what_is_typed_after_a_change_of_pane_on_a_dead_link_is_told_as_lost() {
     screen.text("cd");
     std::thread::sleep(Duration::from_millis(500));
     unsafe { libc::kill(link, libc::SIGKILL) };
-    let banner = e.wait(&c, "a word about the link", |p| link_message(p, "Reconnecting"));
-    assert!(banner.contains("was not sent"), "{banner}");
+    let told = |p: &Value| p["log"].as_array().unwrap().iter().filter(|l| *l == "What you typed last was not sent").count();
+    e.wait(&c, "a word about the letters", |p| (told(p) == 1).then_some(()));
+    // In a tab that was not shown yet: it waits for the pane instead.
+    let link = wait_line(&pids, 2);
+    e.wait(&c, "attached again", |p| (p["connected"] == true && p["panes"][&b]["sub"].is_u64() && p["keyboard"] == "VteTerminal").then_some(()));
+    call(&c, "window.create", json!({"session": view(&c)[0]["id"], "command": ["cat"]}));
+    let p = e.wait(&c, "the other tab", |p| (p["tabs"].as_array()?.len() == 2).then(|| p.clone()));
+    assert_eq!(told(&p), 1);
+    unsafe { libc::kill(link, libc::SIGSTOP) };
+    screen.key(0xff56, CTRL);
+    screen.text("ef");
+    std::thread::sleep(Duration::from_millis(500));
+    unsafe { libc::kill(link, libc::SIGKILL) };
+    e.wait(&c, "a word about these too", |p| (told(p) == 2).then_some(()));
+    // Nothing typed, nothing said.
+    let link = wait_line(&pids, 3);
+    e.wait(&c, "attached again", |p| (p["connected"] == true && p["keyboard"] == "VteTerminal").then_some(()));
+    unsafe { libc::kill(link, libc::SIGKILL) };
+    wait_line(&pids, 4);
+    let p = e.wait(&c, "attached again", |p| (p["connected"] == true && p["banner"].is_null()).then(|| p.clone()));
+    assert_eq!(told(&p), 2, "{}", p["log"]);
 }
 
 #[test]
@@ -4912,7 +4931,8 @@ fn gui_notifications_are_what_nobody_has_seen_yet() {
 /// `same` pane, a `new` or an `other` one, the `find` bar, a dialog (`ask`),
 /// or `none`. `gone`: the pane closes, and with it all there is. Left out (.)
 /// where the state changes nothing for the action. Every action has a key here,
-/// its own or one of the config below.
+/// its own or one of the config below; not in it are a new window, the remote
+/// control and those that need arguments.
 ///
 /// States: one pane; several panes and tabs; one of them zoomed; no session;
 /// the find bar open; scrolled up with everything selected; a full-screen
@@ -5001,6 +5021,10 @@ impl Table {
         t.e.wait(&t.c, "the first pane", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["text"].as_str().is_some_and(|t| t.contains("clip"))).then_some(()));
         t.press("select-all");
         t.press("copy");
+        t.until(5000, |t, p| {
+            t.e.act(&t.c, "test-clipboard", json!({}));
+            p["log"].as_array().unwrap().iter().any(|l| l == "clipboard=clip")
+        });
         t
     }
 
