@@ -548,21 +548,29 @@ fn gui_typing_before_the_other_host_answers_opens_no_menu() {
     let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
     // A login that takes its time.
     let slow = e.dir.join("slow.sh");
-    std::fs::write(&slow, format!("sleep 3; exec {} proxy\n", bin("hearth").display())).unwrap();
+    std::fs::write(&slow, format!("sleep 2; exec {} proxy\n", bin("hearth").display())).unwrap();
     let screen = Screen::new(e.display);
-    e.start_app(&["--remote-control", "--host", &format!("cmd:sh {}", slow.display())]);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while screen.shown().is_empty() {
-        assert!(Instant::now() < deadline, "no window");
-        std::thread::sleep(Duration::from_millis(20));
+    let (up, tab, enter, escape) = (0xff52, 0xff09, 0xff0d, 0xff1b);
+    // A command, the last one again, a completed name, and the palette left.
+    for (i, keys) in [vec![('l' as u32, 0), (enter, 0)], vec![(up, 0), (enter, 0)], vec![('c' as u32, 0), (tab, 0), ('x' as u32, 0), (enter, 0)], vec![('P' as u32, CTRL | SHIFT), (escape, 0), (enter, 0)]].into_iter().enumerate() {
+        e.start_app(&["--remote-control", "--host", &format!("cmd:sh {}", slow.display())]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while screen.shown().is_empty() {
+            assert!(Instant::now() < deadline, "no window");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        for (key, mods) in keys {
+            screen.key(key, mods);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        e.wait_app(&c);
+        e.wait(&c, &format!("attached, {i}"), |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+        screen.text(&format!("here{i}\n"));
+        wait_server_text(&c, &b, &format!("here{i}"));
+        assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
+        e.stop_app();
     }
-    std::thread::sleep(Duration::from_millis(500));
-    screen.text("ls\n");
-    e.wait_app(&c);
-    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
-    screen.text("here\n");
-    wait_server_text(&c, &b, "here");
-    assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
 }
 
 #[test]

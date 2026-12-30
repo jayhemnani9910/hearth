@@ -73,7 +73,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth-app --session NAME` says so when there is no such session. It showed another one without a word.
 - A server started from inside tmux or screen no longer passes `TMUX` and `STY` on to its terminals, where tmux refused to start and `tmux kill-server` ended the one outside.
 - Restarting the service, as an upgrade does, could take 90 s when the file watches of the user were used up.
-- What was typed before another host answered went to the "Sessions and hosts" button: Enter opened its menu, and the next line could make a new session.
+- What was typed before another host answered went to the "Sessions and hosts" button: Enter, also after Up or Tab, opened a menu, and the next line could make a new session.
 - A large paste lost with the connection is reported like a short one.
 - A tab is named after the pane you work in. After `hearth split -- CMD` it was called like CMD.
 - `ctrl+shift+comma`, `ctrl+shift+period` and `ctrl+shift+minus` in config.lua are listed as mistakes, as `ctrl+shift+1` is. Where a period needs Shift, as on a French keyboard, `ctrl+period` works now.

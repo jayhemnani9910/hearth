@@ -641,7 +641,7 @@ impl Win {
             glib::idle_add_local_once(move || {
                 let Some(w) = w.upgrade() else { return };
                 if !w.in_search() {
-                    w.with(|w, s| w.give(s));
+                    w.with(|w, s| w.give_back(s));
                 }
             });
         });
@@ -825,7 +825,7 @@ impl Win {
                 for p in s.panes.values() {
                     p.term.search_set_regex(None, 0);
                 }
-                w.give(s);
+                w.give_back(s);
             });
         });
     }
@@ -894,8 +894,14 @@ impl Win {
         self.refresh_title(&mut s);
         let own = |a: &str, args: &Value| s.config["actions"].as_array().and_then(|l| l.iter().find(|x| x["name"] == a)).is_some_and(|d| !palette::asks(d, args));
         let waits = matches!(&out, Outcome::Run(a, args) if follows_keyboard(a) || own(a, args));
+        // Without a pane these go to a header button, and Enter would press it.
+        // Tab may, when it is not just early.
+        let early = matches!(s.conn, Conn::Connecting(..)) && !self.ui.banner.is_revealed() || s.early_events.is_some();
+        let moves = gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_none() && !chord.ctrl && !chord.alt && !chord.sup
+            && (["up", "down", "left", "right"].contains(&chord.key.as_str()) || chord.key == "tab" && early);
         drop(s);
         match out {
+            Outcome::Pass if moves => glib::Propagation::Stop,
             Outcome::Run(a, args) if self.awaited.borrow().is_some() && waits => {
                 self.late.borrow_mut().push_back(Late::Action(a, args));
                 glib::Propagation::Stop
@@ -2303,6 +2309,15 @@ impl Win {
             && let Some(p) = self.here().and_then(|b| s.panes.get(&b)) {
                 p.term.grab_focus();
             }
+    }
+
+    /// The same after a dialog or the find bar: GTK gives it to a button when
+    /// there is no pane yet.
+    fn give_back(&self, s: &State) {
+        if self.here().is_none() && self.ui.window.visible_dialog().is_none() {
+            gtk::prelude::GtkWindowExt::set_focus(&self.ui.window, gtk::Widget::NONE);
+        }
+        self.give(s);
     }
 
     /// Whether the keyboard is with the panes, or nowhere. A menu keeps it.
