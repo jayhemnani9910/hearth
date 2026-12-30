@@ -1134,6 +1134,39 @@ fn gui_a_tab_chosen_without_a_connection_is_the_one_shown_next_time() {
 }
 
 #[test]
+fn gui_a_link_that_dies_while_going_to_a_tab_and_back_ends_on_the_right_one() {
+    let mut e = Env::new(Some("hearth.bind('alt+p', 'prev-tab') hearth.bind('alt+n', 'next-tab')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let sid = call(&c, "session.create", json!({"command": ["cat"]}))["session"].clone();
+    let ids = call(&c, "window.create", json!({"session": sid, "command": ["cat"]}));
+    let b = ids["block"].as_str().unwrap().to_string();
+    let at = e.dir.join("link.sock");
+    let link = SlowLink::new(at.clone(), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", at.display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    for i in 0..4 {
+        e.wait(&c, "attached", |p| (p["connected"] == true && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+        std::thread::sleep(Duration::from_millis(700));
+        // It takes 50 ms each way: the server hears of the first, not of the
+        // way back, and its answer is lost.
+        screen.key('p' as u32, ALT);
+        std::thread::sleep(Duration::from_millis(65));
+        screen.key('n' as u32, ALT);
+        std::thread::sleep(Duration::from_millis(10));
+        link.cut();
+        std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"][0]["active_window"] != ids["window"] {
+            assert!(Instant::now() < deadline, "{i}: the server has the other tab");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
 fn gui_a_session_asked_for_that_is_not_there_is_told() {
     let mut e = Env::new(None);
     e.start_daemon();

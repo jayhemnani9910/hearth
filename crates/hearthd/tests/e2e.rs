@@ -72,6 +72,10 @@ impl Daemon {
             ("HEARTH_CONFIG_DIR".into(), dir.join("cfg").display().to_string()),
             // Debug builds panic on this output (see block.rs `test_panic`).
             ("HEARTH_TEST_PANIC_ON".into(), "HEARTH-TEST-PANIC-7f3a".into()),
+            // Whoever runs the tests may do so in one of these.
+            ("TMUX".into(), dir.join("no-tmux,1,0").display().to_string()),
+            ("TMUX_PANE".into(), "0".into()),
+            ("STY".into(), "1.none".into()),
         ]
     }
 
@@ -1214,6 +1218,15 @@ end }
     let t = Instant::now();
     let e = c.call_timeout("action.run", json!({"name": "bad"}), Duration::from_secs(10)).unwrap_err();
     assert!(e.message.contains("invalid_params") && t.elapsed() < Duration::from_millis(300), "{} after {:?}", e.message, t.elapsed());
+}
+
+/// `tmux kill-server` typed in a terminal would end the one outside.
+#[test]
+fn a_server_started_inside_tmux_or_screen_does_not_pass_that_on() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    let b = new_session(&c, sh("echo \"in: [$TMUX$TMUX_PANE$STY]\"; exec cat"));
+    wait_text(&c, &b, "in: []");
 }
 
 #[test]

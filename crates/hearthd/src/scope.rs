@@ -41,14 +41,31 @@ static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
 /// The scopes bound to the service this server runs as: names and paths.
 static BOUND: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+fn programs(path: &str) -> Vec<i32> {
+    let procs = std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cgroup.procs")).unwrap_or_default();
+    procs.lines().filter_map(|p| p.parse().ok()).collect()
+}
+
 fn in_use(path: &str) -> bool {
-    std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cgroup.procs")).is_ok_and(|p| !p.is_empty())
+    !programs(path).is_empty()
 }
 
 /// Ends what still runs in the service's scopes, such as programs under
 /// `nohup`. The manager does it when the service stops, not when it restarts.
+/// It sees them go by a file watch. When those are used up a restart would wait
+/// for 90 s; an empty scope is gone at once.
 pub fn end_bound() {
-    for (name, _) in BOUND.lk().drain(..).filter(|(_, path)| in_use(path)) {
+    let left: Vec<_> = BOUND.lk().drain(..).filter(|(_, path)| in_use(path)).collect();
+    for pid in left.iter().flat_map(|(_, path)| programs(path)) {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGCONT] {
+            unsafe { libc::kill(pid, signal) };
+        }
+    }
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end && left.iter().any(|(_, path)| in_use(path)) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for (name, _) in left {
         manager(&["StopUnit", "ss", &name, "replace"]);
     }
 }
@@ -78,6 +95,9 @@ impl Scope {
             // The hungry program is killed, its shell goes on.
             vec!["OOMPolicy", "s", "continue"],
             vec!["SendSIGHUP", "b", "true"],
+            // After a crash nobody but the manager ends what is left, see
+            // `end_bound`. The new server waits for that.
+            vec!["TimeoutStopUSec", "t", "10000000"],
         ];
         let pid_text = pid.to_string();
         props.push(vec!["PIDs", "au", "1", &pid_text]);

@@ -164,8 +164,9 @@ pub fn spawn(spec: &SpawnSpec, prepare: impl FnOnce(i32) + Send) -> io::Result<S
     cmd.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
     let dir = spec.cwd.iter().cloned().chain([hearth_core::paths::home()]).find(|d| reachable_dir(d));
     cmd.current_dir(dir.unwrap_or("/".into()));
-    // Strip variables that belong to the daemon's own environment.
-    for k in ["HEARTH_SOCKET_FD", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "NOTIFY_SOCKET", "INVOCATION_ID"] {
+    // Strip variables that belong to the daemon's own environment, and those of
+    // a tmux or screen it was started in: `tmux kill-server` would end that one.
+    for k in ["HEARTH_SOCKET_FD", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "NOTIFY_SOCKET", "INVOCATION_ID", "TMUX", "TMUX_PANE", "STY"] {
         cmd.env_remove(k);
     }
     cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env("TERM_PROGRAM", "hearth").env("SHELL", &shell);

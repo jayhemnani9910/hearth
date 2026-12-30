@@ -2283,6 +2283,8 @@ impl Win {
     }
 
     fn tell_here(self: &Rc<Win>, s: &mut State) {
+        // Until it answers: it may hear of this and the link die before it says so.
+        s.told = None;
         if let Some(b) = self.here() {
             self.call(s, "block.focus", json!({"block": b}), |_, s, r| {
                 if r.is_ok() {

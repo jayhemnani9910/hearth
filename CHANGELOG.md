@@ -71,6 +71,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Alt+3 with the third tab shown, or with no third tab, went to the shell, which then repeated the next letter. With more than one tab it does nothing now.
 - A tab or pane chosen while the connection was away is the one shown when the window is opened again.
 - `hearth-app --session NAME` says so when there is no such session. It showed another one without a word.
+- A server started from inside tmux or screen no longer passes `TMUX` and `STY` on to its terminals, where tmux refused to start and `tmux kill-server` ended the one outside.
+- Restarting the service, as an upgrade does, could take 90 s when the file watches of the user were used up.
 - A tab is named after the pane you work in. After `hearth split -- CMD` it was called like CMD.
 - `ctrl+shift+comma`, `ctrl+shift+period` and `ctrl+shift+minus` in config.lua are listed as mistakes, as `ctrl+shift+1` is. Where a period needs Shift, as on a French keyboard, `ctrl+period` works now.
 - `hearth config reload` with an error in the file no longer lists the warnings of the file before.
