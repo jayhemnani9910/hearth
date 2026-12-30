@@ -1323,6 +1323,9 @@ impl Win {
                 }
                 s.session = Some(id);
                 self.sync(s);
+                if let Some(w) = want.filter(|w| !fresh && s.resolve_session(w).is_none()) {
+                    self.toast(s, &format!("There is no session '{w}', or more than one. This is another."));
+                }
                 // One chosen without a connection.
                 if self.here() != s.told {
                     self.tell_here(s);

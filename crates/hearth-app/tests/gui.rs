@@ -1133,6 +1133,18 @@ fn gui_a_tab_chosen_without_a_connection_is_the_one_shown_next_time() {
     }
 }
 
+#[test]
+fn gui_a_session_asked_for_that_is_not_there_is_told() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let b = call(&c, "session.create", json!({"name": "work", "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control", "--session", "wrok"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    e.wait(&c, "a word about it", |p| p["log"].as_array()?.iter().any(|l| l.as_str().unwrap().contains("There is no session 'wrok'")).then_some(()));
+}
+
 /// It would be lost.
 #[test]
 fn gui_a_session_chosen_without_a_connection_takes_no_typing() {

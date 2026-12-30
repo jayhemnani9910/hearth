@@ -212,7 +212,7 @@ impl Screen {
             std::thread::sleep(Duration::from_millis(100));
         }
         if let_go {
-            self.input(4, &[&at(points[points.len() - 1])[..], &[mods, 1]].concat());
+            self.input(4, &[&at(points[points.len() - 1])[..], &[held, 1]].concat());
         }
     }
 
