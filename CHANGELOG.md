@@ -75,7 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Restarting the service, as an upgrade does, could take 90 s when the file watches of the user were used up.
 - "Reload Configuration" in a window on another host also reloads this computer's config, which has the keys, font and colors.
 - A directory that was missing when the server started, on a disk mounted later, was forgotten: its terminals opened at home from then on.
-- A directory reached through a link opened under the name behind the link.
+- A `default_cwd` reached through a link opened under the name behind the link, as did such a directory after a restart when the shell reports it.
 - After a change of the letter size while a pane was zoomed the other panes kept their old number of rows and columns.
 - An agent that was stopped or crashed kept "working" or "needs you" on its tab in the default bash of Ubuntu 26.04.
 - What was typed before another host answered went to the "Sessions and hosts" button: Enter, also after Up or Tab, opened a menu, and the next line could make a new session.

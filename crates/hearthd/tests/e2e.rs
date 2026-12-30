@@ -1919,6 +1919,17 @@ fn a_directory_missing_at_one_start_is_not_forgotten() {
     start();
     assert!(saved(), "after a start without it");
     std::fs::rename(&away, &work).unwrap();
+    // One that is given another name while its shell is in it goes along.
+    let mut child = Command::new(bin("hearthd")).envs(Daemon::env_for(&dir)).stderr(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::rename(&work, &away).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let _ = child.wait();
+    let text = std::fs::read_to_string(dir.join("state/state.json")).unwrap();
+    assert!(text.contains("/away\""), "{text}");
+    std::fs::write(dir.join("state/state.json"), text.replace("/away\"", "/work\"")).unwrap();
+    std::fs::rename(&away, &work).unwrap();
     let d = Daemon::start(dir.clone(), None, &[]);
     let (c, _rx) = d.client();
     let b = call(&c, "session.view", json!({"session": "keep"}))["blocks"].as_object().unwrap().keys().next().unwrap().clone();
@@ -1943,6 +1954,12 @@ fn a_directory_reached_through_a_link_keeps_its_name() {
     let b = call(&c, "session.create", json!({"cwd": d.dir.join("link/deep")}))["block"].as_str().unwrap().to_string();
     call(&c, "terminal.send_text", json!({"block": b, "text": "cd .. && echo \"in $(basename $PWD).\"\r"}));
     wait_text(&c, &b, "in link.");
+    // Without what is of no use in a name.
+    for (cwd, name) in [("link/", "[link]"), ("link//deep/.", "[deep]"), ("link/deep/..", "[real]")] {
+        let b = call(&c, "session.create", json!({"cwd": format!("{}/{cwd}", d.dir.display())}))["block"].as_str().unwrap().to_string();
+        call(&c, "terminal.send_text", json!({"block": b, "text": "echo \"[${PWD##*/}]\"\r"}));
+        wait_text(&c, &b, name);
+    }
 }
 
 #[test]
