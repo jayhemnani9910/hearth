@@ -69,6 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After `hearth server stop --force` and Start it, all windows showed the first session: what was typed went into the wrong shell.
 - When the service is stopped, programs can still save what they have, for 3 s with their terminal open, and the program a terminal was opened with for 3 s after it closed. One that ignores the hangup and waits for its terminal to close was killed instead, and one started from a shell got an error when it printed something meanwhile.
 - Alt+3 with the third tab shown, or with no third tab, went to the shell, which then repeated the next letter. With more than one tab it does nothing now.
+- A tab or pane chosen while the connection was away is the one shown when the window is opened again.
 - A tab is named after the pane you work in. After `hearth split -- CMD` it was called like CMD.
 - `ctrl+shift+comma`, `ctrl+shift+period` and `ctrl+shift+minus` in config.lua are listed as mistakes, as `ctrl+shift+1` is. Where a period needs Shift, as on a French keyboard, `ctrl+period` works now.
 - `hearth config reload` with an error in the file no longer lists the warnings of the file before.

@@ -1097,6 +1097,42 @@ fn gui_what_is_typed_into_a_tab_not_looked_at_since_the_link_was_lost_arrives() 
     wait_server_text(&c, &a, "xy");
 }
 
+#[test]
+fn gui_a_tab_chosen_without_a_connection_is_the_one_shown_next_time() {
+    let mut e = Env::new(Some("hearth.bind('alt+p', 'prev-tab')"));
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let ids = call(&c, "session.create", json!({"command": ["cat"]}));
+    let (sid, first) = (ids["session"].as_str().unwrap().to_string(), ids["window"].clone());
+    let b = call(&c, "window.create", json!({"session": sid, "command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let at = e.dir.join("link.sock");
+    let link = SlowLink::new(at.clone(), e.sock());
+    let host = format!("cmd:env HEARTH_SOCKET={} {} proxy", at.display(), bin("hearth").display());
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control", "--host", &host]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(()));
+    let active = || call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"][0]["active_window"].clone();
+    assert!(active().is_string() && active() != first);
+    // No way back until the tab is chosen.
+    let away = e.dir.join("away.sock");
+    std::fs::rename(&at, &away).unwrap();
+    // Nobody answers there. Without it the proxy would start a server.
+    let deaf = UnixListener::bind(&at).unwrap();
+    link.cut();
+    std::thread::sleep(Duration::from_millis(500));
+    screen.key('p' as u32, ALT);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(active() != first, "the link is still there");
+    std::fs::rename(&away, &at).unwrap();
+    drop(deaf);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while active() != first {
+        assert!(Instant::now() < deadline, "the server was not told");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// It would be lost.
 #[test]
 fn gui_a_session_chosen_without_a_connection_takes_no_typing() {

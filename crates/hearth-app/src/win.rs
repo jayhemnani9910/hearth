@@ -305,6 +305,8 @@ pub struct State {
     /// The last toast, and when.
     toasted: Option<(String, Instant)>,
     created_first: bool,
+    /// The pane the server last took as the one worked in here.
+    told: Option<String>,
     /// Test probe: the last nonce asked for.
     probe_nonce: Value,
 }
@@ -462,6 +464,7 @@ impl Win {
                 log: vec![],
                 toasted: None,
                 created_first: false,
+                told: None,
                 probe_nonce: Value::Null,
             }),
             syncing: Cell::new(false),
@@ -1320,6 +1323,10 @@ impl Win {
                 }
                 s.session = Some(id);
                 self.sync(s);
+                // One chosen without a connection.
+                if self.here() != s.told {
+                    self.tell_here(s);
+                }
             }
             None if !s.created_first => {
                 // Nothing to show yet: start a session so the window is usable.
@@ -1726,6 +1733,7 @@ impl Win {
         s.host = host;
         s.incarnation.clear();
         s.created_first = false;
+        s.told = None;
         s.retry = FIRST_RETRY;
         s.conn = Conn::Down { next: Some(Instant::now()) };
         // It is about the host before.
@@ -2264,13 +2272,21 @@ impl Win {
             for (b, p) in &s.panes {
                 if Some(b) == block.as_ref() { p.root.add_css_class("focused") } else { p.root.remove_css_class("focused") }
             }
-            if let Some(b) = block {
-                self.call(s, "block.focus", json!({"block": b}), |_, _, _| {});
-            }
+            self.tell_here(s);
             self.refresh_tabs(s);
             self.refresh_title(s);
         }
         self.seen(s);
+    }
+
+    fn tell_here(self: &Rc<Win>, s: &mut State) {
+        if let Some(b) = self.here() {
+            self.call(s, "block.focus", json!({"block": b}), |_, s, r| {
+                if r.is_ok() {
+                    s.told = Some(b);
+                }
+            });
+        }
     }
 
     /// Moves the keyboard to the pane it belongs to. A dialog keeps it.
