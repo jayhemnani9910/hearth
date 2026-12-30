@@ -815,6 +815,56 @@ fn gui_alt_and_a_digit_is_for_the_tabs_when_there_are_some() {
 }
 
 #[test]
+fn gui_copied_text_outlives_the_pane_it_came_from() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let a = call(&c, "session.create", json!({"command": ["sh", "-c", "echo; echo first second; exec cat"]}))["block"].as_str().unwrap().to_string();
+    let screen = Screen::new(e.display);
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&a]["sub"].is_u64() && p["panes"][&a]["focused"] == true).then_some(()));
+    wait_server_text(&c, &a, "second");
+    std::thread::sleep(Duration::from_millis(300));
+    let window = screen.shown()[0].0;
+    let mut wrong = vec![];
+    let mut is = |e: &mut Env, what: &str, want: &str| {
+        let n = e.probe(&c)["log"].as_array().unwrap().len();
+        e.act(&c, "test-clipboard", json!({}));
+        let got = e.wait(&c, "an answer", |p| p["log"].as_array()?.iter().skip(n).find_map(|l| l.as_str()?.strip_prefix("clipboard=").map(String::from)));
+        if got != want {
+            wrong.push(format!("{what}: {got:?}"));
+        }
+    };
+    let copy = |e: &mut Env, pane: &str, col: i64, word: &str| {
+        let p = e.probe(&c);
+        screen.click(window, cell_at(&p, pane, col, 1), 1, 0);
+        screen.click(window, cell_at(&p, pane, col, 1), 1, 0);
+        e.wait(&c, "selected", |p| (p["panes"][pane]["selection"] == word).then_some(()));
+        screen.key('C' as u32, CTRL | SHIFT);
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    copy(&mut e, &a, 2, "first");
+    is(&mut e, "copied", "first");
+    let b = call(&c, "block.split", json!({"block": a, "direction": "right", "command": ["sh", "-c", "echo; echo third; exec cat"]}))["block"].as_str().unwrap().to_string();
+    e.wait(&c, "split", |p| p["panes"][&b]["sub"].is_u64().then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    is(&mut e, "after a split", "first");
+    copy(&mut e, &a, 8, "second");
+    e.act(&c, "zoom", json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    is(&mut e, "after zooming", "second");
+    e.act(&c, "zoom", json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    copy(&mut e, &b, 2, "third");
+    call(&c, "block.close", json!({"block": b}));
+    e.wait(&c, "closed", |p| p["panes"][&b].is_null().then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    is(&mut e, "after closing its pane", "third");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn gui_a_tab_is_named_after_the_pane_worked_in() {
     let mut e = Env::new(None);
     e.start_daemon();
