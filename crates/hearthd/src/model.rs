@@ -1035,10 +1035,10 @@ impl Model {
     /// Screen text, one line per row; `join` puts soft-wrapped rows back
     /// together into the line the program wrote.
     pub fn capture_text(&self, history: bool, join: bool) -> String {
-        self.text_of(line_range(self.term.grid(), history), join)
+        self.text_of(line_range(self.term.grid(), history), join, true)
     }
 
-    fn text_of(&self, lines: std::ops::Range<i32>, join: bool) -> String {
+    fn text_of(&self, lines: std::ops::Range<i32>, join: bool, trim: bool) -> String {
         let grid = self.term.grid();
         let (mut out, mut s) = (String::new(), String::new());
         for l in lines {
@@ -1055,7 +1055,7 @@ impl Model {
                 out.push_str(&s);
                 continue;
             }
-            out.push_str(s.trim_end());
+            out.push_str(if trim { s.trim_end() } else { &s });
             out.push('\n');
         }
         while out.ends_with("\n\n") {
@@ -1095,7 +1095,10 @@ impl Model {
         let lines = top..grid.screen_lines() as i32;
         // A line put together again has all that its rows have, but for the
         // ends of rows that were asked for.
-        self.text_of(lines.clone(), true).contains(text) || text.contains('\n') && self.text_of(lines, false).contains(text)
+        self.text_of(lines.clone(), true, true).contains(text)
+            || text.contains('\n') && self.text_of(lines.clone(), false, true).contains(text)
+            // A prompt with the blank after it.
+            || text.ends_with(' ') && self.text_of(lines, true, false).contains(text)
     }
 
     pub fn capture_html(&self, history: bool) -> String {

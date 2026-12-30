@@ -114,6 +114,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A tab without a title is named after its shell, not after a program that ran in it some time ago, and a session renamed to nothing gets a name again.
 - A mistake in config.lua when the server starts no longer deletes the text saved by `restore_text`.
 - `hearth wait --text` finds text that scrolled off the screen at once; it waited for ever.
+- `hearth wait --text` finds text with a blank at its end, such as the prompt `$ `; it waited for ever.
 - Tab completes `hearth` commands after `--host ssh:me@box`, `unix:…` and `tcp:…` too.
 - Mistakes in the options of `hearth.bind` and a `listen` address without a port are listed by `hearth config show`, which shows `whois` and `action_timeout_ms` as well.
 - `hearth new -c FILE` says that it is not a directory instead of opening at home, and a program not found in the server's `PATH` names `--shell interactive`.

@@ -3272,3 +3272,16 @@ fn the_size_does_not_stay_with_one_who_is_gone() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn a_prompt_is_found_with_the_blank_after_it() {
+    let d = Daemon::new(None);
+    let (c, _rx) = d.client();
+    for prompt in ["Password: ", "Continue? [y/N] ", "$ "] {
+        let b = new_session(&c, json!(["sh", "-c", "printf %s \"$1\"; read x", "sh", prompt]));
+        wait_text(&c, &b, prompt);
+    }
+    let b = new_session(&c, sh("echo '$HOME'; read x"));
+    wait_text(&c, &b, "HOME");
+    assert!(c.call("terminal.wait_text", json!({"block": b, "text": "$ ", "timeout_ms": 300})).is_err());
+}
