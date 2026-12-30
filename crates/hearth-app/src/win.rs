@@ -89,6 +89,13 @@ struct Awaited {
 enum Late {
     Typed(Vec<u8>),
     Action(String, Value),
+    /// One of the tab view's own keys.
+    Tab(Chord),
+}
+
+/// Ctrl+Tab, Ctrl+Shift+Tab and Alt+1 to Alt+0, see `set_shortcuts`.
+fn is_tab_key(c: &Chord) -> bool {
+    !c.sup && (c.key == "tab" && c.ctrl && !c.alt || c.alt && !c.ctrl && !c.shift && matches!(c.key.as_bytes(), [b'0'..=b'9']))
 }
 
 /// Actions that work on the pane or tab with the keyboard, and open nothing
@@ -866,7 +873,7 @@ impl Win {
 
     pub fn press_chord(self: &Rc<Win>, chord: Chord, latin: Option<Chord>) -> glib::Propagation {
         let Ok(mut s) = self.st.try_borrow_mut() else { return glib::Propagation::Proceed };
-        let out = s.keymap.press_on_layout(chord, latin);
+        let out = s.keymap.press_on_layout(chord.clone(), latin);
         self.refresh_title(&mut s);
         drop(s);
         match out {
@@ -879,6 +886,10 @@ impl Win {
                 glib::Propagation::Stop
             }
             Outcome::Pending | Outcome::Swallow => glib::Propagation::Stop,
+            Outcome::Pass if self.awaited.borrow().is_some() && is_tab_key(&chord) => {
+                self.late.borrow_mut().push_back(Late::Tab(chord));
+                glib::Propagation::Stop
+            }
             Outcome::Pass => glib::Propagation::Proceed,
         }
     }
@@ -2291,6 +2302,18 @@ impl Win {
                     }
                 }
                 Late::Action(a, args) => self.run_action(s, &a, args),
+                Late::Tab(c) => {
+                    let v = &self.ui.tab_view;
+                    let (n, at) = (v.n_pages(), v.selected_page().map_or(0, |p| v.page_position(&p)));
+                    let to = match c.key.parse::<i32>() {
+                        Ok(d) => (d + 9) % 10,
+                        Err(_) => (at + if c.shift { n - 1 } else { 1 }) % n.max(1),
+                    };
+                    if to < n {
+                        self.show_page(&v.nth_page(to));
+                        self.keep(s, true);
+                    }
+                }
             }
         }
     }
@@ -2846,8 +2869,9 @@ impl Win {
             }
             "reconnect" => {
                 // Not a second login, and a second question for the password,
-                // with a double click. One that only looks starts nothing.
-                if matches!(&s.conn, Conn::Connecting(at, _) if !s.stopped && at.elapsed() < Duration::from_secs(5)) {
+                // with each click: time to type one. A try that only looks
+                // whether a server is there is no login.
+                if matches!(&s.conn, Conn::Connecting(at, _) if !s.stopped && at.elapsed() < Duration::from_secs(20)) {
                     return;
                 }
                 s.stopped = false;

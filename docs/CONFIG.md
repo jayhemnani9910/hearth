@@ -125,6 +125,9 @@ A `command` is started as it is, with the `PATH` of the server, which is that
 of your login. A program that only your `.bashrc` puts there (nvm, pyenv) needs
 `shell = "interactive"`, or `hearth run --shell interactive -- npm test`.
 
+To end an action early, use `return`. `os.exit()` is an error here: the action runs
+in the server.
+
 The second argument of `run` says where it was asked for: `ctx.block`,
 `ctx.window` and `ctx.session` are the terminal in use in the app, or the one
 `hearth action run` was typed in. They are `nil` when there is none.

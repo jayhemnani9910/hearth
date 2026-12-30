@@ -498,6 +498,9 @@ fn install_api(lua: &Lua, decl: Arc<Mutex<Decl>>, in_config: Arc<AtomicBool>) ->
     }
     hearth.set("api", api)?;
     lua.globals().set("hearth", hearth)?;
+    // Lua's own would end the server, and every terminal with it.
+    let exit = lua.create_function(|_, _: mlua::MultiValue| Err::<(), _>(lerr("os.exit would end the server and all terminals; use return")))?;
+    lua.globals().get::<Table>("os")?.set("exit", exit)?;
     lua.set_named_registry_value("hearth_actions", lua.create_table()?)?;
     Ok(())
 }

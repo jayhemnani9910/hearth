@@ -642,6 +642,11 @@ fn gui_what_is_typed_right_after_a_new_or_other_pane_goes_there() {
     for (b, text) in screens() {
         assert!(b == arrow || !text.contains("[D"), "{b}: {text}");
     }
+    // The tab bar's own keys wait too: to the first tab, and round to it.
+    screen.typed_at_once(&[('n' as u32, ALT), ('1' as u32, ALT), ('f' as u32, 0), ('g' as u32, 0)]);
+    assert_eq!(shows("fg"), first);
+    screen.typed_at_once(&[('n' as u32, ALT), (0xff09, CTRL), ('u' as u32, 0), ('y' as u32, 0)]);
+    assert_eq!(shows("uy"), first);
     keys("m", "session");
     let other = shows("session");
     let views = call(&c, "session.bootstrap", json!({"subscribe": false}))["sessions"].clone();
@@ -997,8 +1002,15 @@ fn gui_another_host_does_not_get_the_banner_of_the_one_before() {
     e.wait(&c, "the hosts", |p| (p["hosts"].as_array()?.len() == 2).then_some(()));
     e.act(&c, "test-session-menu", json!({"row": "host:cmd:false"}));
     e.wait(&c, "the banner", |p| p["banner"].as_str().filter(|b| b.contains("cmd:false")).map(|_| ()));
-    screen.click(screen.shown()[0].0, (45, 48), 1, 0);
     let at = |p: &Value| p["keyboard"].as_str().filter(|k| k.contains("session") || k.starts_with("host:")).map(String::from);
+    // On a busy machine the click may come to nothing.
+    for _ in 0..5 {
+        screen.click(screen.shown()[0].0, (45, 48), 1, 0);
+        std::thread::sleep(Duration::from_millis(1000));
+        if at(&e.probe(&c)).is_some() {
+            break;
+        }
+    }
     for _ in 0..8 {
         if e.wait(&c, "the menu", at) == "host:cmd:sleep 100" {
             break;
@@ -1055,7 +1067,7 @@ fn gui_p10_reconnect_works_on_a_silent_link_and_a_hanging_try() {
     ask();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(std::fs::read_to_string(&logins).unwrap().lines().count(), 2);
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_secs(20));
     ask();
     wait_line(&logins, 3);
     unsafe { libc::kill(first, libc::SIGKILL) };
