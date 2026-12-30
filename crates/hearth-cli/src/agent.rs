@@ -225,10 +225,21 @@ fn status(state: &str, app: Option<String>, mut msg: Option<String>) {
         osc.push_str(&format!(":msg={}", base64::engine::general_purpose::STANDARD.encode(clean_message(&m))));
     }
     osc.push_str("\x1b\\");
-    // The agent's terminal, even when the hook's own output is captured.
-    if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+    let tty = own_terminal().unwrap_or("/dev/tty".into());
+    if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NOCTTY).open(tty) {
         let _ = tty.write_all(osc.as_bytes());
     }
+}
+
+/// The terminal of `$HEARTH_BLOCK`, by the program it was opened with: agents
+/// run their commands without one, or in one of their own.
+fn own_terminal() -> Option<PathBuf> {
+    use hearth_core::conn::{Client, Target};
+    let block = std::env::var("HEARTH_BLOCK").ok()?;
+    let (c, _rx) = Client::connect_running(&Target::Unix(hearth_core::paths::socket_path()), "cli", "hearth-cli").ok()?;
+    let info = c.call_timeout("block.info", json!({"block": block}), std::time::Duration::from_secs(2)).ok()?;
+    let tty = std::fs::read_link(format!("/proc/{}/fd/0", info["pid"].as_i64()?)).ok()?;
+    tty.starts_with("/dev/pts").then_some(tty)
 }
 
 pub fn main(args: &Args, rest: &[String]) {

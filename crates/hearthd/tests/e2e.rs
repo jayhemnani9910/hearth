@@ -1386,6 +1386,15 @@ fn agent_status_hook_reports_on_its_own_tab_and_is_silent_elsewhere() {
     assert_eq!(r["msg"], "Claude needs your permission to use Bash", "{st}");
     // Nothing visible was printed into the terminal.
     assert!(!call(&c, "terminal.capture", json!({"block": b}))["content"].as_str().unwrap().contains("7501"));
+    // Agents run their commands without a terminal, or in one of their own.
+    let state = |b: &str| call(&c, "terminal.status", json!({"block": b}))["records"][0]["state"].clone();
+    let hearth = bin("hearth");
+    let without = new_session(&c, sh(&format!("setsid -w {} agent status working; echo MARK-$((2+2)); sleep 600", hearth.display())));
+    wait_text(&c, &without, "MARK-4");
+    assert_eq!(state(&without), "working");
+    let other = new_session(&c, sh(&format!("HEARTH_BLOCK={without} {} agent status done; echo MARK-$((3+3)); sleep 600", hearth.display())));
+    wait_text(&c, &other, "MARK-6");
+    assert_eq!((state(&without), state(&other)), (json!("done"), Value::Null));
     // Outside Hearth: no output, success, no error.
     let o = Command::new(bin("hearth")).args(["agent", "status", "done", "--app", "claude"]).env_remove("HEARTH_BLOCK").stdin(Stdio::null()).output().unwrap();
     assert!(o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
