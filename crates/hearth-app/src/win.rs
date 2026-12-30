@@ -3451,7 +3451,7 @@ pub fn chord_from(key: gdk::Key, mods: gdk::ModifierType) -> Option<Chord> {
         (c.to_string(), c.is_alphabetic())
     };
     // Shift that produced a symbol (`+`, `?`) is part of the key, not a modifier.
-    let shift_is_key = !letter && (key.chars().count() == 1 || key == "plus");
+    let shift_is_key = !letter && (key.chars().count() == 1 || ["plus", "minus", "comma", "period"].contains(&key.as_str()));
     Some(Chord {
         ctrl: mods.contains(gdk::ModifierType::CONTROL_MASK),
         shift: mods.contains(gdk::ModifierType::SHIFT_MASK) && !shift_is_key,
@@ -3619,6 +3619,16 @@ mod tests {
             ("smb://x/y", false, false), ("javascript:1", false, false), ("nothing", false, false),
         ] {
             assert_eq!((may_open(uri, true), may_open(uri, false)), (here, there), "{uri}");
+        }
+    }
+
+    #[test]
+    fn shift_that_is_needed_to_type_a_character_is_not_part_of_the_chord() {
+        use gdk::Key as K;
+        let mods = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        // A French keyboard has the period there, a German one the underscore.
+        for (key, chord) in [(K::period, "ctrl+period"), (K::comma, "ctrl+,"), (K::minus, "ctrl+minus"), (K::plus, "ctrl+plus"), (K::underscore, "ctrl+_"), (K::A, "ctrl+shift+a"), (K::Up, "ctrl+shift+up")] {
+            assert_eq!(chord_from(key, mods).into_iter().collect::<Vec<_>>(), parse_sequence(chord).unwrap(), "{chord}");
         }
     }
 
