@@ -233,7 +233,7 @@ impl Server {
         let v: Vec<String> = ids
             .iter()
             .map(|id| match core.blocks.get(id) {
-                Some(b) => format!("{id} {}", b.foreground_pgrp().and_then(crate::pty::proc_name).unwrap_or_else(|| b.spec.argv.first().cloned().unwrap_or_default())),
+                Some(b) => format!("{id} {}", b.foreground_pgrp().and_then(crate::pty::proc_name).unwrap_or("(ended)".into())),
                 None => id.clone(),
             })
             .collect();

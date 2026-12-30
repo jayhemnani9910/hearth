@@ -2701,13 +2701,18 @@ fn closes_are_logged_with_what_and_who() {
     let me = c.welcome["client_id"].as_str().unwrap().to_string();
     let v = call(&c, "session.create", json!({"name": "logged", "command": ["sleep", "600"]}));
     let b = v["block"].as_str().unwrap().to_string();
+    // A command that has ended: its line may hold a secret.
+    let ended = call(&c, "window.create", json!({"session": "logged", "command": ["TOKEN=secret-1 true"], "shell": "interactive"}))["block"].clone();
+    call(&c, "terminal.wait", json!({"block": ended, "timeout_ms": 10000}));
+    call(&c, "block.close", json!({"block": ended}));
     let w2 = call(&c, "window.create", json!({"session": "logged", "name": "second", "command": ["sleep", "601"]}));
     call(&c, "window.close", json!({"window": w2["window"]}));
     call(&c, "block.close", json!({"block": b}));
     let log = std::fs::read_to_string(d.dir.join("daemon.log")).unwrap();
+    assert!(log.contains(&format!("closed terminal {} (ended) by", ended.as_str().unwrap())) && !log.contains("secret-1"), "{log}");
     let tab = log.lines().find(|l| l.contains("closed tab")).unwrap_or_else(|| panic!("no tab close in log:\n{log}"));
     assert!(tab.contains("\"second\"") && tab.contains("sleep") && tab.contains(&format!("by {me} (app e2e, uid:")), "{tab}");
-    let term = log.lines().find(|l| l.contains("closed terminal")).unwrap_or_else(|| panic!("no terminal close in log:\n{log}"));
+    let term = log.lines().rfind(|l| l.contains("closed terminal")).unwrap_or_else(|| panic!("no terminal close in log:\n{log}"));
     assert!(term.contains(&b) && term.contains("sleep") && term.contains(&me), "{term}");
 }
 

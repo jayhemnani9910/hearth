@@ -3035,7 +3035,7 @@ fn gui_a_report_said_again_by_an_older_server_is_told_again() {
     e.start_daemon();
     let (c, _rx) = e.client();
     let ids = call(&c, "session.create", json!({"command": ["cat"]}));
-    let says = r"while read x; do printf '\033]7501;state=done:app=script\033\\'; done";
+    let says = r"while read x; do printf '\033]7501;%s\033\\' $x; done";
     let other = call(&c, "window.create", json!({"session": ids["session"], "command": ["sh", "-c", says]}))["block"].as_str().unwrap().to_string();
     call(&c, "block.focus", json!({"block": ids["block"]}));
     let link = e.dir.join("link.sock");
@@ -3064,13 +3064,22 @@ fn gui_a_report_said_again_by_an_older_server_is_told_again() {
     };
     e.wait(&c, "the first tab", here(&ids["block"]));
     for n in 1..=3 {
-        call(&c, "terminal.send_text", json!({"block": other, "text": "x\r"}));
+        call(&c, "terminal.send_text", json!({"block": other, "text": "state=done:app=script\r"}));
         e.wait(&c, &format!("told {n} times"), |p| (p["notified_times"] == n).then_some(()));
         e.act(&c, "next-tab", json!({}));
         e.wait(&c, "seen", here(&json!(other)));
         e.act(&c, "prev-tab", json!({}));
         e.wait(&c, "the first tab", here(&ids["block"]));
     }
+    // A question waits while a helper goes on: told once.
+    call(&c, "terminal.send_text", json!({"block": other, "text": "id=a:state=blocked:app=a\r"}));
+    e.wait(&c, "the question", |p| (p["notified_times"] == 4).then_some(()));
+    for n in 1..=5 {
+        call(&c, "terminal.send_text", json!({"block": other, "text": format!("id=b:state=working:app=b:progress={n}\r")}));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(call(&c, "terminal.status", json!({"block": other}))["records"].as_array().unwrap().iter().filter(|r| r["app"] == "b").count(), 1);
+    assert_eq!(e.probe(&c)["notified_times"], 4);
 }
 
 #[test]

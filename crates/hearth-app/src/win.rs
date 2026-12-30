@@ -1524,8 +1524,14 @@ impl Win {
                 }
                 if let Some(sid) = s.session_of_block(&block)
                     && let Some(i) = s.sessions.get_mut(&sid).and_then(|v| v["blocks"][&block].as_object_mut()) {
-                        i.insert("status".into(), d["records"].clone());
+                        let had = i.insert("status".into(), d["records"].clone());
                         i.insert("status_summary".into(), d["summary"].clone());
+                        // 0.1.3 and older do not number their reports. With
+                        // nothing changed, one was said again.
+                        let unnumbered = d["records"].as_array().is_some_and(|r| r.iter().any(|r| r["n"].is_null()));
+                        if first && unnumbered && had.as_ref() == Some(&d["records"]) {
+                            DESKS.with_borrow_mut(|d| d.get_mut(&s.host).map(|d| d.told.remove(&block)));
+                        }
                     }
             }
             "terminal.bell" => {
@@ -1601,10 +1607,6 @@ impl Win {
                 self.ui.banner.set_revealed(true);
             }
             _ => {}
-        }
-        // 0.1.3 and older do not number their reports: each one is a new one.
-        if first && v["event"] == "terminal.status" && v["data"]["records"].as_array().is_some_and(|r| r.iter().any(|r| r["n"].is_null())) {
-            DESKS.with_borrow_mut(|d| d.get_mut(&s.host).map(|d| d.told.remove(v["data"]["block"].as_str().unwrap_or(""))));
         }
         if first && matches!(v["event"].as_str(), Some("session.changed" | "session.closed" | "terminal.status")) {
             self.news(s, false);

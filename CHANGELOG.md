@@ -87,6 +87,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `hearth attach` did not end with its program while another terminal kept changing its title, as coding agents do.
 - `hearth agent status` did nothing, without a word, when an agent ran it as a command of its own: those have no terminal, or another one.
 - A window on a server that is still 0.1.3 tells every "done" and "needs you", also when one is the same as the last.
+- The server's log had the whole line of a command that was given as one string, once it had ended and its pane was closed. It may hold a secret.
 - With two windows on one terminal, moving the mouse over the other one gave the program that one's size, if it follows the mouse.
 - With several windows on another host, one that heard late of a restart there could silence notifications for all of them.
 - A directory that was missing when the server started, on a disk mounted later, was forgotten: its terminals opened at home from then on.
