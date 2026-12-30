@@ -267,8 +267,9 @@ fn main() {
     drop(lock);
     // Hang up. Programs may save now: they have their terminal, to print to,
     // until the last one there is gone or 3 s are over. Those that ignore the
-    // hangup see it close then, and have 3 s more before SIGKILL. All of them
-    // end here, or they would outlive the server.
+    // hangup see it close then, and have 3 s more before SIGKILL, or they would
+    // outlive the server. What a shell had started and left is not waited for
+    // after that: the scopes end it.
     let blocks: Vec<_> = {
         let core = server.core.lk();
         core.blocks.values().chain(core.finished.iter()).cloned().collect()

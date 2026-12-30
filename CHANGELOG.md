@@ -67,7 +67,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rows copied from an editor came out as one line after its pane got another width. On a far host they still can, until the window is opened again: drawing the screen again would bring the whole history along.
 - After a window was opened again, a line with a background color that had wrapped at the bottom was painted to the right edge, and copied with blanks at its end.
 - After `hearth server stop --force` and Start it, all windows showed the first session: what was typed went into the wrong shell.
-- When the service is stopped, programs can still save what they have, for 3 s with their terminal open and 3 s after it closed. One that ignores the hangup and waits for its terminal to close was killed instead, and one started from a shell got an error when it printed something meanwhile.
+- When the service is stopped, programs can still save what they have, for 3 s with their terminal open, and the program a terminal was opened with for 3 s after it closed. One that ignores the hangup and waits for its terminal to close was killed instead, and one started from a shell got an error when it printed something meanwhile.
 - Alt+3 with the third tab shown, or with no third tab, went to the shell, which then repeated the next letter. With more than one tab it does nothing now.
 - A tab is named after the pane you work in. After `hearth split -- CMD` it was called like CMD.
 - `ctrl+shift+comma`, `ctrl+shift+period` and `ctrl+shift+minus` in config.lua are listed as mistakes, as `ctrl+shift+1` is. Where a period needs Shift, as on a French keyboard, `ctrl+period` works now.
