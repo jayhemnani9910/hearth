@@ -74,7 +74,10 @@ pub fn session_env() -> serde_json::Value {
 pub fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) => {
-            if m.file_type().is_symlink() || !m.is_dir() {
+            if m.file_type().is_symlink() {
+                return Err(std::io::Error::other(format!("{} is a link; it has to be a directory of its own", dir.display())));
+            }
+            if !m.is_dir() {
                 return Err(std::io::Error::other(format!("{} is not a directory", dir.display())));
             }
             if m.uid() != uid() {

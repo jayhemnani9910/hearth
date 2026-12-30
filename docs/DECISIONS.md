@@ -113,7 +113,9 @@ attached client can never send a second answer.
 ## D9. Persistence
 
 - Layout is saved atomically to `$XDG_STATE_HOME/hearth/state.json`
-  (schema 1), and the previous version is kept as `state.prev.json`. A server
+  (schema 1), and the previous version is kept as `state.prev.json`. A damaged
+  file is put aside as `state.json.bad` and the previous one used. While saving
+  fails, `hearth server status` says why. A server
   holds `lock` next to it; a second one with the same directory does not
   restore or save.
 - After a server restart the layout comes back with **new** shells in the

@@ -304,6 +304,8 @@ pub struct State {
     log: Vec<String>,
     /// The last toast, and when.
     toasted: Option<(String, Instant)>,
+    /// Asks whether a program that is not in view may copy.
+    copy_toast: Option<adw::Toast>,
     created_first: bool,
     /// The pane the server last took as the one worked in here.
     told: Option<String>,
@@ -463,6 +465,7 @@ impl Win {
                 font_scale: 1.0,
                 log: vec![],
                 toasted: None,
+                copy_toast: None,
                 created_first: false,
                 told: None,
                 probe_nonce: Value::Null,
@@ -966,7 +969,12 @@ impl Win {
             return;
         }
         s.toasted = Some((text.to_string(), Instant::now()));
-        self.ui.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        let toast = adw::Toast::builder().title(text).use_markup(false).build();
+        if s.copy_toast.is_some() {
+            // Before that one, which stays until it is answered.
+            toast.set_priority(adw::ToastPriority::High);
+        }
+        self.ui.toasts.add_toast(toast);
     }
 
     // --------------------------------------------------------------- tick
@@ -1529,9 +1537,14 @@ impl Win {
             }
             "terminal.clipboard" => {
                 if s.panes.contains_key(&block) {
-                    let text = d["text"].as_str().unwrap_or("");
-                    self.ui.window.clipboard().set_text(text);
-                    self.toast(s, &format!("{block} copied {} characters to the clipboard", text.chars().count()));
+                    let text = d["text"].as_str().unwrap_or("").to_string();
+                    let n = text.chars().count();
+                    if self.pane_visible_and_active(s, &block) {
+                        self.ui.window.clipboard().set_text(&text);
+                        self.toast(s, &format!("{block} copied {n} characters to the clipboard"));
+                    } else if !self.in_view_elsewhere(s, &block) {
+                        self.ask_to_copy(s, &format!("{block} wants to copy {n} characters"), text);
+                    }
                 }
             }
             "terminal.exit" => {
@@ -1703,6 +1716,24 @@ impl Win {
             desk.sent += 1;
             desk.shown.insert(block.to_string(), (report, text));
         });
+    }
+
+    /// Whether the user looks at it in another window.
+    fn in_view_elsewhere(&self, s: &State, block: &str) -> bool {
+        WINDOWS.with_borrow(|ws| ws.iter().any(|(id, w)| *id != self.id && w.st.try_borrow().is_ok_and(|o| o.host == s.host && w.pane_visible_and_active(&o, block))))
+    }
+
+    /// Nobody looks at the program: what is in the clipboard now may be about
+    /// to be pasted. Stays until it is answered or another one asks.
+    fn ask_to_copy(self: &Rc<Win>, s: &mut State, title: &str, text: String) {
+        s.note(title.to_string());
+        let toast = adw::Toast::builder().title(title).use_markup(false).button_label("Copy").timeout(0).build();
+        let clipboard = self.ui.window.clipboard();
+        toast.connect_button_clicked(move |_| clipboard.set_text(&text));
+        if let Some(old) = s.copy_toast.replace(toast.clone()) {
+            old.dismiss();
+        }
+        self.ui.toasts.add_toast(toast);
     }
 
     fn pane_visible_and_active(&self, s: &State, block: &str) -> bool {
@@ -3035,6 +3066,11 @@ impl Win {
                 s.probe_nonce = args["nonce"].clone();
                 self.write_probe(s);
             }
+            "test-copy-toast" if probe_path().is_some() => {
+                if let Some(t) = &s.copy_toast {
+                    t.emit_by_name::<()>("button-clicked", &[]);
+                }
+            }
             "test-clipboard" if probe_path().is_some() => {
                 let w = self.clone();
                 self.ui.window.clipboard().read_text_async(gio::Cancellable::NONE, move |r| {
@@ -3188,6 +3224,7 @@ impl Win {
             "active": self.ui.window.is_active(), "dialog": self.ui.window.visible_dialog().is_some(), "keyboard": gtk::prelude::GtkWindowExt::focus(&self.ui.window).map(|f| f.widget_name().to_string()), "palette": palette::visible_items(), "palette_state": palette::selection_state(), "log": s.log, "notified": DESKS.with_borrow(|d| d.get(&s.host).map(|d| d.shown.iter().map(|(b, (_, text))| format!("{b}: {text}")).collect::<Vec<_>>())).unwrap_or_default(), "notified_times": DESKS.with_borrow(|d| d.get(&s.host).map_or(0, |d| d.sent)), "hosts": s.hosts, "config_loaded": !s.config.is_null(),
             "remote_control": s.remote_control, "unacked": s.unacked.len(),
             "shown_tabs": self.ui.tab_view.n_pages(), "stack": self.ui.stack.visible_child_name().map(|n| n.to_string()),
+            "toast": shown_label(self.ui.toasts.last_child().as_ref()),
             "clipboard_note": s.log.iter().rev().find(|l| l.contains("clipboard")),
         });
         let tmp = format!("{path}.tmp");
@@ -3401,6 +3438,15 @@ fn clear_tree(w: &gtk::Widget) {
         p.set_start_child(gtk::Widget::NONE);
         p.set_end_child(gtk::Widget::NONE);
     }
+}
+
+/// Test probe: the first text to be seen in a widget.
+fn shown_label(w: Option<&gtk::Widget>) -> Option<String> {
+    let w = w.filter(|w| w.is_mapped())?;
+    if let Some(l) = w.downcast_ref::<gtk::Label>() {
+        return Some(l.text().to_string());
+    }
+    std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| shown_label(Some(&c)))
 }
 
 fn how_it_ended(exit: &Value) -> String {

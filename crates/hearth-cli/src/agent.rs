@@ -273,8 +273,16 @@ pub fn main(args: &Args, rest: &[String]) {
     if !matches!(which.as_str(), "claude" | "codex" | "all") {
         die(2, "--agent must be claude, codex or all");
     }
+    // Whoever does not use one of them gets no folder for it, unless named.
+    let wanted = |name: &str, dir: &Path| {
+        let there = !install || which == name || dir.is_dir();
+        if !there && which == "all" {
+            eprintln!("hearth: skipped {name}, there is no {} (--agent {name} sets it up anyway)", dir.display());
+        }
+        there && (which == name || which == "all")
+    };
     let mut changes: Vec<(PathBuf, Option<String>)> = vec![]; // None content = delete
-    if which == "claude" || which == "all" {
+    if wanted("claude", &cdir) {
         let settings = cdir.join("settings.json");
         match claude_settings(&settings, install) {
             Ok(Some(t)) => changes.push((settings, Some(t))),
@@ -294,7 +302,7 @@ pub fn main(args: &Args, rest: &[String]) {
             changes.push((skill, None));
         }
     }
-    if which == "codex" || which == "all" {
+    if wanted("codex", &xdir) {
         let md = xdir.join("AGENTS.md");
         match agents_md(&md, install) {
             // Nothing but our section was in it.

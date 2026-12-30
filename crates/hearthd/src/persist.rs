@@ -91,20 +91,46 @@ pub fn write(s: &Saved) -> std::io::Result<()> {
 }
 
 /// Ok(None): nothing saved. Err: unreadable or from a newer version; the
-/// caller must not overwrite it.
+/// caller must not overwrite it. A damaged file is put aside as
+/// `state.json.bad`, and the one before it read instead.
 pub fn load() -> Result<Option<Saved>, String> {
     let p = path();
-    let data = match std::fs::read(&p) {
+    let why = match read(&p) {
+        Err(Unread::Damaged(why)) => why,
+        Err(Unread::Refused(e)) => return Err(e),
+        Ok(saved) => return Ok(saved),
+    };
+    let bad = paths::state_dir().join("state.json.bad");
+    std::fs::rename(&p, &bad).map_err(|e| format!("{why}; cannot put it aside: {e}"))?;
+    eprintln!("hearthd: {why}; kept as {}", bad.display());
+    match read(&paths::state_dir().join("state.prev.json")) {
+        Ok(saved) => Ok(saved),
+        Err(Unread::Refused(e)) => Err(e),
+        Err(Unread::Damaged(e)) => {
+            eprintln!("hearthd: {e}; starting without a layout");
+            Ok(None)
+        }
+    }
+}
+
+enum Unread {
+    Damaged(String),
+    Refused(String),
+}
+
+fn read(p: &std::path::Path) -> Result<Option<Saved>, Unread> {
+    let data = match std::fs::read(p) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", p.display())),
+        Err(e) => return Err(Unread::Refused(format!("{}: {e}", p.display()))),
     };
-    let v: serde_json::Value = serde_json::from_slice(&data).map_err(|e| format!("{}: corrupt state ({e}); kept as is", p.display()))?;
+    let damaged = |e| Unread::Damaged(format!("{}: damaged ({e})", p.display()));
+    let v: serde_json::Value = serde_json::from_slice(&data).map_err(damaged)?;
     let schema = v["schema"].as_u64().unwrap_or(0) as u32;
     if schema > SCHEMA {
-        return Err(format!("{} was written by a newer Hearth (schema {schema} > {SCHEMA}); not loading or overwriting it", p.display()));
+        return Err(Unread::Refused(format!("{} was written by a newer Hearth (schema {schema} > {SCHEMA}); not loading or overwriting it", p.display())));
     }
-    serde_json::from_value(v).map(Some).map_err(|e| format!("{}: {e}", p.display()))
+    serde_json::from_value(v).map(Some).map_err(damaged)
 }
 
 /// What the terminals show, for `restore_text`: one file each, only between a

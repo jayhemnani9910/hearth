@@ -44,7 +44,7 @@ pub struct Core {
     pub subscribers: Vec<Arc<ConnOut>>,
     pub dirty: bool,
     /// The last write failed; `check_saved` tries again.
-    pub unsaved: bool,
+    pub unsaved: Option<String>,
     /// block id -> directory, as last saved
     pub saved_dirs: HashMap<String, String>,
     /// Terminals were freed: return the memory to the OS (main loop).
@@ -109,7 +109,7 @@ impl Server {
                 event_seq: 0,
                 subscribers: Vec::new(),
                 dirty: false,
-                unsaved: false,
+                unsaved: None,
                 saved_dirs: HashMap::new(),
                 trim_due: false,
                 restored_from: HashMap::new(),
@@ -456,7 +456,7 @@ impl Server {
     /// directory. Looked at now and then, and before stopping.
     pub fn check_saved(&self) {
         let mut core = self.core.lk();
-        if core.unsaved || persist::dirs(&core) != core.saved_dirs {
+        if core.unsaved.is_some() || persist::dirs(&core) != core.saved_dirs {
             core.dirty = true;
         }
     }
@@ -480,8 +480,8 @@ impl Server {
             persist::capture(&core)
         };
         let r = persist::write(&snapshot);
-        let failed_before = std::mem::replace(&mut self.core.lk().unsaved, r.is_err());
-        if let (Err(e), false) = (r, failed_before) {
+        let failed_before = std::mem::replace(&mut self.core.lk().unsaved, r.as_ref().err().map(|e| e.to_string()));
+        if let (Err(e), None) = (r, failed_before) {
             eprintln!("hearthd: cannot save state: {e} (will keep trying)");
         }
     }

@@ -168,8 +168,9 @@ A tab shows a spinner, a check mark or a warning for the program in it, and
 one that needs you causes a notification while you look elsewhere.
 
 `hearth agent setup` tells Claude Code and Codex how to use `hearth` and to
-report this way (`--dry-run` shows the changes, `hearth agent remove` takes
-them out). Any script can do it:
+report this way. It leaves out the one whose folder does not exist, unless
+`--agent` names it; `--dry-run` shows the changes, `hearth agent remove` takes
+them out. Any script can do it:
 
 ```sh
 hearth agent status working -m "Running tests"
@@ -181,3 +182,13 @@ States: `idle`, `working`, `blocked`, `done`, `error`. The command only works
 in a Hearth terminal itself. Inside ssh, print what it would:
 `printf '\033]7501;state=done\033\\'`. The older `OSC 9` and `OSC 777`
 notifications work too.
+
+## Clipboard and mouse
+
+A program can put text in the clipboard (OSC 52), as editors do over ssh. The
+one in view does so at once and the window says it. For one that is not in view
+the window asks first, with a Copy button.
+
+Programs get the mouse in the SGR format (mode 1006), which they use with the
+usual `TERM`. One that knows only the older format, as on some old far machines
+or with `TERM` set by hand to `screen-256color`, gets no clicks.

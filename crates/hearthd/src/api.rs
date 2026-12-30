@@ -270,6 +270,7 @@ impl Server {
                     "clients": clients,
                     "listen": *self.opts.listen.lk(),
                     "persist": self.opts.persist.load(std::sync::atomic::Ordering::Relaxed),
+                    "save_error": core.unsaved,
                     "auto_exit": self.opts.auto_exit,
                     "config": {"path": cfg.path, "loaded": cfg.loaded, "diagnostics": cfg.diagnostics, "error": cfg.error},
                 }))

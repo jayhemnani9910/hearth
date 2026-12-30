@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- A program in a terminal that is not in view no longer changes the clipboard by itself (OSC 52): the window asks, with a Copy button.
+- `hearth agent setup` skips Claude Code or Codex when its folder does not exist, unless it is named with `--agent`.
+- A damaged saved layout is put aside as `state.json.bad` and the one before it used, instead of never saving again. `hearth server status` says when the layout cannot be saved, and why.
 - `hearth --host ssh:…` ends with 7 (no server) when ssh fails, not with 6 (rejected).
 - In config.lua, `true` or `false` in a `command` list and `block.own` from an action are errors; the first was dropped without a word, the second did nothing useful.
 - Each terminal runs in a systemd scope of its own (`hearth-*.scope`), so systemd no longer ends the server and all other terminals when a program in one runs out of memory.

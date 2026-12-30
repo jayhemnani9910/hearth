@@ -147,8 +147,10 @@ fn main() {
     let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
 
     let state_lock = if persist { lock_state() } else { Ok(None) };
+    let mut unsaved = None;
     if let Err(e) = &state_lock {
         eprintln!("hearthd: {e}; persistence disabled for this run");
+        unsaved = Some(e.to_string());
         persist = false;
     }
     let (server, notices) = Server::new(Options { socket: socket.clone(), auto_exit, persist: AtomicBool::new(persist), listen: Mutex::new(vec![]) });
@@ -164,12 +166,14 @@ fn main() {
                 Ok(n) => eprintln!("hearthd: restored layout with {n} new shell(s)"),
                 Err(e) => {
                     eprintln!("hearthd: {e}; persistence disabled for this run");
+                    unsaved = Some(e.to_string());
                     persist_ok = false;
                 }
             },
             Ok(None) => {}
             Err(e) => {
                 eprintln!("hearthd: {e}; persistence disabled for this run");
+                unsaved = Some(e);
                 persist_ok = false;
             }
         }
@@ -179,7 +183,10 @@ fn main() {
         persist::remove_text();
     }
     server.opts.persist.store(persist_ok, Ordering::Relaxed);
-    server.core.lk().dirty = true;
+    {
+        let mut core = server.core.lk();
+        (core.dirty, core.unsaved) = (true, unsaved);
+    }
 
     {
         let s = server.clone();

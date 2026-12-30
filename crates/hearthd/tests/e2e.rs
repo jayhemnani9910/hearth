@@ -1369,6 +1369,19 @@ fn p15_agent_setup_is_idempotent_and_reversible() {
 }
 
 #[test]
+fn agent_setup_leaves_out_what_is_not_installed() {
+    let d = Daemon::new(None);
+    let (claude, codex) = (d.dir.join("a/claude"), d.dir.join("a/codex"));
+    std::fs::create_dir_all(&claude).unwrap();
+    let run = |more: &[&str]| d.cli(&[&["agent", "setup", "--claude-dir", claude.to_str().unwrap(), "--codex-dir", codex.to_str().unwrap()], more].concat());
+    let out = run(&[]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stderr).contains("skipped codex"), "{out:?}");
+    assert!(claude.join("settings.json").exists() && !codex.exists());
+    let out = run(&["--agent", "codex"]);
+    assert!(out.status.success() && codex.join("AGENTS.md").exists(), "{out:?}");
+}
+
+#[test]
 fn agent_status_hook_reports_on_its_own_tab_and_is_silent_elsewhere() {
     let d = Daemon::new(None);
     let (c, _rx) = d.client();
@@ -1904,6 +1917,45 @@ fn a_viewer_gets_the_whole_of_a_long_history() {
     };
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("line 1 of") && text.contains("line 50000 of"), "{} bytes, from {:?}", bytes.len(), &text[..300]);
+}
+
+#[test]
+fn a_damaged_layout_is_put_aside_and_the_one_before_used() {
+    let dir = saved_layout(|_, _, _| {});
+    let file = |f: &str| dir.join("state").join(f);
+    std::fs::copy(file("state.json"), file("state.prev.json")).unwrap();
+    std::fs::write(file("state.json"), "{\"schema\": 1, \"sess").unwrap();
+    let d = Daemon::start(dir.clone(), None, &[]);
+    let (c, _rx) = d.client();
+    call(&c, "session.view", json!({"session": "keep"}));
+    let status = call(&c, "server.status", json!({}));
+    assert_eq!((&status["persist"], &status["save_error"]), (&json!(true), &Value::Null));
+    assert_eq!(std::fs::read_to_string(file("state.json.bad")).unwrap(), "{\"schema\": 1, \"sess");
+    // Saving goes on.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !file("state.json").exists() {
+        assert!(Instant::now() < deadline, "not saved again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn server_status_says_that_the_layout_cannot_be_saved() {
+    let dir = Daemon::dir();
+    std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("state")).unwrap();
+    let d = Daemon::start(dir, None, &[]);
+    let (_c, _rx) = d.client();
+    // Seen at the first save.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = String::from_utf8(d.cli(&["server", "status"]).stdout).unwrap();
+        if out.contains("the layout is not saved: ") && out.contains("is a link") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{out}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

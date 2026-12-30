@@ -1995,6 +1995,36 @@ fn gui_the_tab_bar_starts_at_the_tab_that_is_shown() {
     assert_eq!(selected, Some(0));
 }
 
+#[test]
+fn gui_a_program_nobody_looks_at_asks_before_it_copies() {
+    let mut e = Env::new(None);
+    e.start_daemon();
+    let (c, _rx) = e.client();
+    let first = call(&c, "session.create", json!({"command": ["sh", "-c", "read x; printf '\\033]52;c;%s\\a' $(printf from-hidden | base64); exec cat"]}));
+    let b = first["block"].as_str().unwrap().to_string();
+    let shown = call(&c, "window.create", json!({"session": first["session"]}))["block"].as_str().unwrap().to_string();
+    e.start_app(&["--remote-control"]);
+    e.wait_app(&c);
+    e.wait(&c, "attached", |p| (p["panes"][&shown]["sub"].is_u64() && p["panes"][&shown]["focused"] == true).then_some(()));
+    let clipboard = |e: &mut Env, want: &str| {
+        e.act(&c, "test-clipboard", json!({}));
+        e.wait(&c, want, |p| p["log"].as_array()?.iter().rev().filter_map(|l| l.as_str()?.strip_prefix("clipboard=")).next().map(|l| assert_eq!(l, want)));
+    };
+    send(&c, &shown, "printf '\\033]52;c;%s\\a' $(printf from-shown | base64)");
+    e.wait(&c, "copied", |p| p["clipboard_note"].as_str().filter(|s| s.contains(&shown)).map(|_| ()));
+    clipboard(&mut e, "from-shown");
+    call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
+    let asks = |p: &Value| p["toast"].as_str().is_some_and(|t| t.contains("wants to copy 11")).then_some(());
+    e.wait(&c, "it asks", asks);
+    clipboard(&mut e, "from-shown");
+    // It stays, and holds up no other message.
+    e.act(&c, "no-such-action", json!({}));
+    e.wait(&c, "the other message", |p| p["toast"].as_str().is_some_and(|t| t.contains("no-such-action")).then_some(()));
+    e.wait(&c, "it asks again", asks);
+    e.act(&c, "test-copy-toast", json!({}));
+    clipboard(&mut e, "from-hidden");
+}
+
 /// Whether the shell asked for pastes to be marked is known with the snapshot.
 #[test]
 fn gui_lines_pasted_into_a_tab_that_opens_are_not_run() {

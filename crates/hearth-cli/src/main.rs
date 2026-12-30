@@ -448,6 +448,9 @@ fn main() {
                         if let Some(l) = v["listen"].as_array().filter(|l| !l.is_empty()) {
                             outln!("listening on {}", l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
                         }
+                        if let Some(e) = v["save_error"].as_str() {
+                            outln!("the layout is not saved: {e}");
+                        }
                         for d in v["config"]["diagnostics"].as_array().into_iter().flatten() {
                             outln!("config: {}", d.as_str().unwrap_or(""));
                         }
