@@ -186,8 +186,9 @@ notifications work too.
 ## Clipboard and mouse
 
 A program can put text in the clipboard (OSC 52), as editors do over ssh. The
-one in view does so at once and the window says it. For one that is not in view
-the window asks first, with a Copy button.
+one in view does so at once and the window says it. For one in another tab, or
+with the window behind others, the window asks first, with a Copy button. From
+another session nothing is copied.
 
 Programs get the mouse in the SGR format (mode 1006), which they use with the
 usual `TERM`. One that knows only the older format, as on some old far machines

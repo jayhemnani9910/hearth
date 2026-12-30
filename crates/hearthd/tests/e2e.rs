@@ -1925,6 +1925,14 @@ fn a_damaged_layout_is_put_aside_and_the_one_before_used() {
     let file = |f: &str| dir.join("state").join(f);
     std::fs::copy(file("state.json"), file("state.prev.json")).unwrap();
     std::fs::write(file("state.json"), "{\"schema\": 1, \"sess").unwrap();
+    // Nor is it lost when the server ends before it could save.
+    std::fs::create_dir(file("state.json.tmp")).unwrap();
+    let mut d = Daemon::start(dir.clone(), None, &[]);
+    call(&d.client().0, "session.view", json!({"session": "keep"}));
+    d.child.as_mut().unwrap().kill().unwrap();
+    d.child.as_mut().unwrap().wait().unwrap();
+    std::mem::forget(d);
+    std::fs::remove_dir(file("state.json.tmp")).unwrap();
     let d = Daemon::start(dir.clone(), None, &[]);
     let (c, _rx) = d.client();
     call(&c, "session.view", json!({"session": "keep"}));

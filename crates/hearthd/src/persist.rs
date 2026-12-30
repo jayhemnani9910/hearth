@@ -103,14 +103,15 @@ pub fn load() -> Result<Option<Saved>, String> {
     let bad = paths::state_dir().join("state.json.bad");
     std::fs::rename(&p, &bad).map_err(|e| format!("{why}; cannot put it aside: {e}"))?;
     eprintln!("hearthd: {why}; kept as {}", bad.display());
-    match read(&paths::state_dir().join("state.prev.json")) {
-        Ok(saved) => Ok(saved),
-        Err(Unread::Refused(e)) => Err(e),
-        Err(Unread::Damaged(e)) => {
-            eprintln!("hearthd: {e}; starting without a layout");
-            Ok(None)
-        }
+    let prev = paths::state_dir().join("state.prev.json");
+    let r = read(&prev);
+    if let Err(Unread::Damaged(e)) = r {
+        eprintln!("hearthd: {e}; starting without a layout");
+        return Ok(None);
     }
+    // The next start needs it too if this one ends before it saves.
+    let _ = std::fs::rename(&prev, &p);
+    r.map_err(|(Unread::Damaged(e) | Unread::Refused(e))| e)
 }
 
 enum Unread {
