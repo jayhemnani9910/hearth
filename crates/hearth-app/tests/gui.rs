@@ -53,8 +53,13 @@ impl Env {
         if let Some(c) = config {
             std::fs::write(dir.join("cfg/config.lua"), c).unwrap();
         }
-        let display = 40 + (std::process::id() % 100) * 8 + n;
-        let broadway = Command::new("gtk4-broadwayd")
+        // Another run beside this one may have the number: its display would be
+        // used, and be gone when that run ends.
+        let mut display = 40 + (std::process::id() % 100) * 8 + n;
+        while std::net::TcpListener::bind(("0.0.0.0", 8080 + display as u16)).is_err() {
+            display = 40 + (N.fetch_add(1, Ordering::Relaxed) + std::process::id() * 7) % 900;
+        }
+        let mut broadway = Command::new("gtk4-broadwayd")
             .arg(format!(":{display}"))
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join("broadway.log")).unwrap())
@@ -67,6 +72,7 @@ impl Env {
             assert!(Instant::now() < deadline, "broadwayd :{display} did not start");
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(broadway.try_wait().unwrap().is_none(), "display :{display} is taken by another program");
         Env { dir, display, broadway, daemon: None, app: None, nonce: 0 }
     }
 
@@ -1125,10 +1131,9 @@ fn gui_what_is_typed_into_a_tab_not_looked_at_since_the_link_was_lost_arrives() 
     e.start_app(&["--remote-control", "--host", &host]);
     e.wait_app(&c);
     let there = |p: &Value| (p["connected"] == true && p["panes"][&b]["sub"].is_u64() && p["panes"][&b]["focused"] == true).then_some(());
-    e.wait(&c, "attached", there);
+    let was = e.wait(&c, "attached", |p| there(p).map(|_| p["client_id"].clone()));
     link.cut();
-    e.wait(&c, "lost", |p| (p["connected"] == false || p["panes"][&b]["sub"].is_null()).then_some(()));
-    e.wait(&c, "back", there);
+    e.wait(&c, "back", |p| there(p).filter(|_| p["client_id"] != was));
     screen.typed_at_once(&[('p' as u32, ALT), ('x' as u32, 0), ('y' as u32, 0)]);
     wait_server_text(&c, &a, "xy");
 }
@@ -1321,40 +1326,55 @@ fn gui_typing_while_a_host_from_the_menu_logs_in_opens_no_menu() {
     std::fs::write(e.dir.join("cfg/config.lua"), format!("hearth.host{{ name = 'far', address = '{host}' }}")).unwrap();
     e.start_daemon();
     let (c, _rx) = e.client();
-    let b = call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
+    let create = || call(&c, "session.create", json!({"command": ["cat"]}))["block"].as_str().unwrap().to_string();
     let screen = Screen::new(e.display);
-    e.start_app(&["--remote-control"]);
-    e.wait_app(&c);
-    e.wait(&c, "the host", |p| (p["hosts"].as_array()?.len() == 1 && p["panes"][&b]["sub"].is_u64()).then_some(()));
-    let at = |p: &Value| p["keyboard"].as_str().filter(|k| k.contains("session") || k.starts_with("host:")).map(String::from);
-    // On a busy machine the click may come to nothing.
-    for _ in 0..5 {
-        screen.click(screen.shown()[0].0, (45, 48), 1, 0);
-        std::thread::sleep(Duration::from_millis(1000));
-        if at(&e.probe(&c)).is_some() {
-            break;
+    // From a terminal, and from the page that says there is no session.
+    for empty in [false, true] {
+        let mut b = create();
+        e.start_app(&["--remote-control"]);
+        e.wait_app(&c);
+        e.wait(&c, "the host", |p| (p["hosts"].as_array()?.len() == 1 && p["panes"][&b]["sub"].is_u64()).then_some(()));
+        if empty {
+            let id = call(&c, "session.list", json!({}))[0]["id"].clone();
+            call(&c, "session.close", json!({"session": id}));
+            e.wait(&c, "no session", |p| (p["stack"] == "empty").then_some(()));
         }
-    }
-    for _ in 0..8 {
-        if e.wait(&c, "the menu", at) == format!("host:{host}") {
-            break;
+        let at = |p: &Value| p["keyboard"].as_str().filter(|k| k.contains("session") || k.starts_with("host:")).map(String::from);
+        // On a busy machine the click may come to nothing.
+        for _ in 0..5 {
+            screen.click(screen.shown()[0].0, (45, 48), 1, 0);
+            std::thread::sleep(Duration::from_millis(1000));
+            if at(&e.probe(&c)).is_some() {
+                break;
+            }
         }
-        screen.key(0xff54, 0);
-        std::thread::sleep(Duration::from_millis(200));
+        for _ in 0..8 {
+            if e.wait(&c, "the menu", at) == format!("host:{host}") {
+                break;
+            }
+            screen.key(0xff54, 0);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        screen.key(0xff0d, 0);
+        std::thread::sleep(Duration::from_millis(500));
+        if empty {
+            b = create();
+        }
+        screen.text("git status\nls\n");
+        // There the app takes no questions: the server says when it has come.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !call(&c, "server.status", json!({}))["clients"].as_array().unwrap().iter().any(|c| c["kind"] == "app") {
+            assert!(Instant::now() < deadline, "it did not come");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        screen.text("here\n");
+        wait_server_text(&c, &b, "here");
+        assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
+        e.stop_app();
+        let id = call(&c, "session.list", json!({}))[0]["id"].clone();
+        call(&c, "session.close", json!({"session": id}));
     }
-    screen.key(0xff0d, 0);
-    std::thread::sleep(Duration::from_millis(500));
-    screen.text("git status\nls\n");
-    // There the app takes no questions: the server says when it has come.
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !call(&c, "server.status", json!({}))["clients"].as_array().unwrap().iter().any(|c| c["kind"] == "app") {
-        assert!(Instant::now() < deadline, "it did not come");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(1500));
-    screen.text("here\n");
-    wait_server_text(&c, &b, "here");
-    assert_eq!(call(&c, "session.list", json!({})).as_array().unwrap().len(), 1);
 }
 
 /// Keys, font and colors are this computer's.
@@ -1367,8 +1387,9 @@ fn gui_reload_in_a_window_on_another_host_takes_this_computers_config() {
     e.start_app(&["--remote-control", "--host", &format!("cmd:{} proxy", bin("hearth").display())]);
     e.wait_app(&c);
     e.wait(&c, "the font", |p| (p["panes"][&b]["font"] == "monospace 12").then_some(()));
-    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ font = 'monospace 15' }").unwrap();
+    std::fs::write(e.dir.join("cfg/config.lua"), "hearth.set{ font = 'monospace 15' }\nhearth.bind('ctrl+shift+1', 'split-down')").unwrap();
     e.act(&c, "reload-config", json!({}));
+    e.wait(&c, "the warning", |p| p["log"].as_array()?.iter().any(|l| l.as_str().is_some_and(|l| l.contains("on this computer") && l.contains("ctrl+shift+1"))).then_some(()));
     e.wait(&c, "the new font", |p| (p["panes"][&b]["font"] == "monospace 15").then_some(()));
 }
 
@@ -1647,7 +1668,7 @@ fn gui_a_question_answered_while_the_link_was_down_is_taken_back() {
     let _screen = Screen::new(e.display);
     e.start_app(&["--remote-control", "--host", &host, "--session", "s1"]);
     e.wait_app(&c);
-    e.wait(&c, "attached", |p| p["panes"].as_object()?.values().all(|p| p["sub"].is_u64()).then_some(()));
+    e.wait(&c, "attached", |p| p["panes"].as_object().filter(|p| !p.is_empty())?.values().all(|p| p["sub"].is_u64()).then_some(()));
     let about = |p: &Value| p["notified"].as_array().unwrap().iter().filter_map(|n| n.as_str().unwrap().strip_prefix(&format!("{b}: ")).map(String::from)).collect::<Vec<_>>();
     let next = || call(&c, "terminal.send_text", json!({"block": b, "text": "\r"}));
     next();

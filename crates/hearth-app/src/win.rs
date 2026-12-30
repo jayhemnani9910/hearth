@@ -1285,6 +1285,8 @@ impl Win {
                 w.with(move |w, s| {
                     if let Some(e) = cfg["error"].as_str() {
                         w.toast(s, &format!("config error on this computer: {e}"));
+                    } else if let Some(d) = cfg["diagnostics"][0].as_str().filter(|_| first == "config.reload") {
+                        w.toast(s, &format!("config on this computer: {d}"));
                     }
                     w.apply_local(s, cfg);
                 });
@@ -1738,6 +1740,8 @@ impl Win {
 
     fn switch_host(self: &Rc<Win>, s: &mut State, host: String) {
         self.clear_view(s);
+        // That there is no session was said of the host before.
+        self.ui.stack.set_visible_child_name("tabs");
         self.leave_desk(s);
         // The other server has terminals with the same ids: nothing meant for
         // this one may reach them.
