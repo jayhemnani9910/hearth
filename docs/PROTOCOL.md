@@ -106,7 +106,7 @@ connection's Data frames:
 1. `terminal.attach {block, cols?, rows?, resume?: {generation, offset}}`.
 2. If `resume` names the current generation and the offset is still
    retained (4 MiB ring), the server sends Data from that offset, unless
-   some of it was printed for another size than the viewer's.
+   some of it was printed for another width than the viewer's.
 3. Otherwise it sends a Snapshot at `S`, followed by Data from `S`. Data
    offsets are contiguous: `offset == previous offset + previous length`.
 4. The client feeds the snapshot to a fresh emulator sized `cols × rows`.

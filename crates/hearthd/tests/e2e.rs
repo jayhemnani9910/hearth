@@ -669,6 +669,73 @@ fn resume_within_window_and_fresh_attach_after() {
     assert_eq!(v["mode"], "snapshot");
 }
 
+/// What was printed for another width than the viewer has now would wrap in
+/// other places there. Other rows do no harm: a banner takes some at each drop.
+#[test]
+fn a_resume_brings_nothing_printed_for_another_width() {
+    let d = Daemon::new(None);
+    let attach = |c: &Client, b: &str, (cols, rows): (u32, u32), resume: Value| call(c, "terminal.attach", json!({"block": b, "cols": cols, "rows": rows, "resume": resume}));
+    // The size on return, then what happens meanwhile: a size, or output.
+    for (back, meanwhile, want) in [
+        ((80, 24), &[None][..], "resume"),
+        ((80, 20), &[None], "resume"),
+        ((80, 24), &[Some((80, 9)), None, Some((80, 30)), None], "resume"),
+        ((60, 24), &[], "resume"),
+        ((60, 24), &[None], "snapshot"),
+        ((80, 24), &[Some((40, 12)), None], "snapshot"),
+        ((80, 24), &[Some((40, 12)), None, Some((80, 24)), None], "snapshot"),
+        ((80, 24), &[Some((40, 12)), Some((80, 24)), None], "resume"),
+    ] {
+        let (c, rx) = d.client();
+        let b = new_session(&c, sh("stty -echo; echo ready; exec cat"));
+        wait_text(&c, &b, "ready");
+        let v = attach(&c, &b, (80, 24), Value::Null);
+        let mut s = Stream::new(v["sub"].as_u64().unwrap() as u32);
+        drain(&rx, &mut [&mut s], Duration::from_millis(100));
+        drop(c);
+        let (o, _rx) = d.client();
+        let sub = call(&o, "terminal.attach", json!({"block": b}))["sub"].clone();
+        for (n, what) in meanwhile.iter().enumerate() {
+            match what {
+                Some((cols, rows)) => {
+                    call(&o, "block.own", json!({"block": b, "mode": "take"}));
+                    call(&o, "terminal.resize", json!({"sub": sub, "cols": cols, "rows": rows}));
+                }
+                None => {
+                    call(&o, "terminal.send_text", json!({"block": b, "text": format!("out {n}\r")}));
+                    wait_text(&o, &b, &format!("out {n}"));
+                }
+            }
+        }
+        drop(o);
+        let (c, _rx) = d.client();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !call(&c, "block.info", json!({"block": b}))["owner"].is_null() {
+            assert!(Instant::now() < deadline, "the size is still taken");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v = attach(&c, &b, back, json!({"generation": v["generation"], "offset": s.next}));
+        assert_eq!(v["mode"], want, "{back:?} after {meanwhile:?}");
+    }
+    // One without the size had another width all the time.
+    let (c, rx) = d.client();
+    let b = new_session(&c, sh("stty -echo; echo ready; exec cat"));
+    wait_text(&c, &b, "ready");
+    attach(&c, &b, (80, 24), Value::Null);
+    let (o, orx) = d.client();
+    let v = attach(&o, &b, (60, 24), Value::Null);
+    let mut s = Stream::new(v["sub"].as_u64().unwrap() as u32);
+    call(&c, "terminal.send_text", json!({"block": b, "text": "seen\r"}));
+    wait_text(&c, &b, "seen");
+    drain(&orx, &mut [&mut s], Duration::from_millis(200));
+    drop((o, rx));
+    call(&c, "terminal.send_text", json!({"block": b, "text": "more\r"}));
+    wait_text(&c, &b, "more");
+    let (o, _orx) = d.client();
+    let v = attach(&o, &b, (60, 24), json!({"generation": v["generation"], "offset": s.next}));
+    assert_eq!(v["mode"], "resume");
+}
+
 #[test]
 fn slow_viewer_is_cut_loose_without_stalling_others() {
     let d = Daemon::new(None);

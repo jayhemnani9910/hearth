@@ -47,7 +47,7 @@ pub struct Inner {
     pub model: Model,
     ring: VecDeque<u8>,
     ring_start: u64,
-    /// Where in the output the size last changed.
+    /// Where in the output the width last changed.
     sized_at: u64,
     pub total: u64,
     pub subs: Vec<Sub>,
@@ -421,10 +421,12 @@ impl Block {
     /// or a snapshot plus the bytes after its offset. Returns attach info.
     pub fn attach(&self, conn: &Arc<ConnOut>, sub: u32, client: &str, resume: Option<(&str, u64)>, pref: Option<(u16, u16, u16, u16)>) -> Value {
         let mut inner = self.inner.lk();
-        // Not what was printed for another size than the viewer's: it would
-        // wrap elsewhere there, and be drawn over the wrong rows.
-        let same_size = pref.is_none_or(|(c, r, ..)| (c, r) == (inner.model.cols(), inner.model.rows()));
-        let resume = resume.filter(|(_, at)| *at > inner.sized_at || *at == inner.total || *at == inner.sized_at && same_size);
+        // Not what was printed for another width than the viewer's: it would
+        // wrap elsewhere there, and be drawn over the wrong rows. One that does
+        // not have the size saw the same before.
+        let same_cols = pref.is_none_or(|(c, ..)| c == inner.model.cols());
+        let others = inner.owner.as_deref().is_some_and(|o| o != client);
+        let resume = resume.filter(|(_, at)| *at == inner.total || *at >= inner.sized_at && same_cols || *at > inner.sized_at && others);
         // A size given here counts as reporting one: an owner's (or the first
         // viewer's) size applies before the snapshot, so it is taken at the
         // size this viewer will draw.
@@ -490,8 +492,10 @@ impl Block {
             return false;
         }
         self.with_master(|fd| pty::set_size(fd, cols, rows, cols.saturating_mul(px.0), rows.saturating_mul(px.1)));
+        if cols != inner.model.cols() {
+            inner.sized_at = inner.total;
+        }
         inner.model.resize(cols, rows);
-        inner.sized_at = inner.total;
         inner.model.set_cell_size(px.0, px.1);
         let owner = inner.owner.clone();
         let total = inner.total;
