@@ -1216,12 +1216,16 @@ end }
 }
 
 #[test]
-fn a_program_that_ignores_the_hangup_can_save_when_the_server_stops() {
-    for by_signal in [false, true] {
+fn programs_can_save_when_the_server_stops() {
+    // One that ignores the hangup and goes when its terminal does, and one that
+    // is told by it and writes to the terminal meanwhile.
+    let ignores = "trap '' HUP; echo ready; while read x; do :; done";
+    let prints = "trap 'set -e; for i in 1 2 3 4 5; do echo saving; sleep 0.1; done; touch \"$SAVED\"; exit' HUP; echo ready; while :; do sleep 0.05; done";
+    for (what, by_signal) in [(ignores, false), (ignores, true), (prints, false), (prints, true)] {
         let mut d = Daemon::new(None);
         let (c, _rx) = d.client();
         let saved = d.dir.join("saved");
-        let b = new_session(&c, sh(&format!("trap '' HUP; echo ready; while read x; do :; done; echo yes > '{}'", saved.display())));
+        let b = new_session(&c, sh(&format!("SAVED='{}'; {what}; touch \"$SAVED\"", saved.display())));
         wait_text(&c, &b, "ready");
         if by_signal {
             unsafe { libc::kill(d.child.as_ref().unwrap().id() as i32, libc::SIGTERM) };
@@ -1229,7 +1233,7 @@ fn a_program_that_ignores_the_hangup_can_save_when_the_server_stops() {
             call(&c, "server.stop", json!({"force": true}));
         }
         let _ = d.child.take().unwrap().wait();
-        assert!(saved.exists(), "by signal: {by_signal}");
+        assert!(saved.exists(), "{what}, by signal: {by_signal}");
     }
 }
 

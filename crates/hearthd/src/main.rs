@@ -267,7 +267,8 @@ fn main() {
     drop(lock);
     // One that ignores SIGHUP would outlive the server, so end each program
     // here, waiting out the SIGKILL that follows a SIGHUP (a stop has already
-    // sent it). Until then it may save: it sees its terminal close.
+    // sent it). Until then it may save: it has its
+    // terminal for a while, to print to, and then sees it close.
     let blocks: Vec<_> = {
         let core = server.core.lk();
         core.blocks.values().chain(core.finished.iter()).cloned().collect()
@@ -275,6 +276,10 @@ fn main() {
     let deadline = Instant::now() + Duration::from_millis(3500);
     for b in &blocks {
         b.kill();
+    }
+    let soon = Instant::now() + Duration::from_millis(1500);
+    for b in &blocks {
+        b.wait_exit(Some(soon.saturating_duration_since(Instant::now())));
         b.release();
     }
     for b in &blocks {
