@@ -1825,13 +1825,24 @@ fn gui_what_is_typed_after_a_change_of_pane_on_a_dead_link_is_told_as_lost() {
     std::thread::sleep(Duration::from_millis(500));
     unsafe { libc::kill(link, libc::SIGKILL) };
     e.wait(&c, "a word about these too", |p| (told(p) == 2).then_some(()));
-    // Nothing typed, nothing said.
+    // Pasted is as good as typed.
     let link = wait_line(&pids, 3);
     e.wait(&c, "attached again", |p| (p["connected"] == true && p["keyboard"] == "VteTerminal").then_some(()));
+    screen.key(0xff55, CTRL);
+    e.wait(&c, "the first tab", |p| (p["panes"][&b]["focused"] == true && p["panes"][&b]["sub"].is_u64()).then_some(()));
+    unsafe { libc::kill(link, libc::SIGSTOP) };
+    screen.key(0xff51, ALT);
+    screen.key('V' as u32, CTRL | SHIFT);
+    std::thread::sleep(Duration::from_millis(500));
     unsafe { libc::kill(link, libc::SIGKILL) };
-    wait_line(&pids, 4);
+    e.wait(&c, "a word about the paste", |p| (told(p) == 3).then_some(()));
+    // Nothing typed, nothing said.
+    let link = wait_line(&pids, 4);
+    e.wait(&c, "attached again", |p| (p["connected"] == true && p["keyboard"] == "VteTerminal").then_some(()));
+    unsafe { libc::kill(link, libc::SIGKILL) };
+    wait_line(&pids, 5);
     let p = e.wait(&c, "attached again", |p| (p["connected"] == true && p["banner"].is_null()).then(|| p.clone()));
-    assert_eq!(told(&p), 2, "{}", p["log"]);
+    assert_eq!(told(&p), 3, "{}", p["log"]);
 }
 
 #[test]
@@ -5021,10 +5032,11 @@ impl Table {
         t.e.wait(&t.c, "the first pane", |p| p["panes"].as_object()?.values().any(|v| v["focused"] == true && v["text"].as_str().is_some_and(|t| t.contains("clip"))).then_some(()));
         t.press("select-all");
         t.press("copy");
-        t.until(5000, |t, p| {
+        let (copied, p) = t.until(5000, |t, p| {
             t.e.act(&t.c, "test-clipboard", json!({}));
-            p["log"].as_array().unwrap().iter().any(|l| l == "clipboard=clip")
+            p["log"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().trim_end() == "clipboard=clip")
         });
+        assert!(copied, "{}", p["log"]);
         t
     }
 

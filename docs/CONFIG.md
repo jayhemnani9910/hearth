@@ -26,7 +26,7 @@ hearth.set{
 | `history` | `10000` | lines of scrollback per terminal, up to 1000000. A window that is opened again shows the newest 12 MB of them, `hearth capture --history` too |
 | `default_cwd` | your home | directory of new terminals that are not given one, `"~/projects"` |
 | `restore` | `true` | after a restart, open the saved sessions, tabs and splits with new shells |
-| `restore_text` | `false` | also show what was on them. It is written to `~/.local/state/hearth/text` when the server stops and deleted when it starts, so leave it off if terminals show secrets. When the server starts with a mistake in this file, text that was saved is shown and stays there, and nothing new is written until the mistake is gone |
+| `restore_text` | `false` | also show what was on them, the newest 4 MB of each. It is written to `~/.local/state/hearth/text` when the server stops and deleted when it starts, so leave it off if terminals show secrets. When the server starts with a mistake in this file, text that was saved is shown and stays there, and nothing new is written until the mistake is gone |
 | `action_timeout_ms` | `10000` | how long an action may run |
 | `listen` | `{}` | addresses for tailnet access, `{ "tcp:100.64.0.1:7701" }` |
 | `allow` | `{}` | tailnet logins that may connect. Empty: nobody |

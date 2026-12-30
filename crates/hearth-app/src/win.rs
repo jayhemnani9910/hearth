@@ -2419,9 +2419,9 @@ impl Win {
     /// Nothing typed for one connection may reach another.
     fn forget_typed(self: &Rc<Win>, s: &mut State) {
         let waited = self.outbox.take().into_iter().any(|(_, b)| !hearth_core::keys::nobody_typed(&b));
-        let late = self.late.take().into_iter().any(|l| matches!(l, Late::Typed(_)));
+        let late = self.late.take();
         self.awaited.take();
-        if waited || late {
+        if waited || !late.is_empty() {
             self.toast(s, "What you typed last was not sent");
         }
     }
